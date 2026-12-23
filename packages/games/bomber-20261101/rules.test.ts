@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SPEED_PICKUP,
-  WATER, crossCells, dangerCells, ringOf, warnedRing,
+  SHOVE_TICKS, WATER, crossCells, dangerCells, ringOf, warnedRing,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -1000,6 +1000,116 @@ describe("sinking rings", () => {
       }
       expect({ cx, cy, turns, deaths: pl(w, "bot").data.deaths }).toEqual({ cx, cy, turns: 1, deaths: 0 });
     }
+  });
+});
+
+describe("shockwave", () => {
+  /** a's bomb at (5,5), range 2, goes off with a at (9,9) and v at (8,5), just beyond the right arm's tip. */
+  function shock(prepare: (w: World) => void = () => {}): World {
+    const w = arena({ a: [5, 5], v: [8, 5] });
+    tick(w, { a: bomb });
+    put(w, "a", 9, 9);
+    prepare(w);
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    expect(blasts(w).length).toBeGreaterThan(0);
+    return w;
+  }
+  const at = (w: World, id: string) => [pl(w, id).x, pl(w, id).y];
+  const cell = (cx: number, cy: number) => [centre(cx), centre(cy)];
+
+  it("shoves a player just beyond a full-range arm one cell away, then the effect runs out", () => {
+    const w = shock((w) => { pl(w, "v").x += 7; }); // off centre: ends on the centre
+    const v = pl(w, "v");
+    expect(at(w, "v")).toEqual(cell(9, 5));
+    expect([v.data.dead, v.data.shoved]).toEqual([false, SHOVE_TICKS - 1]); // counted down once already
+    tick(w, {}, SHOVE_TICKS);
+    expect(v.data.shoved).toBe(0);
+    expect(at(w, "v")).toEqual(cell(9, 5)); // one push per blast
+  });
+
+  it("works in all four directions and not for players further out", () => {
+    for (const [from, to] of [[[2, 5], [1, 5]], [[5, 2], [5, 1]], [[5, 8], [5, 9]], [[9, 5], [9, 5]]] as [number, number][][]) {
+      const w = shock((w) => put(w, "v", ...from));
+      expect({ from, at: at(w, "v") }).toEqual({ from, at: cell(...to) });
+    }
+  });
+
+  it("into water: drowned, credited to the bomber, and the chain grows by one", () => {
+    const w = shock((w) => setTile(w, 9, 5, WATER));
+    const v = pl(w, "v").data, a = pl(w, "a").data;
+    expect([v.dead, v.drowned, v.deaths, v.killer, v.shoved]).toEqual([true, true, 1, "a", 0]);
+    expect([a.ko, a.score, a.chain, a.chainSeq]).toEqual([1, 1, 2, 2]); // one for the blast, one for the drowning
+    expect(a.crown).toBe(config.crownTicks - 1);
+  });
+
+  it("a drowning lifts a chain of 2 to 3: multiplier and crown follow, all for the chain's starter", () => {
+    const w = arena({ a: [3, 5], b: [5, 5], c: [11, 11], v: [8, 5] });
+    tick(w, { a: bomb, b: bomb });
+    put(w, "a", 9, 9);
+    put(w, "b", 11, 9);
+    setTile(w, 9, 5, WATER);
+    pl(w, "c").data.chain = 3;
+    pl(w, "c").data.crown = 50;
+    bombs(w).find((x) => x.data.owner === "a")!.data.fuse = 1;
+    tick(w); // b's bomb does the shoving
+    const a = pl(w, "a").data;
+    expect(pl(w, "v").data.drowned).toBe(true);
+    expect([a.ko, a.chain, a.mult, a.crown]).toEqual([1, 3, config.chainMultTicks - 1, config.crownTicks - 1]);
+    expect(pl(w, "c").data.crown).toBe(0);
+    expect([pl(w, "b").data.ko, pl(w, "b").data.chainSeq]).toEqual([0, 0]);
+  });
+
+  it("an arm cut short has no shockwave", () => {
+    const cut: [string, (w: World) => void][] = [
+      ["brick at the tip", (w) => setTile(w, 7, 5, "b")],
+      ["brick before the tip", (w) => setTile(w, 6, 5, "b")],
+      ["pillar", (w) => setTile(w, 7, 5, "#")],
+      ["water", (w) => setTile(w, 7, 5, WATER)],
+    ];
+    for (const [name, prepare] of cut) {
+      const w = shock(prepare);
+      expect({ name, at: at(w, "v"), shoved: pl(w, "v").data.shoved }).toEqual({ name, at: cell(8, 5), shoved: 0 });
+    }
+  });
+
+  it("a wall, brick or bomb behind the player holds them in place", () => {
+    const block: [string, (w: World) => void][] = [
+      ["wall", (w) => setTile(w, 9, 5, "#")],
+      ["brick", (w) => setTile(w, 9, 5, "b")],
+      ["bomb", (w) => { put(w, "v", 9, 5); tick(w, { v: bomb }); put(w, "v", 8, 5); }],
+    ];
+    for (const [name, prepare] of block) {
+      const w = shock(prepare);
+      const v = pl(w, "v");
+      expect({ name, at: at(w, "v"), shoved: v.data.shoved, dead: v.data.dead }).toEqual({ name, at: cell(8, 5), shoved: 0, dead: false });
+    }
+  });
+
+  it("shoved into water by the own bomb: drowned without credit or chain bonus", () => {
+    const w = shock((w) => { put(w, "v", 11, 11); put(w, "a", 8, 5); setTile(w, 9, 5, WATER); });
+    const a = pl(w, "a").data;
+    expect([a.dead, a.drowned, a.killer]).toEqual([true, true, ""]);
+    expect([a.ko, a.score, a.chain, a.chainSeq]).toEqual([0, 0, 1, 1]);
+  });
+
+  it("spawn-protected players are shoved over land but not into water", () => {
+    const land = shock((w) => { pl(w, "v").data.protect = 20; });
+    expect(at(land, "v")).toEqual(cell(9, 5));
+    const sea = shock((w) => { pl(w, "v").data.protect = 20; setTile(w, 9, 5, WATER); });
+    expect(at(sea, "v")).toEqual(cell(8, 5));
+    expect([pl(sea, "v").data.dead, pl(sea, "v").data.shoved, pl(sea, "a").data.ko]).toEqual([false, 0, 0]);
+  });
+
+  it("a player inside another blast of the chain burns there instead of being shoved", () => {
+    const w = arena({ a: [5, 5], b: [7, 5], v: [8, 5] });
+    tick(w, { a: bomb, b: bomb });
+    put(w, "a", 9, 9);
+    put(w, "b", 11, 9);
+    bombs(w).find((x) => x.data.owner === "b")!.data.fuse = 1; // b's first, so a's arm then runs its full range
+    setTile(w, 9, 5, WATER);
+    tick(w);
+    expect([pl(w, "v").data.dead, pl(w, "v").data.drowned, pl(w, "b").data.chain]).toEqual([true, false, 2]);
   });
 });
 
