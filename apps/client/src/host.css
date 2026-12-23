@@ -7,3 +7,7 @@ html, body { margin: 0; height: 100%; background: #0b0e14; overflow: hidden; ove
 }
 #archived[hidden] { display: none; }
 #archived a { color: #7dd3fc; }
+/* Phones: the top edge belongs to the status line and the play/watch button; the badge goes between the touch controls. */
+@media (max-width: 700px) {
+  #archived { top: auto; right: auto; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 40vw; font-size: 11px; text-align: center; }
+}
