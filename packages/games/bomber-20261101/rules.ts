@@ -7,9 +7,11 @@
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // A player starts with one bomb; 20 s after a bomb of theirs blasts they hold a second one until the round ends
 // (a knockout neither takes it away nor stops the countdown).
+// The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
+// most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
-// '#' wall / pillar, '.' floor, any other char a block from BLOCK_TYPES.
+// '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
 import { bodies, despawn, get, random, randomInt, spawn, type Entity, type GameRules, type Input, type World } from "@tcg/shared";
 import { config } from "./config.js";
 
@@ -17,7 +19,7 @@ import { config } from "./config.js";
 
 export interface BlockType {
   name: string;
-  char: string; // its char in the tile string (never '#' or '.')
+  char: string; // its char in the tile string (never '#', '.' or '~')
   weight: number; // relative share among generated blocks
   breakable: boolean;
 }
@@ -43,6 +45,7 @@ export interface PlayerData {
   mult: number; // ticks of chain score multiplier left (0 = none)
   chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
+  drowned: boolean; // the last knockout was a sinking ring, not a blast (cleared on respawn)
 }
 
 export interface PickupType {
@@ -109,9 +112,13 @@ export interface RoundData {
   rows: number;
   tiles: string;
   speedIn: number; // ticks until the next speed pickup appears
+  sunk: number; // rings of land sunk so far this round
+  sinkIn: number; // ticks until the next ring sinks (0 once sinkMaxRings have sunk)
 }
 
 export const ROUND_ID = "round";
+/** Tile char of sunk land: nobody walks or spawns there, and blasts stop at it like at a wall. */
+export const WATER = "~";
 const COLS = config.cols;
 const ROWS = config.rows;
 const C = config.cell;
@@ -133,6 +140,19 @@ export function tileAt(r: RoundData, cx: number, cy: number): string {
 
 export function blockOf(ch: string): BlockType | undefined {
   return BLOCK_TYPES.find((b) => b.char === ch);
+}
+
+/** Floor and blocks; false for walls, pillars and water, which stop a blast. */
+const burnable = (ch: string) => ch !== "#" && ch !== WATER;
+
+/** Rings count inward from the border wall (ring 0). */
+export function ringOf(cx: number, cy: number): number {
+  return Math.min(cx, cy, COLS - 1 - cx, ROWS - 1 - cy);
+}
+
+/** The ring that sinks within sinkWarnTicks, or -1 when none is about to. */
+export function warnedRing(r: RoundData): number {
+  return r.sunk < config.sinkMaxRings && r.sinkIn > 0 && r.sinkIn <= config.sinkWarnTicks ? r.sunk + 1 : -1;
 }
 
 function setTile(r: RoundData, i: number, ch: string): void {
@@ -192,7 +212,7 @@ export function crossCells(r: RoundData, cx: number, cy: number, range: number):
     for (let k = 1; k <= range; k++) {
       const x = cx + dx * k, y = cy + dy * k;
       const t = tileAt(r, x, y);
-      if (t === "#") break;
+      if (!burnable(t)) break;
       out.push(idx(x, y));
       if (t !== ".") break;
     }
@@ -200,11 +220,13 @@ export function crossCells(r: RoundData, cx: number, cy: number, range: number):
   return out;
 }
 
-/** Every cell that burns now or will burn when a live bomb goes off. */
+/** Every cell that burns now, will burn when a live bomb goes off, or is about to sink. */
 export function dangerCells(w: World, r: RoundData): Set<number> {
   const out = new Set<number>();
   for (const b of bodies<BombData>(w, "bomb")) for (const i of crossCells(r, b.data.cx, b.data.cy, b.data.range)) out.add(i);
   for (const b of bodies<BlastData>(w, "blast")) for (const i of blastCells(b.data)) out.add(i);
+  const ring = warnedRing(r);
+  if (ring >= 0) for (let i = 0; i < COLS * ROWS; i++) if (ringOf(i % COLS, Math.floor(i / COLS)) === ring) out.add(i);
   return out;
 }
 
@@ -227,7 +249,7 @@ function round(w: World): Entity<RoundData> {
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: config.roundSeconds * config.tickHz, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks },
+      data: { phase: "play", ticksLeft: config.roundSeconds * config.tickHz, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: config.sinkEveryTicks },
     });
   }
   return r;
@@ -266,7 +288,7 @@ function freeCells(w: World, r: RoundData): { best: number[]; good: number[]; ok
 export function freeCell(w: World, r: RoundData): [number, number] {
   const { best, good, ok } = freeCells(w, r);
   const list = best.length ? best : good.length ? good : ok;
-  if (!list.length) return [1, 1];
+  if (!list.length) return [Math.floor(COLS / 2), Math.floor(ROWS / 2)]; // no free floor left: the middle never sinks
   const i = list[randomInt(w, list.length)];
   return [i % COLS, Math.floor(i / COLS)];
 }
@@ -294,6 +316,7 @@ function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
   p.vx = 0;
   p.vy = 0;
   p.data.dead = false;
+  p.data.drowned = false;
   p.data.respawn = 0;
   p.data.protect = config.protectTicks;
   p.data.home = idx(cx, cy);
@@ -313,6 +336,8 @@ function startRound(w: World, r: Entity<RoundData>): void {
   r.data.ticksLeft = config.roundSeconds * config.tickHz;
   r.data.winner = "";
   r.data.speedIn = config.speedPickupFirstTicks;
+  r.data.sunk = 0;
+  r.data.sinkIn = config.sinkEveryTicks;
   r.data.round++;
   for (const p of bodies<PlayerData>(w, "player")) {
     const d = p.data;
@@ -468,7 +493,7 @@ function explodeBombs(w: World, r: RoundData): void {
         const x = b.data.cx + dx * k, y = b.data.cy + dy * k;
         const i = idx(x, y);
         const t = tileAt(r, x, y);
-        if (t === "#") break;
+        if (!burnable(t)) break;
         arms[name] = k;
         if (broken.has(i)) break;
         if (t !== ".") {
@@ -533,6 +558,7 @@ function ageBlasts(w: World): void {
 function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   const d = p.data;
   d.dead = true;
+  d.drowned = false;
   d.respawn = config.respawnTicks;
   d.protect = 0;
   d.deaths++;
@@ -545,6 +571,24 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   if (k && k.kind === "player") {
     k.data.ko++;
     k.data.score += (1 + k.data.bonus / 100) * (k.data.mult > 0 ? config.chainMultFactor : 1);
+  }
+}
+
+// --- sinking rings ---------------------------------------------------------------------------------------
+
+/** Counts down to the next sink; at 0 the outermost ring of land turns to water with everything on it. */
+function tickSink(w: World, r: RoundData): void {
+  if (r.sunk >= config.sinkMaxRings || --r.sinkIn > 0) return;
+  const ring = ++r.sunk;
+  r.sinkIn = ring < config.sinkMaxRings ? config.sinkEveryTicks : 0;
+  // "<=": the first sink takes the border wall (ring 0) along.
+  r.tiles = [...r.tiles].map((t, i) => (ringOf(i % COLS, Math.floor(i / COLS)) <= ring ? WATER : t)).join("");
+  for (const b of bodies<BombData>(w, "bomb")) if (ringOf(b.data.cx, b.data.cy) <= ring) despawn(w, b.id);
+  for (const k of bodies<PickupData>(w, "pickup")) if (ringOf(k.data.cx, k.data.cy) <= ring) despawn(w, k.id);
+  for (const p of bodies<PlayerData>(w, "player")) {
+    if (p.data.dead || ringOf(cellOf(p.x), cellOf(p.y)) > ring) continue;
+    knockOut(w, p, p.id); // nobody scores
+    p.data.drowned = true;
   }
 }
 
@@ -613,6 +657,8 @@ function botInput(w: World, id: string, n: number): Input {
   // For 3 s after a spawn a bot does not go back to its spawn cell: it spreads out from the crowd.
   const away = w.tick - me.data.born < BOT_AWAY_TICKS && me.data.home !== start ? me.data.home : -1;
   const walkable = (i: number) => r.tiles[i] === "." && !bombs.has(i) && !burning.has(i) && i !== away;
+  const sinking = warnedRing(r);
+  const stays = (i: number) => ringOf(i % COLS, Math.floor(i / COLS)) !== sinking; // not about to sink
 
   if (danger.has(start)) {
     const { dist, prev } = bfs(start, walkable);
@@ -626,7 +672,7 @@ function botInput(w: World, id: string, n: number): Input {
   const rivals = bodies<PlayerData>(w, "player").filter((p) => p.id !== id && !p.data.dead);
   const worth = (i: number): boolean => {
     const cx = i % COLS, cy = Math.floor(i / COLS);
-    for (const [dx, dy] of DIRS) { const t = tileAt(r, cx + dx, cy + dy); if (t !== "#" && t !== ".") return true; }
+    for (const [dx, dy] of DIRS) { const t = tileAt(r, cx + dx, cy + dy); if (burnable(t) && t !== ".") return true; }
     const hit = new Set(crossCells(r, cx, cy, me.data.range));
     return rivals.some((p) => p.data.protect <= 0 && hit.has(idx(cellOf(p.x), cellOf(p.y))));
   };
@@ -647,7 +693,10 @@ function botInput(w: World, id: string, n: number): Input {
   if (me.data.protect > config.protectTicks - BOT_SETTLE_TICKS && me.data.home >= 0) {
     const hx = me.data.home % COLS, hy = Math.floor(me.data.home / COLS);
     const open: number[] = [];
-    for (const [dx, dy] of DIRS) if (walkable(idx(hx + dx, hy + dy))) open.push(idx(hx + dx, hy + dy));
+    for (const [dx, dy] of DIRS) {
+      const i = idx(hx + dx, hy + dy);
+      if (walkable(i) && stays(i)) open.push(i);
+    }
     if (open.length) return steer(me, open[hash(n, me.data.home, r.round) % open.length], false);
   }
   // A speed pickup close by comes before bombing. The path keeps off every bomb's line: on one the bot
@@ -669,12 +718,13 @@ function botInput(w: World, id: string, n: number): Input {
     return steer(me, start, false); // wait here for the turn
   }
 
-  // Walk through lines of bombs that are still far from going off; stop only on safe cells.
+  // Walk through lines of bombs that are still far from going off; stop only on safe cells. Never step onto a
+  // ring about to sink: the bot would turn back to flee, over and over.
   const soon = new Set(burning);
   for (const b of bodies<BombData>(w, "bomb")) {
     if (b.data.fuse <= BOT_CAUTION_TICKS) for (const i of crossCells(r, b.data.cx, b.data.cy, b.data.range)) soon.add(i);
   }
-  const { dist, prev } = bfs(start, (i) => walkable(i) && !soon.has(i));
+  const { dist, prev } = bfs(start, (i) => walkable(i) && !soon.has(i) && stays(i));
   const slot = Math.floor((w.tick + n * 11) / 30);
   let best = -1;
   if (armed) {
@@ -702,7 +752,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, bonus: 0, score: 0, boost: 0 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false };
 }
 
 export const rules: GameRules = {
@@ -755,6 +805,7 @@ export const rules: GameRules = {
         despawn(w, k.id);
       }
     }
+    tickSink(w, r); // after the moves: a player who reached the next ring this tick is safe
     for (const p of players) {
       if (p.data.dead || p.data.protect > 0) continue;
       const b = blastAt(w, cellOf(p.x), cellOf(p.y));
