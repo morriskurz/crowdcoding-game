@@ -7,5 +7,46 @@
     "The bounty and the survival bonus are announced with popups at the scorer, and the 2x multiplier is visible on the knocker while it lasts",
     "In the after clip at least one player wears the red ring"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "The player with the longest chain (at least 1 bomb) has a clearly visible red ring around their body; nobody else has one, and the ring moves on when someone else takes the longest chain",
+          "met": true,
+          "evidence": "after/shot-2 and shot-3: one thick red ring on a single player (cyan bot at bottom, then far right), none in before. rules.test.ts 'chain leader' and the one-leader-per-tick test pass; tickLeader in rules.ts keeps the holder on a tie and moves the lead to a strictly longer chain."
+        },
+        {
+          "text": "A player who knocks out the ringed leader gains 5 extra points, gets a 2x knockout score multiplier for 10 s (150 ticks), and the leader's chain resets to 0 so the ring leaves them (covered by a rules test)",
+          "met": true,
+          "evidence": "rules.ts knockOut adds leaderBountyPoints=5, sets hunt=150 and clears the victim's chain and lead; rules.test.ts 'knocking the leader out pays the bounty and starts the hunt' (and the sea-shove case) passes."
+        },
+        {
+          "text": "A leader who stays un-knocked-out for 45 s (675 ticks) earns +2 points, and again after each further 45 s (covered by a rules test)",
+          "met": true,
+          "evidence": "rules.ts tickLeader pays 2 points every 675 ticks and resets the count; rules.test.ts 'every 45 s without a knockout pay the leader; a knockout restarts the count' passes. Cannot occur in the 12 s clip."
+        },
+        {
+          "text": "The bounty and the survival bonus are announced with popups at the scorer, and the 2x multiplier is visible on the knocker while it lasts",
+          "met": true,
+          "evidence": "assets.ts popups '+5 LEADER KO! x2' and '+2 UNTOUCHED' at the scorer, red x2 badge while hunt > 0; assets.test.ts badge and popup tests pass (113/113). Neither popup nor badge occurs in the shots."
+        },
+        {
+          "text": "In the after clip at least one player wears the red ring",
+          "met": true,
+          "evidence": "after/shot-2 and after/shot-3 show a player wearing the red ring."
+        }
+      ],
+      "findings": [
+        "Two different 'longest chain' markers can show at once (after/shot-3: gold crown on bot11 at top, red ring on the player at the right) because awardCrown gives a tie to the latest finisher and tickLeader keeps the holder: in rules.ts make the crown follow the same leader (or take the lead on the same tie rule).",
+        "knockOut in rules.ts zeroes a leader's chain but not d.crown, so a knocked-out ex-leader can keep the gold crown for up to 5 s while the ring moves on: set d.crown = 0 in the if (d.lead) block.",
+        "The bounty starts at a chain of 1, so early on the ring sits on whoever is first among many tied '1 chain' players (after/shot-3): consider requiring a chain of at least 2 in tickLeader (rules.ts); this needs the 'at least 1 bomb' criterion changed."
+      ],
+      "packagesTree": "36da06cd18cf4129df7d5a808377ddeb123a4544+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-23T22:40:25.439Z"
+    }
+  ]
 }
