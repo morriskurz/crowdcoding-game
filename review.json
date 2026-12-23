@@ -1,5 +1,5 @@
 {
-  "intent": "A player starts each life with one bomb. 20 seconds after one of their bombs has blasted they earn a second bomb slot (never more than 2), so they can lay a bomb early and still have one ready. Small bomb pips above every player's head show how many bombs that player can drop right now; a knocked-out player comes back with one.",
+  "intent": "A player starts each round with one bomb. 20 seconds after one of their bombs has blasted they earn a second bomb slot (never more than 2) and keep it for the rest of the round, so they can lay a bomb early and still have one ready. Small bomb pips above every player's head show how many bombs that player can drop right now, and a ring fills while the second bomb is being earned.",
   "accept": [
     "A player starts with 1 bomb held; 20 s (300 ticks) after one of their bombs blasts they hold one more, and can then have two live bombs at once",
     "A player never holds more than 2 bombs, however many of their bombs blast",

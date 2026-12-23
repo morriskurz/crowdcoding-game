@@ -54,5 +54,15 @@
         "minutes": 4.8
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "config: correct the bombsPerPlayer comment",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 3,
+    "done": false
   }
 ]
