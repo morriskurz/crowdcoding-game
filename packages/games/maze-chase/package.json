@@ -1,0 +1,25 @@
+{
+  "name": "@tcg/game-maze-chase",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "tcg": {
+    "title": "Maze chase",
+    "created": "2026-12-23T16:00:00.000Z",
+    "prototype": true,
+    "idea": "massive multiplayer maze chase \u2014 1 Pac-Man vs 99 ghosts \u2014 whoever catches Pac-Man becomes Pac-Man"
+  },
+  "dependencies": {
+    "@tcg/shared": "workspace:^",
+    "@tcg/kit": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

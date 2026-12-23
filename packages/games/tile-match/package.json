@@ -1,0 +1,25 @@
+{
+  "name": "@tcg/game-tile-match",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "tcg": {
+    "title": "Tile match",
+    "created": "2026-12-23T16:00:00.000Z",
+    "prototype": true,
+    "idea": "massive multiplayer tile-matching \u2014 players are the tiles \u2014 the one who completes a trio of colors scores"
+  },
+  "dependencies": {
+    "@tcg/shared": "workspace:^",
+    "@tcg/kit": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

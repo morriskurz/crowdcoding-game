@@ -1,0 +1,25 @@
+{
+  "name": "@tcg/game-territory",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "tcg": {
+    "title": "Territory",
+    "created": "2026-12-23T16:00:00.000Z",
+    "prototype": true,
+    "idea": "massive multiplayer territory capture \u2014 draw loops to claim land \u2014 your trail kills you while you're outside"
+  },
+  "dependencies": {
+    "@tcg/shared": "workspace:^",
+    "@tcg/kit": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
