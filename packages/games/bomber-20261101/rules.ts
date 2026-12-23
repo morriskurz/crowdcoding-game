@@ -14,6 +14,8 @@
 // Chain leader: the player with the longest chain (at least 1; a tie never steals the lead). Whoever knocks the
 // leader out gets 5 flat points and doubled knockout points for 10 s. Any knockout costs the leader their chain,
 // and so the lead. Every 45 s as leader without a knockout is worth 2 points.
+// Chain torch: a chain leaves a torch on the cell of its first bomb for 6 s (at most 3 lie on the field at once).
+// Whoever grabs it holds the maximum of bombs at once and carries the lit torch, also through a knockout.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -56,6 +58,8 @@ export interface PlayerData {
   unhitSeq: number; // increments each time this player earns the un-hit bonus (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
   drowned: boolean; // the last knockout was the sea (sinking ring or shove), not a blast (cleared on respawn)
+  torch: boolean; // carries a lit chain torch (a knockout does not take it away)
+  torchSeq: number; // increments each time this player grabs a torch (client popup trigger)
   shoved: number; // ticks left of the push effect after a shockwave moved this player (0 = none)
 }
 
@@ -81,6 +85,9 @@ export const PICKUP_TYPES: PickupType[] = [
 
 /** Appears on the round timer (RoundData.speedIn). Not in PICKUP_TYPES, so bricks never drop it. */
 export const SPEED_PICKUP = "speed";
+
+/** Left by a bomb chain on its first bomb's cell. Not in PICKUP_TYPES, so bricks never drop it. */
+export const TORCH_PICKUP = "torch";
 
 export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config.fuseTicks, rangeBonus: 0 }];
 
@@ -112,6 +119,7 @@ export interface PickupData {
   type: string;
   cx: number;
   cy: number;
+  ttl: number; // ticks left before the pickup goes out (0 = stays forever)
 }
 
 export interface RoundData {
@@ -319,7 +327,7 @@ function tickSpeedPickup(w: World, r: RoundData): void {
   if (!list.length) return; // the whole floor is taken or about to burn: skip this one
   const i = list[randomInt(w, list.length)];
   const cx = i % COLS, cy = Math.floor(i / COLS);
-  spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: SPEED_PICKUP, cx, cy } });
+  spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: SPEED_PICKUP, cx, cy, ttl: 0 } });
 }
 
 function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
@@ -370,6 +378,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.leadTicks = 0;
     d.hunt = 0;
     d.boost = 0;
+    d.torch = false;
     placePlayer(w, r.data, p);
   }
 }
@@ -482,8 +491,20 @@ function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
   setTile(r, idx(cx, cy), ".");
   if (PICKUP_TYPES.length && random(w) < config.pickupChance) {
     const t = pickWeighted(w, PICKUP_TYPES);
-    spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: t.name, cx, cy } });
+    spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: t.name, cx, cy, ttl: 0 } });
   }
+}
+
+/** Leaves a torch on the cell of a chain's first bomb, unless one lies there or torchMax lie on the field. */
+function dropTorch(w: World, cx: number, cy: number): void {
+  const torches = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === TORCH_PICKUP);
+  if (torches.length >= config.torchMax || torches.some((k) => k.data.cx === cx && k.data.cy === cy)) return;
+  spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: TORCH_PICKUP, cx, cy, ttl: config.torchTicks } });
+}
+
+/** Counts down every pickup with a lifetime and removes it at 0. */
+function agePickups(w: World): void {
+  for (const k of bodies<PickupData>(w, "pickup")) if (k.data.ttl > 0 && --k.data.ttl === 0) despawn(w, k.id);
 }
 
 /** Records a finished (or extended) chain of n bombs on its owner, with the bonus and multiplier it earns. */
@@ -584,10 +605,12 @@ function explodeBombs(w: World, r: RoundData): void {
   const bombs = bombMap(w);
   const queue: Entity<BombData>[] = [];
   const going = new Set<string>();
+  const first = new Set<string>(); // bombs set off by their own fuse: each starts a chain
   for (const b of bodies<BombData>(w, "bomb")) {
     b.data.fuse--;
     const burning = blastAt(w, b.data.cx, b.data.cy);
     if (burning) b.data.rootOwner = burning.data.owner;
+    if (b.data.fuse <= 0 && !burning) first.add(b.id);
     if (b.data.fuse <= 0 || burning) { queue.push(b); going.add(b.id); }
   }
   const broken = new Set<number>(); // blocks broken this tick still stop later arms
@@ -624,6 +647,7 @@ function explodeBombs(w: World, r: RoundData): void {
     }
     despawn(w, b.id);
     bombs.delete(idx(b.data.cx, b.data.cy));
+    if (first.has(b.id)) dropTorch(w, b.data.cx, b.data.cy);
     startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
     spawn<BlastData>(w, {
       kind: "blast",
@@ -859,7 +883,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0 };
 }
 
 export const rules: GameRules = {
@@ -881,6 +905,7 @@ export const rules: GameRules = {
       return;
     }
     ageBlasts(w);
+    agePickups(w); // before explodeBombs: a torch dropped this tick lies for exactly torchTicks ticks
     // Before explodeBombs: a countdown set by a blast this tick first counts down next tick, so the player
     // holds the extra bomb exactly extraBombTicks ticks after the blast.
     tickExtraBombs(w);
@@ -910,7 +935,12 @@ export const rules: GameRules = {
       for (const k of bodies<PickupData>(w, "pickup")) {
         if (k.data.cx !== cx || k.data.cy !== cy) continue;
         if (k.data.type === SPEED_PICKUP) d.boost = config.speedBoostTicks;
-        else PICKUP_TYPES.find((t) => t.name === k.data.type)?.apply(d);
+        else if (k.data.type === TORCH_PICKUP) {
+          d.bombs = config.maxBombsHeld;
+          d.extraIn = 0;
+          d.torch = true;
+          d.torchSeq++;
+        } else PICKUP_TYPES.find((t) => t.name === k.data.type)?.apply(d);
         despawn(w, k.id);
       }
     }
