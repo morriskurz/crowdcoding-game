@@ -36,7 +36,7 @@ function dataOf(e: Entity | undefined): Record<string, unknown> {
   return (e?.data as Record<string, unknown> | undefined) ?? {};
 }
 
-function playerColor(id: string): string {
+export function playerColor(id: string): string {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
   return `hsl(${(h >>> 0) % 360} 85% 62%)`;
@@ -452,6 +452,18 @@ function nearMe(next: Readonly<Ents>, x: number, y: number, fx: Fx): number {
   return clamp(1 - dist / 700, 0.25, 1);
 }
 
+/** Upward fountain over a bomber whose score just rose by `gain`: its own colour mixed with gold sparks. */
+function scoreFountain(p: Entity, gain: number, fx: Fx): void {
+  const count = clamp(Math.round(config.scoreBurstCount + (gain - 1) * config.scoreBurstPerPoint), config.scoreBurstCount, config.scoreBurstMaxCount);
+  const gold = Math.round(count * config.scoreBurstGoldShare);
+  const jet = {
+    x: p.x, y: p.y, angle: -Math.PI / 2, spread: 1.1, speedJitter: 0.4, shrink: false,
+    life: config.scoreBurstLife, gravity: config.scoreBurstGravity, drag: 0.1,
+  };
+  fx.particles.emit({ ...jet, count: count - gold, color: playerColor(p.id), speed: config.scoreBurstSpeed, size: config.scoreBurstSize });
+  fx.particles.emit({ ...jet, count: gold, color: "#ffd54a", speed: config.scoreBurstSpeed * 1.15, size: config.scoreBurstSize * 0.7 });
+}
+
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
   if (!prev) return;
@@ -541,6 +553,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         }
       }
     }
+    // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
+    const gain = num(b.score, 0) - num(a.score, 0);
+    if (gain > 0) scoreFountain(p, gain, fx);
     if (num(b.ko, 0) > num(a.ko, 0)) {
       popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
       if (mine) fx.sfx.play("coin");

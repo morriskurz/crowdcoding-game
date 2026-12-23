@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { drawOverlay, onSnapshot } from "./assets.js";
+import { drawOverlay, onSnapshot, playerColor } from "./assets.js";
 import { config } from "./config.js";
 
 type Ents = Record<string, Entity>;
@@ -88,5 +88,37 @@ describe("chain KO effects", () => {
     const c = mockCtx();
     drawOverlay(c.ctx, mockFx(200.1));
     expect(fullFlash(c.fills)).toBe(false);
+  });
+});
+
+describe("score fountain", () => {
+  /** Fountain emits after player "a" goes from score `from` to `to`, seen by a spectator. */
+  function fountain(from: number, to: number): any[] {
+    const fx = mockFx(300);
+    onSnapshot(
+      { round: roundEnt(), a: ent("a", "player", { score: from }, 220, 180) },
+      { round: roundEnt(), a: ent("a", "player", { score: to }, 220, 180) },
+      fx,
+    );
+    return fx.particles.emit.mock.calls.map(([o]: any[]) => o).filter((o: any) => o.gravity === config.scoreBurstGravity);
+  }
+  const total = (emits: any[]) => emits.reduce((s, o) => s + o.count, 0);
+
+  it("bursts upward from the scorer in its colour plus gold, for spectators too", () => {
+    const emits = fountain(0, 1);
+    expect(total(emits)).toBe(config.scoreBurstCount);
+    expect(emits.map((o) => o.color).sort()).toEqual([playerColor("a"), "#ffd54a"].sort());
+    for (const o of emits) expect(o).toMatchObject({ x: 220, y: 180, angle: -Math.PI / 2 });
+  });
+
+  it("grows with the points gained, up to the cap", () => {
+    expect(total(fountain(0, 3))).toBeGreaterThan(total(fountain(0, 1)));
+    expect(total(fountain(0, 50))).toBe(config.scoreBurstMaxCount);
+  });
+
+  it("stays quiet when the score is unchanged or reset, but not when it rises", () => {
+    expect(fountain(4, 4)).toHaveLength(0);
+    expect(fountain(4, 0)).toHaveLength(0);
+    expect(fountain(4, 5)).not.toHaveLength(0);
   });
 });
