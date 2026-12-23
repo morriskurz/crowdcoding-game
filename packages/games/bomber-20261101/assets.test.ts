@@ -309,6 +309,115 @@ describe("chain torch on the floor", () => {
   });
 });
 
+describe("chain torch on the players", () => {
+  const FLAME = "#ff5a1f", ORANGE = "#ff9a2e", GOLD = "#ffd54a";
+
+  /** Records fill colours and texts with their height and colour. */
+  function recCtx() {
+    const fills: string[] = [];
+    const texts: { s: string; y: number; style: string }[] = [];
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); };
+        if (prop === "fillText") return (s: string, _x: number, y: number) => { texts.push({ s, y, style: String(t.fillStyle) }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, fills, texts };
+  }
+  const player = (data: Record<string, unknown>) => ent("a", "player", data);
+  const floor = () => ent("t1", "pickup", { type: TORCH_PICKUP, cx: 2, cy: 2, ttl: 40 });
+  function draw(data: Record<string, unknown>) {
+    const c = recCtx();
+    drawEntity(c.ctx, player(data), mockFx(1));
+    return c;
+  }
+  function change(prev: Ents, next: Ents, time: number, me = "a") {
+    const fx = mockFx(time);
+    fx.me = me;
+    onSnapshot({ round: roundEnt(), ...prev }, { round: roundEnt(), ...next }, fx);
+    const c = recCtx();
+    drawOverlay(c.ctx, fx);
+    const emits: any[] = fx.particles.emit.mock.calls.map(([o]: any[]) => o);
+    const count = (color: string) => emits.filter((o) => o.color === color).reduce((n, o) => n + o.count, 0);
+    return { texts: c.texts, all: c.texts.map((t) => t.s).join("|"), emits, count, sounds: fx.sfx.play.mock.calls.map(([n]: any[]) => n) };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("draws a flame and a gold x2 on a living holder only", () => {
+    const lit = draw({ torch: true });
+    expect(lit.fills).toEqual(expect.arrayContaining([FLAME, ORANGE, "#fff6c2"]));
+    expect(lit.texts.find((t) => t.s === "x2")?.style).toBe(GOLD);
+    for (const off of [{ torch: false }, { torch: true, dead: true }, { torch: true, dead: true, drowned: true }]) {
+      expect(draw(off).fills).not.toContain(FLAME);
+      expect(draw(off).texts.map((t) => t.s)).not.toContain("x2");
+    }
+  });
+
+  it("tells the local taker TORCH! BOMB READY, not BLAST +1", () => {
+    const take = (time: number, me: string) =>
+      change({ a: player({ torchSeq: 0, bombs: 1 }), t1: floor() }, { a: player({ torchSeq: 1, bombs: 2 }) }, time, me);
+    const mine = take(1100, "a");
+    expect(mine.texts.find((t) => t.s === "TORCH! BOMB READY")?.style).toBe(ORANGE);
+    expect(mine.all).not.toContain("BLAST +1");
+    expect(mine.all).not.toContain("+1 BOMB");
+    expect(mine.sounds).toEqual(["pickup"]);
+    expect(mine.count(ORANGE) + mine.count(GOLD)).toBe(30);
+    const other = take(1110, "z");
+    expect(other.all).not.toContain("TORCH!");
+    expect(other.sounds).toEqual([]);
+    expect(other.count(ORANGE)).toBeGreaterThan(0);
+  });
+
+  it("only smokes when a torch goes out, also with a player on its cell; a round reset is silent", () => {
+    const out = change({ a: player({ torchSeq: 1 }), t1: floor() }, { a: player({ torchSeq: 1 }) }, 1120);
+    expect(out.all).not.toMatch(/TORCH|BLAST/);
+    expect(out.sounds).toEqual([]);
+    expect(out.emits).toHaveLength(1);
+    expect(out.emits[0]).toMatchObject({ color: "#8b8f98", additive: false });
+    const later = ent("round", "round", { phase: "play", round: 2 });
+    expect(change({ t1: floor() }, { round: later }, 1130).emits).toHaveLength(0);
+  });
+
+  it("pops up the torch knockout for everyone, clear of the popups of the same moment", () => {
+    const from = { torchKoSeq: 0, ko: 0, chainSeq: 0, bountySeq: 0, bombs: 1 };
+    const to = { torchKoSeq: 1, ko: 1, chainSeq: 1, chain: 6, bombs: 1 };
+    const ko = (more: Record<string, unknown>, time: number, me: string) => change({ a: player(from) }, { a: player({ ...to, ...more }) }, time, me);
+    const y = (r: { texts: { s: string; y: number }[] }, part: string) => r.texts.find((t) => t.s.includes(part))!.y;
+    const plain = ko({}, 1140, "z");
+    expect(plain.all).toContain("TORCH x2 · CHAIN 6");
+    expect([plain.count(ORANGE), plain.count(GOLD)]).toEqual([40, 15]);
+    expect(plain.sounds).toEqual([]);
+    expect(y(plain, "6 chain") - y(plain, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    const bounty = ko({ bountySeq: 1 }, 1150, "a");
+    expect(y(bounty, "LEADER KO") - y(bounty, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    expect(bounty.sounds).toContain("powerup");
+    const bomb = ko({ bombs: 2 }, 1160, "a");
+    expect(y(bomb, "+1 BOMB") - y(bomb, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    expect(change({ a: player(to) }, { a: player(to) }, 1170).all).not.toContain("TORCH x2");
+  });
+
+  it("drops an ember from a holder now and then, not every snapshot", () => {
+    const lit = { a: player({ torch: true }) };
+    expect(change(lit, lit, 1180).count(ORANGE)).toBe(2);
+    expect(change(lit, lit, 1180.1).emits).toHaveLength(0);
+    expect(change(lit, lit, 1181).count(ORANGE)).toBe(2);
+    expect(change({ a: player({ torch: true, dead: true }) }, { a: player({ torch: true, dead: true }) }, 1182).emits).toHaveLength(0);
+  });
+
+  it("lists the lit torch in the local player's status panel", () => {
+    const all = (torch: boolean, time: number) => change({ a: player({ torch }) }, { a: player({ torch }) }, time).all;
+    expect(all(true, 1190)).toContain("next KO x2");
+    expect(all(false, 1200)).not.toContain("next KO x2");
+  });
+});
+
 describe("bomb pips", () => {
   const T = config.extraBombTicks;
 
