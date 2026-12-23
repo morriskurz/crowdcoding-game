@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { drawEntity, drawOverlay, onSnapshot, playerColor } from "./assets.js";
+import { bombPips, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor } from "./assets.js";
 import { config } from "./config.js";
 import { SPEED_PICKUP } from "./rules.js";
 
@@ -221,5 +221,91 @@ describe("speed pickup", () => {
     const reset = collect(SPEED_PICKUP, 0, 800);
     expect(reset.fx.particles.emit).not.toHaveBeenCalled();
     expect(reset.texts).not.toContain("SPEED +30%");
+  });
+});
+
+describe("bomb pips", () => {
+  const T = config.extraBombTicks;
+
+  it("splits held bombs into ready and out", () => {
+    expect(bombPips(1, 0, 0)).toEqual({ ready: 1, out: 0, charge: null });
+    expect(bombPips(1, 1, 0)).toEqual({ ready: 0, out: 1, charge: null });
+    expect(bombPips(2, 1, 0)).toEqual({ ready: 1, out: 1, charge: null });
+    expect(bombPips(2, 2, 0)).toEqual({ ready: 0, out: 2, charge: null });
+  });
+
+  it("never goes negative with more live bombs than held", () => {
+    expect(bombPips(1, 3, 0)).toEqual({ ready: 0, out: 1, charge: null });
+  });
+
+  it("charges from 0 to 1 while a bomb is being earned, never at the max", () => {
+    expect(bombPips(1, 0, T).charge).toBe(0);
+    expect(bombPips(1, 0, T / 4).charge).toBeCloseTo(0.75);
+    expect(bombPips(config.maxBombsHeld, 0, T / 2).charge).toBeNull();
+  });
+
+  /** Arcs of pip size drawn for player "a", as [ready discs, hollow rings]. */
+  function drawn(data: Record<string, unknown>): { filled: number; rings: number } {
+    const out = { filled: 0, rings: 0 };
+    const state: Record<string, unknown> = {};
+    let r = 0;
+    const ctx: any = new Proxy(state, {
+      get(t, prop) {
+        if (prop === "arc") return (_x: number, _y: number, rr: number) => { r = rr; };
+        if (prop === "fill") return () => { if (r === 4.2 && t.fillStyle === "#0b0e14") out.filled++; };
+        if (prop === "stroke") return () => { if (r === 4.2 && t.globalAlpha === 0.5) out.rings++; };
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    drawEntity(ctx, ent("a", "player", data), mockFx(1));
+    return out;
+  }
+
+  it("draws pips from the live bombs of the last snapshot, and none on a ghost", () => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => mockGlow() }) });
+    const a = ent("a", "player", { bombs: 2 });
+    const bomb = (id: string, owner: string) => ent(id, "bomb", { owner });
+    onSnapshot(null, { round: roundEnt(), a, b1: bomb("b1", "a"), b2: bomb("b2", "z") }, mockFx(900));
+    expect(drawn({ bombs: 2 })).toEqual({ filled: 1, rings: 1 });
+    expect(drawn({ bombs: 2, dead: true })).toEqual({ filled: 0, rings: 0 });
+    onSnapshot(null, { round: roundEnt(), a }, mockFx(901));
+    expect(drawn({ bombs: 2 })).toEqual({ filled: 2, rings: 0 });
+    vi.unstubAllGlobals();
+  });
+  const mockGlow = () => new Proxy({}, {
+    get: (_t, prop) => (prop === "createRadialGradient" ? () => ({ addColorStop() {} }) : () => undefined),
+    set: () => true,
+  });
+
+  it("lifts the name above the pips, and higher over a crown", () => {
+    const dy = (data: Record<string, unknown>) => nameStyle(ent("a", "player", data), "a", mockFx(1)).dy ?? 0;
+    expect(dy({})).toBeLessThan(-2 * 4.2);
+    expect(dy({ crown: 75 })).toBeLessThan(dy({}) - 20);
+    expect(dy({ dead: true })).toBe(-2);
+  });
+
+  it("pops up +1 BOMB only when a known player earns one in the same round", () => {
+    const texts = (prev: Ents, next: Ents, time: number): string[] => {
+      const fx = mockFx(time);
+      onSnapshot(prev, next, fx);
+      const seen: string[] = [];
+      const ctx: any = new Proxy({}, {
+        get(_t, prop) {
+          if (prop === "fillText") return (s: string) => { seen.push(s); };
+          if (prop === "measureText") return () => ({ width: 50 });
+          return () => undefined;
+        },
+        set() { return true; },
+      });
+      drawOverlay(ctx, fx);
+      return seen;
+    };
+    const a = (bombs: number) => ent("a", "player", { bombs });
+    const later = ent("round", "round", { phase: "play", round: 2 });
+    expect(texts({ round: roundEnt(), a: a(1) }, { round: roundEnt(), a: a(2) }, 1000)).toContain("+1 BOMB");
+    expect(texts({ round: roundEnt(), a: a(2) }, { round: roundEnt(), a: a(2) }, 1010)).not.toContain("+1 BOMB");
+    expect(texts({ round: roundEnt() }, { round: roundEnt(), a: a(2) }, 1020)).not.toContain("+1 BOMB");
+    expect(texts({ round: roundEnt(), a: a(1) }, { round: later, a: a(2) }, 1030)).not.toContain("+1 BOMB");
   });
 });
