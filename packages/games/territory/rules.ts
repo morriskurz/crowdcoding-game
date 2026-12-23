@@ -704,7 +704,7 @@ function botInput(w: World, id: string, n: number): Input {
   let risk = 99;
   if (outside) {
     for (const e of enemies) {
-      const speed = e.data.cd === 0 ? 0.6 : 1; // a boost-ready enemy is effectively closer
+      const speed = e.data.cd === 0 ? 0.8 : 1; // a boost-ready enemy is effectively closer
       for (let k = 0; k < trail.length; k += 2) risk = Math.min(risk, Math.floor(manhattan(side, e.data.c, trail[k]) * speed));
       risk = Math.min(risk, Math.floor(manhattan(side, e.data.c, at) * speed));
     }
@@ -724,7 +724,7 @@ function botInput(w: World, id: string, n: number): Input {
   if (outside) {
     const home = goHome();
     const homeDist = home?.dist ?? 99;
-    const margin = 2 + (n % 3);
+    const margin = 3 + (n % 3);
     if (home && risk <= homeDist + margin) return dirInput(home.dir, canBoost && risk <= homeDist + 1);
     // Too long out (or the round ends soon): head back.
     if (home && (trail.length > 70 + (n % 4) * 15 || r.ticksLeft < homeDist * 2 + 30)) return dirInput(home.dir, false);
@@ -754,7 +754,7 @@ function botInput(w: World, id: string, n: number): Input {
   }
 
   // Plan a rectangle. Bigger when nobody is near; per-bot variety from the hash.
-  const greed = 0.8 + (n % 4) * 0.2;
+  const greed = 0.7 + (n % 5) * 0.3;
   const space = (nearest > 22 ? 1.8 : nearest > 12 ? 1.3 : 0.9) * greed;
   const depth = Math.max(3, Math.round((5 + (h % 8)) * space));
   const width = Math.max(4, Math.round((6 + ((h >>> 4) % 10)) * space));
@@ -781,8 +781,10 @@ function botInput(w: World, id: string, n: number): Input {
       const sc = score(o);
       if (sc > bs) { bs = sc; best = o; }
     }
-    // An enemy right at the border of my land: stay in and wait for it to pass (turn inward).
-    if (near && nearest <= 3 && grid[stepCell(side, at, best)] !== mine) {
+    // An enemy close to my border could cut me as soon as I step out: stay in and wait for it to
+    // pass (turn inward). Not forever: every few seconds a bot dares it anyway.
+    const dare = (w.tick + n * 17) % 90 < 25;
+    if (near && nearest <= 7 + (n % 4) && !dare && grid[stepCell(side, at, best)] !== mine) {
       for (const o of [(dir + 1) % 4, (dir + 3) % 4, dir]) { const nb = stepCell(side, at, o); if (nb >= 0 && grid[nb] === mine) return dirInput(o); }
     }
     return dirInput(best);

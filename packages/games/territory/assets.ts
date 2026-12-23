@@ -16,7 +16,10 @@ type P = Entity<PlayerData>;
 
 // --- colours -------------------------------------------------------------------------------------------
 
-const HUES = [350, 195, 48, 155, 272, 22, 318, 95, 215, 62, 292, 128, 0, 180, 240, 35];
+// The first 12 slots get hand-spread hues (neighbours in join order far apart, alternating lightness);
+// later slots continue by the golden angle.
+const HUES = [355, 185, 55, 235, 120, 295, 25, 205, 85, 265, 150, 325];
+const LIGHT = [0.55, 0.45, 0.5, 0.6, 0.42, 0.58, 0.52, 0.4, 0.48, 0.65, 0.5, 0.45];
 function hueOf(slot: number): number {
   return slot < HUES.length ? HUES[slot] : (HUES[slot % HUES.length] + 137.5 * Math.floor(slot / HUES.length)) % 360;
 }
@@ -30,10 +33,11 @@ interface Colors { land: [number, number, number]; lip: [number, number, number]
 const COLORS: Colors[] = [];
 for (let s = 0; s < MAX_SLOTS; s++) {
   const h = hueOf(s);
+  const l = LIGHT[s % LIGHT.length];
   COLORS.push({
-    land: hslRgb(h, 0.62, 0.5),
-    lip: hslRgb(h, 0.55, 0.3),
-    css: `hsl(${h} 62% 50%)`,
+    land: hslRgb(h, 0.66, l),
+    lip: hslRgb(h, 0.55, l * 0.58),
+    css: `hsl(${h} 66% ${Math.round(l * 100)}%)`,
     head: `hsl(${h} 85% 62%)`,
     trail: `hsl(${h} 90% 72%)`,
     dark: `hsl(${h} 55% 26%)`,
@@ -327,7 +331,10 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: P, fx: Fx): void {
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  if (e.id === leader && round?.phase === "play") {
+  if (round?.phase === "results" && e.id === round.winner) {
+    drawGlow(ctx, e.x, e.y - C, 40, "#ffd23a", 0.6);
+    drawCrown(ctx, e.x, e.y - h / 2 - 6 - Math.abs(Math.sin(fx.time * 3)) * 4, 13);
+  } else if (e.id === leader && round?.phase === "play") {
     drawGlow(ctx, e.x, e.y - C, 16, "#ffd23a", 0.35);
     drawCrown(ctx, e.x, e.y - h / 2 - 3 + Math.sin(fx.time * 4) * 1.2, 7);
   }
@@ -677,7 +684,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
 
   // Minimap: everyone's land at a glance (bottom right on desktop, top right on phones).
-  if (narrow) drawMinimap(ctx, fx, W - 96, 56, 86);
+  if (narrow) drawMinimap(ctx, fx, W - 94, py + 66, 86);
   else drawMinimap(ctx, fx, W - 168, H - 168, 156);
 
   // Boost: cooldown ring around the touch button, or a bar at the bottom on desktop.
@@ -753,7 +760,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const rows = ranked.slice(0, narrow ? 5 : 6);
     const bw = Math.min(W - 16, 420);
     const bh = 128 + rows.length * 26;
-    const bx = W / 2 - bw / 2, by = Math.max(py + 62, H / 2 - bh / 2);
+    // Below the centre: the camera shows the winner there.
+    const bx = W / 2 - bw / 2, by = Math.max(py + 62, Math.min(H - bh - 8, H / 2 + 34));
     panel(ctx, bx, by, bw, bh, 0.8);
     const bounce = Math.abs(Math.sin(fx.time * 3)) * 4;
     drawCrown(ctx, W / 2, by + 34 - bounce, 16);
