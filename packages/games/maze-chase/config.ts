@@ -48,7 +48,7 @@ export const config = {
   regrowAway: 4, // cells: pellets never grow back this close to a runner
   orbPairs: 1, // pairs of power-up spots per maze (mirrored left/right) ...
   playersPerOrbPair: 20, // ... plus one pair per this many players
-  orbRegrowTicks: 300, // 20 s until an eaten power-up grows back at its spot
+  orbRegrowTicks: 450, // 30 s until an eaten power-up grows back at its spot
   frightTicks: 75, // 5 s of scared hunters
   eatenTicks: 45, // 3 s an eaten hunter waits in the pen
 

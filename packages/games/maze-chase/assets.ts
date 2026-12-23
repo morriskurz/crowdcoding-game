@@ -37,6 +37,7 @@ const trails = new Map<string, Trail>();
 let roleFlash = 0; // fx.time when my role last changed
 let roundStart = -10; // fx.time when the current round started (for the goal line)
 let lastRunner: string | null = null; // spectate focus (sticky)
+let lastCatch = { x: 0, y: 0, t: -10 }; // where and when the last catch happened (spectate lingers there)
 
 function num(v: unknown, d: number): number {
   return typeof v === "number" && Number.isFinite(v) ? v : d;
@@ -519,6 +520,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       fx.sfx.play("hit", { volume: 0.5 + 0.5 * vol });
       fx.camera.shake(6 + 8 * vol, 0.45);
       popup(vx, vy - 24, "CAUGHT!", "#ff6b8b", fx, 24, 1.5);
+      lastCatch = { x: vx, y: vy, t: fx.time };
       say(`${name(p.id)} caught ${victim ? name(victim) : "the runner"}`, GOLD, fx);
     }
     if (mine && (a.run === true) !== (b.run === true)) {
@@ -551,9 +553,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 // --- spectator camera ------------------------------------------------------------------------------------
 
 /** Follow the runner (with several: the one with the most hunters close by); the winner during results. */
-export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<string, string>>, _fx: Fx): { x: number; y: number; focus?: string } | null {
+export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<string, string>>, fx: Fx): { x: number; y: number; focus?: string } | null {
   const r = roundOf();
   const ps = list.filter((e) => e.kind === "player");
+  // A catch just happened: stay on the spot for a moment, then fly to the new runner.
+  if (fx.time - lastCatch.t < 1.3 && r?.phase === "play") return { x: lastCatch.x, y: lastCatch.y };
   if (r?.phase === "results") {
     const w = ps.find((p) => p.id === r.winner);
     if (w) return { x: w.x, y: w.y, focus: w.id };
