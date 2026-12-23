@@ -160,7 +160,9 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const m = mazeOf(r);
   const W = m.cols * C, H = m.rows * C;
   // Camera: the maze is the world; show ~300 cells to a player, more to a spectator.
-  fx.camera.bounds = { x: 0, y: 0, w: W, h: H };
+  // A little room above and below the maze, so the HUD never hides the top and bottom corridors.
+  const top = 110 / fx.camera.zoom;
+  fx.camera.bounds = { x: 0, y: -top, w: W, h: H + top + 40 / fx.camera.zoom };
   const cells = fx.me && latest[fx.me] ? 300 : 430;
   fx.camera.zoom = clamp(Math.sqrt((fx.camera.viewW * fx.camera.viewH) / (C * C * cells)), 0.45, 3);
   ctx.drawImage(mazeCanvas(r, m) as CanvasImageSource, 0, 0);
@@ -317,7 +319,7 @@ function drawHunter(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const out = num(d.out, 0);
   const fear = num(d.fear, 0);
-  const sprint = num(d.cd, 0) > config.sprintCooldown - config.sprintTicks;
+  const sprint = num(d.cd, 0) > config.sprintCooldown - config.sprintTicks && num(d.fear, 0) <= 0;
   const color = hunterColor(e.id);
   const scared = fear > 0 && (fear > 30 || Math.sin(fx.time * 20) > 0);
   const body = scared ? SCARED : color;
@@ -504,7 +506,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     const a = dataOf(q), b = dataOf(p);
     const mine = p.id === fx.me;
     // A catch: this hunter became the runner.
-    if (num(b.caught, 0) > num(a.caught, 0)) {
+    if (num(b.got, 0) > num(a.got, 0)) {
       let victim = "";
       for (const o of Object.values(next)) {
         if (o.kind === "player" && o.id !== p.id && isRunner(prev[o.id]) && !isRunner(o)) victim = o.id;
@@ -539,7 +541,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       if (mine) fx.sfx.play("whoosh", { volume: 0.7 });
     }
     // Tunnel jumps.
-    if (Math.abs(p.x - q.x) > C * 4 && num(b.out, 0) <= 0 && num(b.caught, 0) === num(a.caught, 0) && (a.run === true) === (b.run === true)) {
+    if (Math.abs(p.x - q.x) > C * 4 && num(b.out, 0) <= 0 && num(b.got, 0) === num(a.got, 0) && (a.run === true) === (b.run === true)) {
       fx.particles.emit({ x: p.x, y: p.y, count: 16, color: "#78dcff", speed: 120, life: 0.4, size: 2.5, drag: 3 });
       if (mine) fx.sfx.play("whoosh", { volume: 0.5, pitch: 1.4 });
     }
@@ -815,7 +817,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fillStyle = "#ffe08a";
       ctx.fillText(String(pts(p)), W / 2 + bw / 2 - 70, y);
       ctx.fillStyle = "rgba(255,255,255,0.75)";
-      ctx.fillText(String(num(dataOf(p).caught, 0)), W / 2 + bw / 2 - 12, y);
+      ctx.fillText(String(num(dataOf(p).got, 0)), W / 2 + bw / 2 - 12, y);
     });
     ctx.textAlign = "center";
     ctx.font = "14px system-ui, sans-serif";

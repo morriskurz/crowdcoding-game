@@ -237,7 +237,7 @@ describe("roles", () => {
     const r = pl(w, "r"), h = pl(w, "h");
     expect(h.data.run).toBe(true);
     expect(r.data.run).toBe(false);
-    expect(h.data.caught).toBe(1);
+    expect(h.data.got).toBe(1);
     expect(h.data.safe).toBeGreaterThan(config.protectTicks - 3);
     // The new runner is moved away from the hunters, the old runner away from the new runner.
     const d = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y) / config.cell;
@@ -375,13 +375,13 @@ describe("bots and determinism", () => {
     const winners: string[] = [];
     const total = 2 * (config.roundSeconds + config.resultsSeconds) * config.tickHz + 30;
     for (let t = 0; t < total; t++) {
-      const before = new Map(bodies<PlayerData>(w, "player").map((p) => [p.id, { x: p.x, y: p.y, caught: p.data.caught, out: p.data.out }]));
+      const before = new Map(bodies<PlayerData>(w, "player").map((p) => [p.id, { x: p.x, y: p.y, got: p.data.got, out: p.data.out }]));
       botTick(w);
       const r = rd(w);
       if (r.phase === "results") { if (r.ticksLeft === config.resultsSeconds * config.tickHz) winners.push(r.winner); continue; }
       for (const p of bodies<PlayerData>(w, "player")) {
         const b = before.get(p.id)!;
-        if (p.data.caught > b.caught) catches++;
+        if (p.data.got > b.got) catches++;
         if (p.data.out > 0 && b.out === 0) eats++;
         const s = p.x === b.x && p.y === b.y && p.data.out === 0 ? (still.get(p.id) ?? 0) + 1 : 0;
         still.set(p.id, s);

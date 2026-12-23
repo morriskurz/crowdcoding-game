@@ -45,7 +45,7 @@ const C = config.cell;
 export interface PlayerData {
   run: boolean; // role: runner (true) or hunter
   pts: number; // points this round (only runners earn them)
-  caught: number; // runners caught this round
+  got: number; // catches: runners this player caught this round
   dir: number; // current heading 0 up, 1 right, 2 down, 3 left, -1 none
   want: number; // buffered heading, taken at the next cell middle that allows it (-1 none)
   cd: number; // action cooldown ticks left (boost active while cd > cooldown - boostTicks)
@@ -496,7 +496,7 @@ function makeHunter(w: World, m: Maze, p: Entity<PlayerData>): void {
 
 function resetPlayer(d: PlayerData): void {
   d.pts = 0;
-  d.caught = 0;
+  d.got = 0;
   d.run = false;
   d.cd = 0;
   d.safe = 0;
@@ -667,7 +667,7 @@ function penCell(m: Maze, w: World, n: number): number {
 
 /** Runner r catches hunter h's touch: roles swap. */
 function catchRunner(w: World, m: Maze, runner: Entity<PlayerData>, hunter: Entity<PlayerData>): void {
-  hunter.data.caught++;
+  hunter.data.got++;
   makeHunter(w, m, runner);
   makeRunner(w, m, hunter);
 }
@@ -942,16 +942,29 @@ function teamGoals(w: World, v: BotView): Map<string, { runner: Entity<PlayerDat
       free.delete(bh);
       open.delete(bc);
     }
-    // Everyone else: alternate between ambushing ahead of the runner and chasing; in big teams a few
-    // guard the power-ups.
-    let k = 0;
-    for (const h of free) {
+    // Everyone else spreads around the runner: hunter k of the rest heads for the cell 4-7 steps
+    // from the runner in its own compass direction, so the runner gets surrounded instead of followed
+    // by a conga line. In big teams a few guard the power-ups instead.
+    const rest = [...free];
+    const rx = r.x / C, ry = r.y / C;
+    const ring: number[] = [];
+    for (let c = 0; c < rmap.length; c++) if (rmap[c] >= 4 && rmap[c] <= 7) ring.push(c);
+    rest.forEach((h, k) => {
       let goal = rcell;
       if (team.length > 12 && k % 6 === 5 && v.orbs.length) goal = v.orbs[k % v.orbs.length];
-      else if (k % 2 === 0) goal = projectAhead(m, decisionCell(m, r), r.data.dir, 3 + (k % 3) * 2);
+      else if (ring.length) {
+        const ang = (2 * Math.PI * k) / rest.length + v.r.round;
+        const ax = Math.cos(ang), ay = Math.sin(ang);
+        let bv = -Infinity;
+        for (const c of ring) {
+          const dx = (c % m.cols) + 0.5 - rx, dy = Math.floor(c / m.cols) + 0.5 - ry;
+          const len = Math.sqrt(dx * dx + dy * dy) || 1;
+          const val = (dx * ax + dy * ay) / len;
+          if (val > bv) { bv = val; goal = c; }
+        }
+      }
       goals.set(h.id, { runner: r, goal });
-      k++;
-    }
+    });
   }
   v.goals = goals;
   return goals;
@@ -960,7 +973,7 @@ function teamGoals(w: World, v: BotView): Map<string, { runner: Entity<PlayerDat
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { run: false, pts: 0, caught: 0, dir: -1, want: -1, cd: 0, safe: 0, out: 0, fear: 0 };
+  return { run: false, pts: 0, got: 0, dir: -1, want: -1, cd: 0, safe: 0, out: 0, fear: 0 };
 }
 
 function eatAt(w: World, r: RoundData, m: Maze, p: Entity<PlayerData>): void {
