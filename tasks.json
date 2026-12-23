@@ -1,57 +1,75 @@
 [
   {
     "id": "t1",
-    "title": "config: speed pickup interval, boost factor and duration",
+    "title": "config: extra bomb delay and max bombs held",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 5,
-    "actualMin": 1.1,
+    "actualMin": 1.3,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.1
+        "minutes": 1.3
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: timed speed pickup spawns, 30% boost for 6 s, bots fetch it + tests",
+    "title": "rules: earn a second bomb 20 s after a blast, max 2 + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 5.4,
+    "actualMin": 4.9,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 5.4
+        "minutes": 4.9
       }
     ]
   },
   {
     "id": "t3",
-    "title": "assets: glowing cyan speed pickup, boosted-player aura, collect popup",
+    "title": "assets: bomb pips above each player's head",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 3.5,
+    "estMin": 20,
+    "actualMin": 4.8,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 3.5
+        "minutes": 4.8
+      }
+    ]
+  },
+  {
+    "id": "t4",
+    "title": "config: correct the bombsPerPlayer comment",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 3,
+    "actualMin": 0.9,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 0.9
       }
     ]
   }

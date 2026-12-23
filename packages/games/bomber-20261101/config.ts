@@ -19,7 +19,9 @@ export const config = {
   fuseTicks: 45, // 3 s
   blastRange: 2, // cells per arm at round start
   maxBlastRange: 6, // pickups never push the range past this
-  bombsPerPlayer: 1, // live bombs per player at a time
+  bombsPerPlayer: 1, // bombs a player holds at the start of a round
+  extraBombTicks: 300, // 20 s after a player's bomb blasts they earn one more bomb, kept until the round ends
+  maxBombsHeld: 2, // a player never holds more bombs than this
   blastTicks: 8, // how long a blast burns (and kills) after it goes off
 
   // Pickups dropped by broken bricks

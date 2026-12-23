@@ -1,9 +1,9 @@
 {
-  "id": "32",
-  "spec": "every 20 seconds a glowing pickup appears at a random spot and gives whoever touches it 30% more speed for 6 seconds, for all players",
+  "id": "33",
+  "spec": "20 seconds after a player's bomb blast, they earn one extra bomb, up to a maximum of 2 held. Held bombs are shown as pips above the player's head, so bombing early no longer sidelines a player.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/32-bomber-20261101",
+  "branch": "f/33-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-23T20:16:52.341Z"
+  "updatedAt": "2026-12-23T21:05:21.635Z"
 }

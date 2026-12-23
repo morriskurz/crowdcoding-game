@@ -1,10 +1,10 @@
 {
-  "intent": "Every 20 seconds a glowing speed pickup appears on a random free floor cell of the bomber arena. Any player (human or bot) who walks onto it moves 30% faster for 6 seconds, which visibly helps them outrun blasts and reach rivals.",
+  "intent": "A player starts each round with one bomb. 20 seconds after one of their bombs has blasted they earn a second bomb slot (never more than 2) and keep it for the rest of the round, so they can lay a bomb early and still have one ready. Small bomb pips above every player's head show how many bombs that player can drop right now, and a ring fills while the second bomb is being earned.",
   "accept": [
-    "A glowing speed pickup appears on a random free floor cell shortly after a round starts and then every 20 seconds (300 ticks)",
-    "A player who touches it collects it and moves 30% faster for 6 seconds (90 ticks), then returns to normal speed; this works the same for every player and bot",
-    "The speed pickup looks clearly different from the blast pickup: a pulsing cyan glow that stands out on the floor",
-    "A boosted player is recognisable while the boost lasts (cyan aura or speed streaks), and the after clip shows the pickup on the field or a boosted player"
+    "A player starts with 1 bomb held; 20 s (300 ticks) after one of their bombs blasts they hold one more, and can then have two live bombs at once",
+    "A player never holds more than 2 bombs, however many of their bombs blast",
+    "Above every living player's head there are bomb pips: one filled pip per bomb they can drop right now, a hollow pip for a slot whose bomb is out on the field",
+    "In the after clip, players are seen with two pips, and a pip empties when that player drops a bomb and refills when it blasts"
   ],
   "rounds": [
     {
@@ -14,32 +14,34 @@
       "visible": true,
       "criteria": [
         {
-          "text": "A glowing speed pickup appears on a random free floor cell shortly after a round starts and then every 20 seconds (300 ticks)",
+          "text": "A player starts with 1 bomb held; 20 s (300 ticks) after one of their bombs blasts they hold one more, and can then have two live bombs at once",
           "met": true,
-          "evidence": "after/video.mp4 about 3 s: bolt pickup appears on the free cell above bot11. rules.ts tickSpeedPickup with speedPickupFirstTicks 45 and speedPickupEveryTicks 300 (cap of 3 uncollected); rules.test.ts 'appears after 3 s on a free floor cell, then every 20 s' over 20 seeds."
+          "evidence": "rules.ts startExtraBomb/tickExtraBombs and dropBomb (liveBombs >= data.bombs); rules.test.ts 'is earned exactly extraBombTicks after the player's bomb blasts' and 'lets the player have two live bombs at once, not three'; 72/72 game tests pass"
         },
         {
-          "text": "A player who touches it collects it and moves 30% faster for 6 seconds (90 ticks), then returns to normal speed; this works the same for every player and bot",
+          "text": "A player never holds more than 2 bombs, however many of their bombs blast",
           "met": true,
-          "evidence": "rules.ts speedOf() is used by movePlayer for every player, speedBoostFactor 1.3, speedBoostTicks 90; rules.test.ts 'makes the player 30% faster for 90 ticks, then normal again'. In after/video.mp4 bot11 collects it and is boosted."
+          "evidence": "rules.ts clamps to config.maxBombsHeld = 2; rules.test.ts 'never goes above maxBombsHeld and starts no countdown there'"
         },
         {
-          "text": "The speed pickup looks clearly different from the blast pickup: a pulsing cyan glow that stands out on the floor",
+          "text": "Above every living player's head there are bomb pips: one filled pip per bomb they can drop right now, a hollow pip for a slot whose bomb is out on the field",
           "met": true,
-          "evidence": "after/video.mp4 frames at about 3.0 s: cyan halo, rotating ring and white lightning bolt with a particle burst, against the purple/orange '+1' blast pickup in after/shot-2. assets.ts drawSpeedPickup pulses with pulse(fx.time, 1)."
+          "evidence": "after/shot-1: a filled pip above idle players; after/shot-2: hollow pips on bot8, bot0, bot11, bot5, bot6 while bombs are on the field; assets.test.ts covers no pips on a ghost"
         },
         {
-          "text": "A boosted player is recognisable while the boost lasts (cyan aura or speed streaks), and the after clip shows the pickup on the field or a boosted player",
+          "text": "In the after clip, players are seen with two pips, and a pip empties when that player drops a bomb and refills when it blasts",
           "met": true,
-          "evidence": "after/shot-2: bot11 has a bright cyan ring that before/shot-2 does not have; video frames from 3 s show the ring and speed streaks behind it while it moves."
+          "evidence": "after/shot-2 shows emptied pips, after/shot-3 shows refilled pip plus charging ring (bot0, bot11) as the second pip; an actually earned second bomb never appears in the 12 s clip"
         }
       ],
       "findings": [
-        "Optional polish: the cyan aura on a cyan-hued player (bot11 in the preview) reads mostly as a ring of the same colour; in assets.ts drawBoost add a white outer ring so it stands out on every player colour.",
-        "Optional polish: the pickup was on the floor for only about 0.3 s before a neighbouring bot took it; in rules.ts tickSpeedPickup prefer cells a few steps away from every player so viewers see it and there is a race for it."
+        "Pips are small (PIP_R 4.2, about 10 px in the 1280 px clip, a few px on a phone): optionally raise PIP_R to about 6 and PIP_GAP to about 17 in packages/games/bomber-20261101/assets.ts (assets.test.ts matches radius 4.2, so update it too).",
+        "The 12 s clip cannot show the payoff: the second bomb arrives at least about 23 s into a round (config.extraBombTicks = 300), so viewers see only the charging ring and never '+1 BOMB' or two live bombs.",
+        "'1 chain' popups cover pips and names (after/shot-3, bot8); this comes from the existing popups, minor.",
+        "The preview ocr gate failure is not caused by this feature: tesseract is not installed here ('tesseract failed ... undefined' is a spawn failure in scripts/gates/ocr.mjs), so the offensive-text check did not run at all."
       ],
-      "packagesTree": "7a3d017efbb9598a7eb4fffdb37d0d7556946003+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-23T20:16:14.918Z"
+      "packagesTree": "d623e87dce52cee040318466f8bbbd73caa9ec34+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-23T21:04:43.438Z"
     }
   ]
 }

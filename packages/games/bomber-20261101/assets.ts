@@ -8,6 +8,8 @@ const COLS = config.cols;
 const ROWS = config.rows;
 const SPEED_COLOR = "#35e0ff";
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
+const PIP_R = 4.2; // bomb pips above the head
+const PIP_GAP = 12.5;
 
 export const scene: Scene = {
   width: COLS * C,
@@ -22,6 +24,7 @@ type Ents = Record<string, Entity>;
 let latest: Ents = {};
 interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean }
 const popups: Popup[] = [];
+const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null;
 let flashStart = -Infinity;
 const chainHits: Array<{ killer: string; t: number }> = [];
@@ -195,6 +198,68 @@ function drawBoost(ctx: CanvasRenderingContext2D, e: Entity, boost: number, fx: 
   ctx.restore();
 }
 
+/** Bomb slots of a player: ready to drop, out on the field, and how far the next bomb is earned (0..1, null = none coming). */
+export function bombPips(bombs: number, live: number, extraIn: number): { ready: number; out: number; charge: number | null } {
+  const ready = clamp(bombs - live, 0, bombs);
+  const charge = bombs < config.maxBombsHeld && extraIn > 0 ? clamp(1 - extraIn / config.extraBombTicks, 0, 1) : null;
+  return { ready, out: bombs - ready, charge };
+}
+
+/** Space kept free above the head for whatever sits there now (crown, rings); pips and name stack on top of it. */
+function headroom(d: Record<string, unknown>): number {
+  if (num(d.crown, 0) > 0) return 28;
+  if (num(d.mult, 0) > 0) return 16;
+  if (num(d.boost, 0) > 0 || num(d.bonus, 0) > 0) return 9;
+  return num(d.protect, 0) > 0 ? 6 : 3;
+}
+
+function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
+  const { ready, out, charge } = bombPips(num(d.bombs, config.bombsPerPlayer), liveBombs.get(e.id) ?? 0, num(d.extraIn, 0));
+  const slots = ready + out + (charge === null ? 0 : 1);
+  const y = e.y - e.r - headroom(d) - PIP_R - 1;
+  ctx.save();
+  for (let i = 0; i < slots; i++) {
+    const x = e.x + (i - (slots - 1) / 2) * PIP_GAP;
+    ctx.beginPath();
+    ctx.arc(x, y, PIP_R, 0, Math.PI * 2);
+    if (i < ready) {
+      // Ready: a tiny bomb with a burning fuse.
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#0b0e14";
+      ctx.fill();
+      ctx.strokeStyle = "#f4f7ff";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = "#ff9a1f";
+      ctx.beginPath();
+      ctx.arc(x + 3, y - 3.6, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff3b0";
+      ctx.beginPath();
+      ctx.arc(x + 3, y - 3.6, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (i < ready + out) {
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = "#f4f7ff";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    } else {
+      // Being earned: an orange arc fills the ring clockwise from the top.
+      ctx.globalAlpha = 0.3;
+      ctx.strokeStyle = "#f4f7ff";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = "#ff9a1f";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(x, y, PIP_R, -Math.PI / 2, -Math.PI / 2 + (charge ?? 0) * Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const color = playerColor(e.id);
@@ -304,7 +369,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#ffd54a";
-    ctx.fillText(`x${(1 + bonus / 100).toFixed(1)}`, e.x, e.y - r - 14);
+    ctx.fillText(`x${(1 + bonus / 100).toFixed(1)}`, e.x + r + 18, e.y - r + 2); // beside the head: pips and name are above it
   }
   // Eyes look where the player walks.
   const lx = clamp(e.vx, -1, 1) * 3, ly = clamp(e.vy, -1, 1) * 3;
@@ -347,8 +412,9 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.beginPath();
     ctx.arc(e.x, crownY - 21, 2.7, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalAlpha = 1;
   }
+  ctx.globalAlpha = 1; // pips stay solid while the body blinks
+  drawPips(ctx, e, d);
   ctx.restore();
 }
 
@@ -522,8 +588,10 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
 }
 
 export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
-  const dead = dataOf(e).dead === true;
-  return { color: playerColor(e.id), alpha: dead ? 0.4 : 1, dy: -2, size: 12 };
+  const d = dataOf(e);
+  const dead = d.dead === true;
+  // The renderer's baseline is 6 px above the head; a living player's name sits on top of the bomb pips.
+  return { color: playerColor(e.id), alpha: dead ? 0.4 : 1, dy: dead ? -2 : -(headroom(d) + 2 * PIP_R), size: 12 };
 }
 
 // --- snapshot effects ------------------------------------------------------------------------------------
@@ -554,6 +622,12 @@ function scoreFountain(p: Entity, gain: number, fx: Fx): void {
 
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
+  liveBombs.clear();
+  for (const e of Object.values(next)) {
+    if (e.kind !== "bomb") continue;
+    const owner = str(dataOf(e).owner, "");
+    liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
+  }
   if (!prev) return;
   const pr = dataOf(prev["round"]), nr = dataOf(next["round"]);
   if (pr.phase !== "results" && nr.phase === "results") {
@@ -651,6 +725,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
           if (n >= 5) { flashStart = fx.time; break; }
         }
       }
+    }
+    if (pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity)) {
+      popup(p.x, p.y - 52, "+1 BOMB", "#ffb02e", fx, 1.2, 18, true);
     }
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
