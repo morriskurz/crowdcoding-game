@@ -31,7 +31,7 @@ export const config = {
   chargeWalk: 0.4, // walking speed share while charging (the risk of charging)
   dashMin: 10, // px/tick at the shortest charge
   dashMax: 23, // px/tick at full charge
-  dashTicks: 5, // ticks a dash counts as "dashing" (low drag, extra push on hits)
+  dashTicks: 5, // ticks a dash counts as "dashing" (low drag; hits still depend on speed only)
   dashDrag: 0.04,
   dashCooldown: 9, // ticks after a dash before the next charge can start
 
