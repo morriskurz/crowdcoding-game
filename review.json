@@ -1,50 +1,10 @@
 {
-  "intent": "When a bomber scores a knockout, a fountain of particles in that bomber's own colour bursts out of the scorer (not only out of the victim), so everyone watching sees at a glance who just scored. Bigger scores (chain bonus, multiplier, several knockouts at once) make a bigger burst.",
+  "intent": "Every 20 seconds a glowing speed pickup appears on a random free floor cell of the bomber arena. Any player (human or bot) who walks onto it moves 30% faster for 6 seconds, which visibly helps them outrun blasts and reach rivals.",
   "accept": [
-    "When a player's score goes up, a particle burst is emitted at that player's position in that player's colour, for every viewer and not only for the scorer",
-    "The scorer burst looks different from the existing knockout burst at the victim: it shoots upward like a fountain with gold sparks mixed in and falls back down",
-    "A larger score gain in one snapshot emits more particles than a single plain knockout, up to a cap",
-    "No scorer burst is emitted when the score does not rise (a self knockout, a new round resetting scores)",
-    "In the after clip a coloured fountain is visible on a bomber right when it scores a knockout"
+    "A glowing speed pickup appears on a random free floor cell shortly after a round starts and then every 20 seconds (300 ticks)",
+    "A player who touches it collects it and moves 30% faster for 6 seconds (90 ticks), then returns to normal speed; this works the same for every player and bot",
+    "The speed pickup looks clearly different from the blast pickup: a pulsing cyan glow that stands out on the floor",
+    "A boosted player is recognisable while the boost lasts (cyan aura or speed streaks), and the after clip shows the pickup on the field or a boosted player"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 3,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "When a player's score goes up, a particle burst is emitted at that player's position in that player's colour, for every viewer and not only for the scorer",
-          "met": true,
-          "evidence": "assets.ts onSnapshot calls scoreFountain(p, gain, fx) for any player with gain > 0, with no 'mine' check; assets.test.ts 'bursts upward from the scorer ... for spectators too'; after video at about 10.3 s (spectator view) shows the extra spray when bot5 goes 0 to 2"
-        },
-        {
-          "text": "The scorer burst looks different from the existing knockout burst at the victim: it shoots upward like a fountain with gold sparks mixed in and falls back down",
-          "met": true,
-          "evidence": "after video 10.4-11 s: a gold and lime plume rises above and left of the knockout spot, absent from the before video; scoreFountain uses angle -PI/2, gravity 520 and a 30% gold share"
-        },
-        {
-          "text": "A larger score gain in one snapshot emits more particles than a single plain knockout, up to a cap",
-          "met": true,
-          "evidence": "count = clamp(36 + (gain-1)*24, 36, 120); test 'grows with the points gained, up to the cap'"
-        },
-        {
-          "text": "No scorer burst is emitted when the score does not rise (a self knockout, a new round resetting scores)",
-          "met": true,
-          "evidence": "guarded by gain > 0; test 'stays quiet when the score is unchanged or reset'"
-        },
-        {
-          "text": "In the after clip a coloured fountain is visible on a bomber right when it scores a knockout",
-          "met": true,
-          "evidence": "after/shot-3 and after video about 10.3-11 s: spray rising from the scorer's spot as the score changes to 2; before has only the victim burst"
-        }
-      ],
-      "findings": [
-        "Optional polish, not blocking: when the scorer stands next to the victim the fountain starts inside the knockout burst and blast flames and reads as part of them; in assets.ts scoreFountain, delay it about 0.2 s or launch it faster (config.scoreBurstSpeed, scoreBurstSize) so it clearly rises above the explosion"
-      ],
-      "packagesTree": "ebe174c2053bd23ee7189ad5c5565905409e4315+8278ee151f5be6ccd7bd2c071b409993f0ecde16",
-      "at": "2026-12-23T19:05:48.221Z"
-    }
-  ]
+  "rounds": []
 }
