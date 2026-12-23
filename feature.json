@@ -1,9 +1,9 @@
 {
-  "id": "35",
-  "spec": "The player with the longest chain wears a red ring. Knocking out that leader gives the knocker +5 pts and 2x score for 10s and resets that chain. The leader earns +2 after 45s un-hit.",
+  "id": "36",
+  "spec": "Blast drops a 6s chain torch; the first player to grab it gets an instant bomb recharge and their next knockout counts double chain credit for them.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/35-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-23T22:41:07.031Z"
+  "branch": "f/36-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-23T23:20:59.602Z"
 }

@@ -1,58 +1,56 @@
 [
   {
     "id": "t1",
-    "title": "config: leader bounty, 2x hunt multiplier and un-hit bonus numbers",
+    "title": "config: chain torch lifetime and field cap",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 5,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: chain leader flag, bounty on leader knockout, 2x score for 10 s, +2 after 45 s un-hit + tests",
+    "title": "rules: chains drop a 6 s torch; grabbing it recharges the bomb and lights the holder + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 2.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.5
-      }
-    ]
+    "done": false
   },
   {
     "id": "t3",
-    "title": "assets: red ring on the leader, bounty/bonus popups, x2 marker",
+    "title": "rules: torch holder's next knockout scores double and doubles their chain; bots fetch torches + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 20,
+    "done": false
+  },
+  {
+    "id": "t4",
+    "title": "assets: draw the torch pickup as a flame with a shrinking timer ring",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 15,
+    "done": false
+  },
+  {
+    "id": "t5",
+    "title": "assets: flame on the torch holder, grab and double-chain popups and particles",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4
-      }
-    ]
+    "done": false
   }
 ]
