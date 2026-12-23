@@ -63,6 +63,14 @@
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "done": false
+    "actualMin": 0.9,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 0.9
+      }
+    ]
   }
 ]
