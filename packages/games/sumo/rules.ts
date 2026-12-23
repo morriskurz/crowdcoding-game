@@ -1,633 +1,696 @@
 // Agent-editable rules. Pure functions only. See guard script for banned APIs.
-// Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
-// A bomb burns for 3 s, then blasts a cross that stops at pillars and breaks the first brick it meets.
-// Bombs caught in a blast go off in the same tick (chain reaction); every knockout in a chain is
-// credited to the player whose bomb started it. Knocked-out players wait 3 s as ghosts, then respawn
-// with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 //
-// The arena lives in the round entity as a tile string (cols x rows, row-major):
-// '#' wall / pillar, '.' floor, any other char a block from BLOCK_TYPES.
+// GAME: massive multiplayer lava sumo, seen from above.
+// A round platform floats in a lava sea. Everyone is the same size; what decides a hit is SPEED.
+// - Move with the stick / WASD (quick acceleration, a little slide, snappy reversing).
+// - Hold action to charge a dash (a ring grows around you, up to 1 s; you walk slowly while charging),
+//   release to ram in the stick direction (or the way you face). Longer charge = faster, farther ram.
+//   After a dash there is a short cooldown.
+// - Collisions between living players exchange speed along the contact line (equal masses). A dasher
+//   who rams a standing player stops and the victim flies; two dashers head-on bounce both ways.
+//   Walking into someone only shoves softly.
+// - When your centre leaves the platform you fall into the lava (a short sink) and become a LAVA GHOST.
+//   The knockout goes to whoever hit (or pulled) you in the last 3 s, else to nobody.
+// - Lava ghosts swim in the lava ring around the platform, faster than the living walk, and may reach
+//   one body length onto the edge. A ghost touching a living player pulls them toward the lava (a strong
+//   outward impulse) and, if they fall, scores the knockout. Ghosts can dash too. Nobody sits out:
+//   the more players are out, the deadlier the edge. Players joining mid-round start as ghosts.
+//
+// ROUND: platform radius scales with the player count at round start. A round ends when one living
+// player is left (if it started with two or more) or after 90 s; the platform shrinks steadily in the
+// last 30 s. On time-out the living player with the most knockouts wins (tie: the most knockouts overall
+// if that player is strictly ahead, else the tied survivor closest to the centre). 5 s of results, then
+// everyone is back on the platform at evenly spaced spawn points with 1.5 s of spawn protection
+// (no collisions, ghosts cannot pull; dashing ends it early).
+// SCORE: knockouts this round (`k`, living and ghost alike). `w` counts round wins in this session.
+// ROLES: none. Everyone is a sumo; the knocked-out are ghosts until the next round.
+//
+// State: one "round" entity holds the round (phase, timer, platform shape + radius). Players are
+// kind "player" with short data keys (the whole world goes to every client every tick).
+// Extensible lists for chat: PLATFORM_SHAPES (circle on day one), HAZARD_TYPES (empty: bumpers, holes...),
+// DASH_TYPES (one "ram" on day one).
 import { bodies, despawn, get, random, randomInt, spawn, type Entity, type GameRules, type Input, type World } from "@tcg/shared";
 import { config } from "./config.js";
 
-// --- extensible lists --------------------------------------------------------------------------------
+// --- math (no trig in the sim: Taylor series with + - * / only, bit-identical everywhere) ---------------
 
-export interface BlockType {
+const TAU = 6.283185307179586;
+export function sinCos(a: number): [number, number] {
+  a = a - TAU * Math.floor(a / TAU + 0.5);
+  const x2 = a * a;
+  let s = a, c = 1, ts = a, tc = 1;
+  for (let k = 1; k <= 10; k++) {
+    ts *= -x2 / ((2 * k) * (2 * k + 1));
+    tc *= -x2 / ((2 * k - 1) * (2 * k));
+    s += ts;
+    c += tc;
+  }
+  return [c, s];
+}
+
+const q = (v: number) => Math.round(v * 100) / 100;
+const q1 = (v: number) => Math.round(v * 10) / 10;
+const len = (x: number, y: number) => Math.sqrt(x * x + y * y);
+
+export function hash(...n: number[]): number {
+  let h = 2166136261;
+  for (const v of n) h = Math.imul(h ^ (v | 0), 16777619) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0x5bd1e995) >>> 0;
+  return (h ^ (h >>> 15)) >>> 0;
+}
+
+// --- extensible lists --------------------------------------------------------------------------------------
+
+export interface PlatformShape {
   name: string;
-  char: string; // its char in the tile string (never '#' or '.')
-  weight: number; // relative share among generated blocks
-  breakable: boolean;
+  /** Signed distance from the edge for a point (dx, dy) relative to the platform centre: > 0 on the platform. */
+  edge(dx: number, dy: number, R: number): number;
+  /** Unit vector pointing out of the platform (toward the lava) at (dx, dy). */
+  outward(dx: number, dy: number, R: number): [number, number];
+  /** Spawn point i of n, relative to the centre, evenly spread over the platform. */
+  spawnAt(i: number, n: number, R: number, turn: number): [number, number];
 }
 
-export interface PlayerData {
-  ko: number; // knockouts scored this round
-  bonus: number; // percent extra per knockout from the last chain (0..100)
-  score: number; // weighted knockout points this round (decides the winner)
-  deaths: number; // times knocked out this round
-  dead: boolean; // ghost waiting to respawn
-  respawn: number; // ticks until respawn while dead
-  protect: number; // ticks of spawn protection left (blasts do not hurt)
-  range: number; // blast arm length in cells
-  bombs: number; // live bombs allowed at once
-  bomb: string; // bomb type name (BOMB_TYPES)
-  held: boolean; // action held last tick (a bomb needs a fresh press)
-  killer: string; // who knocked this player out last ("" = nobody / self)
-  home: number; // cell index of the last (re)spawn
-  born: number; // tick of the last (re)spawn
-  chain: number; // bomb count of the last chain this player started
-  crown: number; // ticks of gold crown left (0 = none)
-  mult: number; // ticks of chain score multiplier left (0 = none)
-  chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
+/** Evenly spaced: one ring when there is room for it, else a sunflower (golden angle) over the disc. */
+function discSpawn(i: number, n: number, R: number, turn: number): [number, number] {
+  const ringR = R * 0.6;
+  if ((TAU * ringR) / Math.max(1, n) >= 70) {
+    const [c, s] = sinCos(turn + (TAU * i) / n);
+    return [c * ringR, s * ringR];
+  }
+  const rr = R * 0.8 * Math.sqrt((i + 0.5) / n);
+  const [c, s] = sinCos(turn + i * 2.399963229728653);
+  return [c * rr, s * rr];
 }
 
-export interface PickupType {
-  name: string;
-  weight: number;
-  apply(d: PlayerData): void;
-}
-
-export interface BombType {
-  name: string;
-  weight: number;
-  fuse: number; // ticks
-  rangeBonus: number; // extra cells on top of the owner's range
-}
-
-// Day one: plain bricks, one pickup, one bomb. Add entries here; the arena and drops pick from them.
-export const BLOCK_TYPES: BlockType[] = [{ name: "brick", char: "b", weight: 1, breakable: true }];
-
-export const PICKUP_TYPES: PickupType[] = [
-  { name: "blast+1", weight: 1, apply: (d) => { d.range = Math.min(config.maxBlastRange, d.range + 1); } },
+// Day one: a circle. Add a ring/square/donut here (assets.ts draws shapes by name, circle as fallback).
+export const PLATFORM_SHAPES: PlatformShape[] = [
+  {
+    name: "circle",
+    edge: (dx, dy, R) => R - len(dx, dy),
+    outward: (dx, dy) => {
+      const d = len(dx, dy);
+      return d > 0.0001 ? [dx / d, dy / d] : [1, 0];
+    },
+    spawnAt: discSpawn,
+  },
 ];
 
-export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config.fuseTicks, rangeBonus: 0 }];
+export interface HazardData { type: string; [k: string]: unknown }
 
-// --- entity data ---------------------------------------------------------------------------------------
-
-export interface BombData {
-  owner: string;
-  rootOwner: string; // owner of the bomb that started the chain this bomb goes off in
-  fuse: number; // ticks left
-  fuseMax: number;
-  range: number;
-  type: string;
-  cx: number;
-  cy: number;
+export interface HazardType {
+  name: string;
+  /** Hazards of this type spawned at round start (all are cleared at round end). */
+  count(players: number, w: World): number;
+  /** Spawn one hazard entity (kind "hazard", data.type = name) on the platform. */
+  spawn(w: World, round: Entity<RoundData>): void;
+  /** Every play tick: move the hazard, push or hurt players (use hitPlayer to credit knockouts). */
+  step(w: World, hazard: Entity<HazardData>, round: Entity<RoundData>, players: Entity<PlayerData>[]): void;
 }
 
-export interface BlastData {
-  owner: string; // the chain's root owner: credited with knockouts
-  ticksLeft: number;
-  cx: number;
-  cy: number;
-  up: number; // arm lengths in cells
-  down: number;
-  left: number;
-  right: number;
+// Day one: no hazards. Bumpers, holes, rolling boulders... go here.
+export const HAZARD_TYPES: HazardType[] = [];
+
+export interface DashType {
+  name: string;
+  min: number; // px/tick at the shortest charge
+  max: number; // px/tick at full charge
+  ticks: number; // ticks that count as dashing
+  cooldown: number; // ticks after the dash
 }
 
-export interface PickupData {
-  type: string;
-  cx: number;
-  cy: number;
+// Day one: one ram. A player's dash type is data.dt (index into this list).
+export const DASH_TYPES: DashType[] = [
+  { name: "ram", min: config.dashMin, max: config.dashMax, ticks: config.dashTicks, cooldown: config.dashCooldown },
+];
+
+// --- entity data -------------------------------------------------------------------------------------------
+
+export const ALIVE = 0;
+export const FALLING = 1;
+export const GHOST = 2;
+
+export interface PlayerData {
+  s: number; // ALIVE, FALLING or GHOST
+  c: number; // charge ticks while action is held (0 = not charging)
+  d: number; // dash ticks left (> 0 = dashing)
+  cd: number; // dash cooldown ticks
+  fx: number; // facing (unit vector): dash direction when the stick is idle
+  fy: number;
+  k: number; // knockouts this round
+  h?: string; // last player who hit or pulled me (absent = nobody)
+  ht?: number; // tick of that hit
+  n: number; // hit counter (rises on every hit taken or given: client juice)
+  t: number; // timer: spawn protection (alive), sink (falling), pull cooldown (ghost)
+  w?: number; // round wins this session (absent = 0)
+  o?: number; // tick I was knocked out this round (absent = still in)
+  dt?: number; // dash type index into DASH_TYPES (absent = 0)
 }
+// Optional fields stay absent while at their default: the world goes to every client every tick.
 
 export interface RoundData {
   phase: "play" | "results";
   ticksLeft: number;
   round: number;
-  winner: string; // most knockouts at the end of the last round ("" = nobody scored)
-  cols: number;
-  rows: number;
-  tiles: string;
+  winner: string; // during results: who won ("" = nobody)
+  shape: string; // PLATFORM_SHAPES name
+  R0: number; // platform radius at round start
+  R: number; // current radius (shrinks in the last seconds)
+  start: number; // living players at round start
 }
 
 export const ROUND_ID = "round";
-const COLS = config.cols;
-const ROWS = config.rows;
-const C = config.cell;
-export const ARENA = { w: COLS * C, h: ROWS * C };
-const DIRS: ReadonlyArray<readonly [number, number, "up" | "down" | "left" | "right"]> = [
-  [0, -1, "up"], [0, 1, "down"], [-1, 0, "left"], [1, 0, "right"],
-];
+export const ARENA = { w: config.arena, h: config.arena };
+export const CX = config.arena / 2;
+export const CY = config.arena / 2;
+const HZ = config.tickHz;
+const ROUND_TICKS = config.roundSeconds * HZ;
+const SHRINK_TICKS = config.shrinkSeconds * HZ;
 
-// --- grid helpers --------------------------------------------------------------------------------------
-
-export const cellOf = (v: number) => Math.floor(v / C);
-export const centre = (c: number) => c * C + C / 2;
-export const idx = (cx: number, cy: number) => cy * COLS + cx;
-const inside = (cx: number, cy: number) => cx >= 0 && cy >= 0 && cx < COLS && cy < ROWS;
-
-export function tileAt(r: RoundData, cx: number, cy: number): string {
-  return inside(cx, cy) ? r.tiles[idx(cx, cy)] : "#";
+export function shapeOf(r: RoundData): PlatformShape {
+  return PLATFORM_SHAPES.find((s) => s.name === r.shape) ?? PLATFORM_SHAPES[0];
 }
 
-export function blockOf(ch: string): BlockType | undefined {
-  return BLOCK_TYPES.find((b) => b.char === ch);
+export function platformRadius(players: number): number {
+  return Math.min(config.platformMax, Math.round(config.platformBase + config.platformPerPlayer * Math.sqrt(Math.max(2, players))));
 }
 
-function setTile(r: RoundData, i: number, ch: string): void {
-  r.tiles = r.tiles.slice(0, i) + ch + r.tiles.slice(i + 1);
+export function edgeOf(r: RoundData, x: number, y: number): number {
+  return shapeOf(r).edge(x - CX, y - CY, r.R);
 }
 
-function pickWeighted<T extends { weight: number }>(w: World, list: readonly T[]): T {
-  let total = 0;
-  for (const t of list) total += t.weight;
-  let roll = random(w) * total;
-  for (const t of list) {
-    roll -= t.weight;
-    if (roll < 0) return t;
-  }
-  return list[list.length - 1];
+export function outwardOf(r: RoundData, x: number, y: number): [number, number] {
+  return shapeOf(r).outward(x - CX, y - CY, r.R);
 }
 
-const isWall = (cx: number, cy: number) =>
-  cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0);
-
-/** The four corners stay free so the arena always has open ground. */
-const spawnZone = (cx: number, cy: number) => (cx <= 2 || cx >= COLS - 3) && (cy <= 2 || cy >= ROWS - 3);
-
-/** A fresh arena from the world's seeded RNG: border walls, pillars on even cells, random blocks. */
-export function buildTiles(w: World): string {
-  let out = "";
-  for (let cy = 0; cy < ROWS; cy++) {
-    for (let cx = 0; cx < COLS; cx++) {
-      if (isWall(cx, cy)) out += "#";
-      else if (spawnZone(cx, cy)) out += ".";
-      else out += random(w) < config.brickChance ? pickWeighted(w, BLOCK_TYPES).char : ".";
-    }
-  }
-  return out;
+export function newPlayerData(): PlayerData {
+  return { s: ALIVE, c: 0, d: 0, cd: 0, fx: 1, fy: 0, k: 0, n: 0, t: 0 };
 }
 
-function bombMap(w: World): Map<number, Entity<BombData>> {
-  const m = new Map<number, Entity<BombData>>();
-  for (const b of bodies<BombData>(w, "bomb")) m.set(idx(b.data.cx, b.data.cy), b);
-  return m;
-}
+const players = (w: World) => bodies<PlayerData>(w, "player");
+export const living = (w: World) => players(w).filter((p) => p.data.s === ALIVE);
 
-export function blastCovers(b: BlastData, cx: number, cy: number): boolean {
-  if (cy === b.cy && cx >= b.cx - b.left && cx <= b.cx + b.right) return true;
-  return cx === b.cx && cy >= b.cy - b.up && cy <= b.cy + b.down;
-}
+// --- round -------------------------------------------------------------------------------------------------
 
-function blastAt(w: World, cx: number, cy: number): Entity<BlastData> | undefined {
-  for (const b of bodies<BlastData>(w, "blast")) if (blastCovers(b.data, cx, cy)) return b;
-  return undefined;
-}
-
-/** Cells a bomb at (cx, cy) with this range would hit, as the grid stands now. */
-export function crossCells(r: RoundData, cx: number, cy: number, range: number): number[] {
-  const out = [idx(cx, cy)];
-  for (const [dx, dy] of DIRS) {
-    for (let k = 1; k <= range; k++) {
-      const x = cx + dx * k, y = cy + dy * k;
-      const t = tileAt(r, x, y);
-      if (t === "#") break;
-      out.push(idx(x, y));
-      if (t !== ".") break;
-    }
-  }
-  return out;
-}
-
-/** Every cell that burns now or will burn when a live bomb goes off. */
-export function dangerCells(w: World, r: RoundData): Set<number> {
-  const out = new Set<number>();
-  for (const b of bodies<BombData>(w, "bomb")) for (const i of crossCells(r, b.data.cx, b.data.cy, b.data.range)) out.add(i);
-  for (const b of bodies<BlastData>(w, "blast")) for (const i of blastCells(b.data)) out.add(i);
-  return out;
-}
-
-/** Cells a blast burns. */
-export function blastCells(d: BlastData): number[] {
-  const out: number[] = [];
-  for (let k = -d.left; k <= d.right; k++) out.push(idx(d.cx + k, d.cy));
-  for (let k = -d.up; k <= d.down; k++) if (k !== 0) out.push(idx(d.cx, d.cy + k));
-  return out;
-}
-
-// --- round -----------------------------------------------------------------------------------------------
-
-function round(w: World): Entity<RoundData> {
+export function round(w: World): Entity<RoundData> {
   let r = get<RoundData>(w, ROUND_ID);
   if (!r) {
+    const R = platformRadius(2);
     r = spawn<RoundData>(w, {
       id: ROUND_ID,
       kind: "round",
-      x: ARENA.w / 2,
-      y: ARENA.h / 2,
+      x: CX,
+      y: CY,
       r: 1,
-      data: { phase: "play", ticksLeft: config.roundSeconds * config.tickHz, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w) },
+      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", shape: PLATFORM_SHAPES[0].name, R0: R, R, start: 0 },
     });
   }
   return r;
 }
 
-/** A random free floor cell: no block, bomb, blast or pending danger, with room to move. */
-export function freeCell(w: World, r: RoundData): [number, number] {
-  const bombs = bombMap(w);
-  const danger = dangerCells(w, r);
-  const floor = (x: number, y: number) => tileAt(r, x, y) === "." && !bombs.has(idx(x, y));
-  const taken = new Set<number>();
-  for (const p of bodies<PlayerData>(w, "player")) if (!p.data.dead) taken.add(idx(cellOf(p.x), cellOf(p.y)));
-  const best: number[] = [];
-  const good: number[] = [];
-  const ok: number[] = [];
-  for (let cy = 1; cy < ROWS - 1; cy++) {
-    for (let cx = 1; cx < COLS - 1; cx++) {
-      if (!floor(cx, cy)) continue;
-      const i = idx(cx, cy);
-      ok.push(i);
-      if (danger.has(i)) continue;
-      let open = 0;
-      for (const [dx, dy] of DIRS) if (floor(cx + dx, cy + dy)) open++;
-      if (open < 1) continue;
-      good.push(i);
-      if (!taken.has(i)) best.push(i);
-    }
-  }
-  // Best: safe, room to move, nobody there. Then safe with room. Then any floor.
-  const list = best.length ? best : good.length ? good : ok;
-  if (!list.length) return [1, 1];
-  const i = list[randomInt(w, list.length)];
-  return [i % COLS, Math.floor(i / COLS)];
-}
-
-function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
-  const [cx, cy] = freeCell(w, r);
-  p.x = centre(cx);
-  p.y = centre(cy);
-  p.vx = 0;
-  p.vy = 0;
-  p.data.dead = false;
-  p.data.respawn = 0;
-  p.data.protect = config.protectTicks;
-  p.data.home = idx(cx, cy);
-  p.data.born = w.tick;
-}
-
-function clearKind(w: World, kind: string): void {
-  for (const e of bodies(w, kind)) despawn(w, e.id);
-}
-
-function startRound(w: World, r: Entity<RoundData>): void {
-  clearKind(w, "bomb");
-  clearKind(w, "blast");
-  clearKind(w, "pickup");
-  r.data.tiles = buildTiles(w);
-  r.data.phase = "play";
-  r.data.ticksLeft = config.roundSeconds * config.tickHz;
-  r.data.winner = "";
-  r.data.round++;
-  for (const p of bodies<PlayerData>(w, "player")) {
-    const d = p.data;
-    d.ko = 0;
-    d.bonus = 0;
-    d.score = 0;
-    d.deaths = 0;
-    d.range = config.blastRange;
-    d.bombs = config.bombsPerPlayer;
-    d.bomb = BOMB_TYPES[0].name;
-    d.killer = "";
-    d.chain = 0;
-    d.crown = 0;
-    d.mult = 0;
-    placePlayer(w, r.data, p);
-  }
-}
-
-function endRound(w: World, r: Entity<RoundData>): void {
-  clearKind(w, "bomb");
-  clearKind(w, "blast");
-  let best: Entity<PlayerData> | null = null;
-  for (const p of bodies<PlayerData>(w, "player")) if (p.data.score > 0 && (!best || p.data.score > best.data.score)) best = p;
-  r.data.winner = best ? best.id : "";
-  r.data.phase = "results";
-  r.data.ticksLeft = config.resultsSeconds * config.tickHz;
-  for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; }
-}
-
-// --- movement --------------------------------------------------------------------------------------------
-
-/** Moves along one axis by up to `budget` px; returns px moved. Perpendicular misalignment is fixed first. */
-function slide(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, horizontal: boolean, s: number, budget: number): number {
-  const cx = cellOf(p.x), cy = cellOf(p.y);
-  const tx = horizontal ? cx + s : cx;
-  const ty = horizontal ? cy : cy + s;
-  const open = tileAt(r, tx, ty) === "." && !bombs.has(idx(tx, ty));
-  let used = 0;
-  // Corner assist: line up with the row / column first, but only toward an open cell.
-  const perp = horizontal ? p.y - centre(cy) : p.x - centre(cx);
-  if (perp !== 0) {
-    if (!open) return 0;
-    const step = Math.min(Math.abs(perp), budget);
-    if (horizontal) p.y -= Math.sign(perp) * step;
-    else p.x -= Math.sign(perp) * step;
-    used = step;
-    if (Math.abs(perp) > step) return used;
-  }
-  const left = budget - used;
-  if (left <= 0) return used;
-  const pos = horizontal ? p.x : p.y;
-  const mid = horizontal ? centre(cx) : centre(cy);
-  let next = pos + s * left;
-  // A closed cell ahead: stop at the middle of this one (never pushed back).
-  if (!open) next = s > 0 ? Math.max(pos, Math.min(next, mid)) : Math.min(pos, Math.max(next, mid));
-  if (horizontal) p.x = next;
-  else p.y = next;
-  return used + Math.abs(next - pos);
-}
-
-function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, inp: Input | undefined): void {
-  const x0 = p.x, y0 = p.y;
-  const dx = inp?.dx ?? 0, dy = inp?.dy ?? 0;
-  const sx = Math.abs(dx) > config.stickDeadZone ? Math.sign(dx) : 0;
-  const sy = Math.abs(dy) > config.stickDeadZone ? Math.sign(dy) : 0;
-  if (sx || sy) {
-    const horizontalFirst = sx !== 0 && (sy === 0 || Math.abs(dx) >= Math.abs(dy));
-    const moved = horizontalFirst ? slide(r, bombs, p, true, sx, config.moveSpeed) : slide(r, bombs, p, false, sy, config.moveSpeed);
-    // Pushing diagonally into a wall: take the other axis (turning corners feels natural).
-    if (moved === 0 && sx && sy) {
-      if (horizontalFirst) slide(r, bombs, p, false, sy, config.moveSpeed);
-      else slide(r, bombs, p, true, sx, config.moveSpeed);
-    }
-  }
-  p.vx = p.x - x0;
-  p.vy = p.y - y0;
-}
-
-function liveBombs(w: World, owner: string): number {
-  let n = 0;
-  for (const b of bodies<BombData>(w, "bomb")) if (b.data.owner === owner) n++;
-  return n;
-}
-
-function dropBomb(w: World, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
-  const cx = cellOf(p.x), cy = cellOf(p.y);
-  const i = idx(cx, cy);
-  if (bombs.has(i) || liveBombs(w, p.id) >= p.data.bombs) return;
-  const type = BOMB_TYPES.find((t) => t.name === p.data.bomb) ?? BOMB_TYPES[0];
-  const b = spawn<BombData>(w, {
-    kind: "bomb",
-    x: centre(cx),
-    y: centre(cy),
-    r: C * 0.38,
-    data: { owner: p.id, rootOwner: p.id, fuse: type.fuse, fuseMax: type.fuse, range: p.data.range + type.rangeBonus, type: type.name, cx, cy },
-  });
-  bombs.set(i, b);
-}
-
-// --- explosions ----------------------------------------------------------------------------------------
-
-function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
-  setTile(r, idx(cx, cy), ".");
-  if (PICKUP_TYPES.length && random(w) < config.pickupChance) {
-    const t = pickWeighted(w, PICKUP_TYPES);
-    spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: t.name, cx, cy } });
-  }
-}
-
-/**
- * Burns down fuses and sets off due bombs. A bomb inside a blast (new or still burning) goes off in the
- * same tick and inherits the chain's root owner; this repeats until no bomb is left to trigger.
- */
-function explodeBombs(w: World, r: RoundData): void {
-  const bombs = bombMap(w);
-  const queue: Entity<BombData>[] = [];
-  const going = new Set<string>();
-  for (const b of bodies<BombData>(w, "bomb")) {
-    b.data.fuse--;
-    const burning = blastAt(w, b.data.cx, b.data.cy);
-    if (burning) b.data.rootOwner = burning.data.owner;
-    if (b.data.fuse <= 0 || burning) { queue.push(b); going.add(b.id); }
-  }
-  const broken = new Set<number>(); // blocks broken this tick still stop later arms
-  for (let q = 0; q < queue.length; q++) {
-    const b = queue[q];
-    const arms = { up: 0, down: 0, left: 0, right: 0 };
-    for (const [dx, dy, name] of DIRS) {
-      for (let k = 1; k <= b.data.range; k++) {
-        const x = b.data.cx + dx * k, y = b.data.cy + dy * k;
-        const i = idx(x, y);
-        const t = tileAt(r, x, y);
-        if (t === "#") break;
-        arms[name] = k;
-        if (broken.has(i)) break;
-        if (t !== ".") {
-          if (blockOf(t)?.breakable !== false) { broken.add(i); breakBlock(w, r, x, y); }
-          break;
-        }
-        const other = bombs.get(i);
-        if (other) {
-          if (!going.has(other.id)) {
-            other.data.rootOwner = b.data.rootOwner;
-            going.add(other.id);
-            queue.push(other);
-          }
-          break;
-        }
-      }
-    }
-    despawn(w, b.id);
-    bombs.delete(idx(b.data.cx, b.data.cy));
-    spawn<BlastData>(w, {
-      kind: "blast",
-      x: b.x,
-      y: b.y,
-      r: C / 2,
-      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms },
-    });
-  }
-  // Chain finished: record its size on each root owner (Map keeps insertion order: deterministic).
-  const sizes = new Map<string, number>();
-  for (const b of queue) sizes.set(b.data.rootOwner, (sizes.get(b.data.rootOwner) ?? 0) + 1);
-  for (const [owner, n] of sizes) {
-    const p = get<PlayerData>(w, owner);
-    if (p && p.kind === "player") {
-      p.data.chain = n;
-      p.data.bonus = Math.min(100, Math.max(0, n - 3) * 10);
-      p.data.chainSeq++;
-      p.data.mult = n >= config.chainMultMinChain ? config.chainMultTicks : 0;
-    }
-  }
-  // Crown: the longest chain (at least 1 bomb) wears it. A player who just finished a chain that
-  // matches the max takes it from the holder; a shorter chain never steals it.
-  let max = 0;
-  const all = bodies<PlayerData>(w, "player");
-  for (const p of all) if (p.data.chain > max) max = p.data.chain;
-  if (max >= 1) {
-    let leader: Entity<PlayerData> | undefined;
-    for (const owner of sizes.keys()) {
-      const p = get<PlayerData>(w, owner);
-      if (p && p.kind === "player" && p.data.chain === max) { leader = p; break; }
-    }
-    if (leader) {
-      for (const p of all) p.data.crown = p === leader ? config.crownTicks : 0;
-    }
-  }
-}
-
-function ageBlasts(w: World): void {
-  for (const b of bodies<BlastData>(w, "blast")) if (--b.data.ticksLeft <= 0) despawn(w, b.id);
-}
-
-function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
+function resetPlayer(p: Entity<PlayerData>): void {
   const d = p.data;
-  d.dead = true;
-  d.respawn = config.respawnTicks;
-  d.protect = 0;
-  d.deaths++;
-  d.held = false;
-  d.killer = killer === p.id ? "" : killer;
-  p.vx = 0;
-  p.vy = 0;
-  const k = killer !== p.id ? get<PlayerData>(w, killer) : undefined;
-  if (k && k.kind === "player") {
-    k.data.ko++;
-    k.data.score += (1 + k.data.bonus / 100) * (k.data.mult > 0 ? config.chainMultFactor : 1);
+  d.c = 0; d.d = 0; d.cd = 0;
+  delete d.h; delete d.ht; delete d.o;
+  p.vx = 0; p.vy = 0;
+}
+
+function placeAlive(p: Entity<PlayerData>, x: number, y: number): void {
+  resetPlayer(p);
+  p.x = x; p.y = y;
+  p.data.s = ALIVE;
+  p.data.t = config.protectTicks;
+  // Face the centre.
+  const dx = CX - x, dy = CY - y, l = len(dx, dy);
+  if (l > 1) { p.data.fx = q1(dx / l); p.data.fy = q1(dy / l); }
+}
+
+function placeGhost(w: World, r: RoundData, p: Entity<PlayerData>): void {
+  resetPlayer(p);
+  p.data.s = GHOST;
+  p.data.t = 0;
+  p.data.o = w.tick;
+  const [c, s] = sinCos(random(w) * TAU);
+  const rr = r.R + config.lavaRing * 0.5;
+  p.x = CX + c * rr; p.y = CY + s * rr;
+  clampGhost(r, p);
+}
+
+export function startRound(w: World, re: Entity<RoundData>): void {
+  const r = re.data;
+  for (const h of bodies(w, "hazard")) despawn(w, h.id);
+  const all = players(w);
+  r.phase = "play";
+  r.ticksLeft = ROUND_TICKS;
+  r.round++;
+  r.winner = "";
+  r.shape = PLATFORM_SHAPES[(r.round - 1) % PLATFORM_SHAPES.length].name;
+  r.R0 = r.R = platformRadius(all.length);
+  r.start = all.length;
+  const shape = shapeOf(r);
+  const turn = random(w) * TAU;
+  const offset = all.length ? randomInt(w, all.length) : 0;
+  all.forEach((p, i) => {
+    const [x, y] = shape.spawnAt((i + offset) % all.length, all.length, r.R, turn);
+    p.data.k = 0;
+    placeAlive(p, CX + x, CY + y);
+  });
+  for (const t of HAZARD_TYPES) {
+    const n = t.count(all.length, w);
+    for (let i = 0; i < n; i++) t.spawn(w, re);
   }
 }
 
-// --- bots ------------------------------------------------------------------------------------------------
-
-const BOT_CAUTION_TICKS = 20; // bots do not cross a bomb's line once its fuse is this short
-const BOT_SETTLE_TICKS = 15; // bots do not bomb in their first second after a spawn
-const BOT_AWAY_TICKS = 45; // ... and do not walk back onto their spawn cell for 3 s
-
-function hash(...n: number[]): number {
-  let h = 2166136261;
-  for (const v of n) h = Math.imul(h ^ (v | 0), 16777619) >>> 0;
-  return h;
-}
-
-/** Breadth-first search over cells; returns distances (-1 = unreachable) and the previous cell on the path. */
-function bfs(start: number, open: (i: number) => boolean): { dist: Int16Array; prev: Int16Array } {
-  const dist = new Int16Array(COLS * ROWS).fill(-1);
-  const prev = new Int16Array(COLS * ROWS).fill(-1);
-  dist[start] = 0;
-  const q = [start];
-  for (let h = 0; h < q.length; h++) {
-    const c = q[h];
-    const cx = c % COLS, cy = Math.floor(c / COLS);
-    for (const [dx, dy] of DIRS) {
-      const nx = cx + dx, ny = cy + dy;
-      if (!inside(nx, ny)) continue;
-      const n = idx(nx, ny);
-      if (dist[n] >= 0 || !open(n)) continue;
-      dist[n] = dist[c] + 1;
-      prev[n] = c;
-      q.push(n);
+/** The round's winner: the last one standing, else (time-out) most knockouts among the living. */
+export function pickWinner(w: World, r: RoundData): string {
+  const all = players(w);
+  const alive = all.filter((p) => p.data.s === ALIVE);
+  if (alive.length === 1) return alive[0].id;
+  if (alive.length === 0) {
+    // Everyone fell: the last to go, most knockouts first.
+    let best: Entity<PlayerData> | null = null;
+    for (const p of all) {
+      const o = p.data.o ?? 0, bo = best ? best.data.o ?? 0 : 0;
+      if (!best || o > bo || (o === bo && p.data.k > best.data.k)) best = p;
     }
+    return best ? best.id : "";
   }
-  return { dist, prev };
+  let top = -1;
+  for (const p of alive) top = Math.max(top, p.data.k);
+  const tied = alive.filter((p) => p.data.k === top);
+  if (tied.length === 1) return tied[0].id;
+  // Tie: a player (ghost included) strictly ahead on knockouts overall takes it.
+  let overall: Entity<PlayerData> | null = null, unique = false;
+  for (const p of all) {
+    if (!overall || p.data.k > overall.data.k) { overall = p; unique = true; }
+    else if (p.data.k === overall.data.k) unique = false;
+  }
+  if (overall && unique && overall.data.k > top) return overall.id;
+  // Still tied: the survivor closest to the centre (king of the ring).
+  let best = tied[0], bd = Infinity;
+  for (const p of tied) {
+    const e = -edgeOf(r, p.x, p.y);
+    if (e < bd) { bd = e; best = p; }
+  }
+  return best.id;
 }
 
-function firstStep(prev: Int16Array, start: number, target: number): number {
-  let c = target;
-  while (prev[c] >= 0 && prev[c] !== start) c = prev[c];
-  return c;
+function endRound(w: World, re: Entity<RoundData>): void {
+  const r = re.data;
+  r.winner = pickWinner(w, r);
+  const win = r.winner ? get<PlayerData>(w, r.winner) : undefined;
+  if (win) win.data.w = (win.data.w ?? 0) + 1;
+  r.phase = "results";
+  r.ticksLeft = config.resultsSeconds * HZ;
+  for (const p of players(w)) { p.vx = 0; p.vy = 0; p.data.c = 0; p.data.d = 0; }
 }
 
-function steer(me: Entity<PlayerData>, cell: number, action: boolean): Input {
-  const tx = centre(cell % COLS), ty = centre(Math.floor(cell / COLS));
-  const ddx = tx - me.x, ddy = ty - me.y;
-  return { dx: Math.abs(ddx) > 1 ? Math.sign(ddx) : 0, dy: Math.abs(ddy) > 1 ? Math.sign(ddy) : 0, action };
+// --- movement ------------------------------------------------------------------------------------------------
+
+function stick(inp: Input | undefined): [number, number] {
+  let dx = inp?.dx ?? 0, dy = inp?.dy ?? 0;
+  if (!Number.isFinite(dx)) dx = 0;
+  if (!Number.isFinite(dy)) dy = 0;
+  const l = len(dx, dy);
+  if (l < config.stickDeadZone) return [0, 0];
+  return l > 1 ? [dx / l, dy / l] : [dx, dy];
 }
 
-/** Bot: flee danger, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
-function botInput(w: World, id: string, n: number): Input {
-  const idle: Input = { dx: 0, dy: 0, action: false };
+/** Charge while action is held, ram on release. Works for the living and for ghosts. */
+function dashInput(p: Entity<PlayerData>, inp: Input | undefined, sx: number, sy: number): void {
+  const d = p.data;
+  const action = inp?.action === true;
+  if (action) {
+    if (d.cd <= 0 && d.d <= 0) d.c = Math.min(config.chargeMax, d.c + 1);
+    return;
+  }
+  if (d.c <= 0) return;
+  const type = DASH_TYPES[d.dt ?? 0] ?? DASH_TYPES[0];
+  const charge = Math.max(config.chargeMin, d.c);
+  const power = (charge - config.chargeMin) / Math.max(1, config.chargeMax - config.chargeMin);
+  const speed = type.min + (type.max - type.min) * power;
+  let dx = sx, dy = sy;
+  const l = len(dx, dy);
+  if (l > 0) { dx /= l; dy /= l; } else {
+    const fl = len(d.fx, d.fy) || 1;
+    dx = d.fx / fl; dy = d.fy / fl;
+  }
+  p.vx = dx * speed;
+  p.vy = dy * speed;
+  d.c = 0;
+  d.d = type.ticks;
+  d.cd = type.cooldown + type.ticks;
+  if (d.s === ALIVE) d.t = 0; // dashing ends spawn protection
+}
+
+/** Walk physics: quick acceleration, a little slide, snappy reversing; flying (after hits) has drag. */
+function walk(p: Entity<PlayerData>, sx: number, sy: number, top: number, accel: number, friction: number): void {
+  const d = p.data;
+  const speed = len(p.vx, p.vy);
+  if (d.d > 0 || speed > top + 0.5) {
+    const drag = d.d > 0 ? config.dashDrag : config.knockDrag;
+    p.vx = p.vx * (1 - drag) + sx * config.airControl;
+    p.vy = p.vy * (1 - drag) + sy * config.airControl;
+    return;
+  }
+  if (sx || sy) {
+    const tx = sx * top, ty = sy * top;
+    let a = accel;
+    if (p.vx * tx + p.vy * ty < 0) a *= 2; // reversing
+    const ex = tx - p.vx, ey = ty - p.vy, el = len(ex, ey);
+    if (el <= a) { p.vx = tx; p.vy = ty; }
+    else { p.vx += (ex / el) * a; p.vy += (ey / el) * a; }
+  } else if (speed > 0) {
+    const k = Math.max(0, speed - friction) / speed;
+    p.vx *= k; p.vy *= k;
+  }
+}
+
+export function clampGhost<D extends object>(r: RoundData, p: Entity<D>): void {
+  const e = edgeOf(r, p.x, p.y);
+  const [ox, oy] = outwardOf(r, p.x, p.y);
+  let move = 0;
+  if (e > config.ghostReach) move = e - config.ghostReach;
+  else if (e < -config.lavaRing) move = e + config.lavaRing;
+  if (move !== 0) {
+    p.x += ox * move; p.y += oy * move;
+    const vn = p.vx * ox + p.vy * oy;
+    if ((move > 0 && vn < 0) || (move < 0 && vn > 0)) { p.vx -= ox * vn; p.vy -= oy * vn; }
+  }
+  p.x = Math.max(1, Math.min(ARENA.w - 1, p.x));
+  p.y = Math.max(1, Math.min(ARENA.h - 1, p.y));
+}
+
+/** Credit a hit on `victim` to `by` (used by collisions, ghosts and hazards). */
+export function hitPlayer(w: World, victim: Entity<PlayerData>, by: string): void {
+  if (by && by !== victim.id) { victim.data.h = by; victim.data.ht = w.tick; }
+  victim.data.n++;
+}
+
+/** Equal-mass collision between two living players: exchange speed along the contact line. */
+function collide(w: World, a: Entity<PlayerData>, b: Entity<PlayerData>): void {
+  let dx = b.x - a.x, dy = b.y - a.y;
+  const rr = a.r + b.r;
+  const d2 = dx * dx + dy * dy;
+  if (d2 >= rr * rr) return;
+  let d = Math.sqrt(d2);
+  if (d < 0.0001) { dx = 1; dy = 0; d = 1; }
+  const nx = dx / d, ny = dy / d;
+  const depth = rr - (d2 < 0.00000001 ? 0 : d);
+  a.x -= nx * depth / 2; a.y -= ny * depth / 2;
+  b.x += nx * depth / 2; b.y += ny * depth / 2;
+  const van = a.vx * nx + a.vy * ny;
+  const vbn = b.vx * nx + b.vy * ny;
+  const approach = van - vbn;
+  if (approach <= 0) return;
+  // Speed decides: slow bumps are soft shoves, fast impacts (rams, flying bodies) bounce hard.
+  const fast = Math.max(0, Math.min(1, (approach - config.walkSpeed) / (config.walkSpeed * 1.5)));
+  const e = config.bumpBounce + (config.dashBounce - config.bumpBounce) * fast;
+  const j = ((1 + e) / 2) * approach;
+  a.vx -= nx * j; a.vy -= ny * j;
+  b.vx += nx * j; b.vy += ny * j;
+  if (j < config.hitMin) return;
+  // The faster one toward the other is the attacker; head-on dashers credit each other.
+  const aTo = van, bTo = -vbn;
+  if (aTo >= bTo * 0.7) hitPlayer(w, b, a.id);
+  if (bTo >= aTo * 0.7) hitPlayer(w, a, b.id);
+  a.data.d = 0; b.data.d = 0; // a ram ends on impact
+}
+
+function ghostPull(w: World, r: RoundData, g: Entity<PlayerData>, p: Entity<PlayerData>): void {
+  const dx = p.x - g.x, dy = p.y - g.y, rr = g.r + p.r;
+  if (dx * dx + dy * dy >= rr * rr) return;
+  const [ox, oy] = outwardOf(r, p.x, p.y);
+  // Cancel inward speed, then yank outward.
+  const vn = p.vx * ox + p.vy * oy;
+  if (vn < 0) { p.vx -= ox * vn; p.vy -= oy * vn; }
+  p.vx += ox * config.ghostPull;
+  p.vy += oy * config.ghostPull;
+  p.data.c = 0;
+  // A player already flying off from a living rival's ram keeps that credit (the ghost only assists).
+  const by = p.data.h;
+  const rammed = by !== undefined && by !== g.id && w.tick - (p.data.ht ?? 0) <= config.assistTicks && get<PlayerData>(w, by)?.data.s === ALIVE;
+  if (rammed) p.data.n++;
+  else hitPlayer(w, p, g.id);
+  g.data.n++;
+  g.data.t = config.ghostCooldown;
+  g.vx *= 0.2; g.vy *= 0.2;
+}
+
+function fall(w: World, p: Entity<PlayerData>): void {
+  const d = p.data;
+  d.s = FALLING;
+  d.t = config.fallTicks;
+  d.c = 0; d.d = 0;
+  d.o = w.tick;
+  const by = d.h && w.tick - (d.ht ?? 0) <= config.creditTicks ? d.h : "";
+  if (by) d.h = by;
+  else { delete d.h; delete d.ht; }
+  const k = by ? get<PlayerData>(w, by) : undefined;
+  if (k && k.kind === "player") k.data.k++;
+}
+
+// --- join / leave ----------------------------------------------------------------------------------------
+
+function join(w: World, playerId: string): void {
+  const re = round(w);
+  const r = re.data;
+  const p = spawn<PlayerData>(w, { id: playerId, kind: "player", x: CX, y: CY, r: config.playerR, data: newPlayerData() });
+  if (r.phase === "results") {
+    placeGhost(w, r, p); // on the platform with everyone at the next round
+    return;
+  }
+  // Fewer than two on the platform: a new challenger, start a fresh round with everyone.
+  if (living(w).filter((o) => o.id !== p.id).length < 2) { startRound(w, re); return; }
+  if (ROUND_TICKS - r.ticksLeft < config.lateJoinTicks) {
+    const [c, s] = sinCos(random(w) * TAU);
+    const rr = r.R * (0.3 + 0.4 * random(w));
+    placeAlive(p, CX + c * rr, CY + s * rr);
+    r.start++;
+    r.R0 = r.R = platformRadius(players(w).length);
+    return;
+  }
+  placeGhost(w, r, p);
+}
+
+// --- bots ----------------------------------------------------------------------------------------------------
+
+const IDLE: Input = { dx: 0, dy: 0, action: false };
+
+function toward(fromX: number, fromY: number, x: number, y: number, action = false): Input {
+  const dx = x - fromX, dy = y - fromY, l = len(dx, dy);
+  if (l < 2) return { dx: 0, dy: 0, action };
+  return { dx: dx / l, dy: dy / l, action };
+}
+
+/** Distance a dash of this charge travels (roughly), for bots. */
+function dashReach(c: number): number {
+  const power = (Math.max(config.chargeMin, c) - config.chargeMin) / (config.chargeMax - config.chargeMin);
+  const v = config.dashMin + (config.dashMax - config.dashMin) * power;
+  return v * config.dashTicks * 0.9 + (v * (1 - config.dashDrag) ** config.dashTicks) / config.knockDrag * 0.8;
+}
+
+function ghostBot(w: World, r: RoundData, me: Entity<PlayerData>, n: number): Input {
+  // Hunt the living player nearest the edge (and nearest me); else patrol the ring.
+  let best: Entity<PlayerData> | null = null, bs = Infinity;
+  for (const p of living(w)) {
+    if (p.data.t > 0) continue;
+    const e = edgeOf(r, p.x, p.y);
+    if (e > 110) continue;
+    const s = len(p.x - me.x, p.y - me.y) + e * 3 + (hash(n, p.id.length, Math.floor(w.tick / 45)) % 60);
+    if (s < bs) { bs = s; best = p; }
+  }
+  if (best && me.data.t <= 0) {
+    const [ox, oy] = outwardOf(r, best.x, best.y);
+    const dist = len(best.x - me.x, best.y - me.y);
+    // Lunge (short dash) when close; aim a little ahead of the target.
+    const tx = best.x + best.vx * 3 + ox * 4, ty = best.y + best.vy * 3 + oy * 4;
+    const lunge = dist < 110 && (w.tick + n) % 4 !== 0 && me.data.cd <= 0 && me.data.c < 3;
+    return toward(me.x, me.y, tx, ty, lunge);
+  }
+  // Patrol: circle around the platform at the edge, direction by bot number, turning now and then.
+  const [ox, oy] = outwardOf(r, me.x, me.y);
+  const dir = (hash(n, Math.floor((w.tick + n * 37) / 120)) & 1) ? 1 : -1;
+  const e = edgeOf(r, me.x, me.y);
+  const radial = e < -40 ? -0.6 : e > -10 ? 0.6 : 0;
+  return { dx: -oy * dir - ox * radial, dy: ox * dir - oy * radial, action: false };
+}
+
+function aliveBot(w: World, r: RoundData, me: Entity<PlayerData>, n: number): Input {
+  const d = me.data;
+  const e = edgeOf(r, me.x, me.y);
+  const [ox, oy] = outwardOf(r, me.x, me.y);
+  const bucket = Math.floor((w.tick + n * 13) / 45);
+  // Personality: how much room a bot keeps from the edge; now and then it gets careless (falls sometimes).
+  const careless = hash(n, bucket, r.round) % 100 < 7;
+  const caution = careless ? 12 : 26 + (hash(n, 7) % 4) * 10;
+  const vOut = me.vx * ox + me.vy * oy;
+  const projected = e - Math.max(0, vOut) * 7;
+  if (projected < caution && d.c <= 0) {
+    // Back off the edge (a rescue dash inward when flying out fast).
+    const panic = vOut > 6 && d.cd <= 0 && !careless && hash(n, 5) % 3 !== 0;
+    return { dx: -ox, dy: -oy, action: panic };
+  }
+  if (projected < caution * 0.6 && d.c > 0) return { dx: -ox, dy: -oy, action: false }; // release inward
+
+  // Target: rivals near the edge and near me, re-picked every 3 s (with a per-bot bias).
+  let target: Entity<PlayerData> | null = null, ts = Infinity;
+  for (const p of living(w)) {
+    if (p.id === me.id || p.data.t > 0) continue;
+    const dist = len(p.x - me.x, p.y - me.y);
+    const pe = edgeOf(r, p.x, p.y);
+    const s = dist + pe * 0.9 + (hash(n, bucket, p.id.charCodeAt(p.id.length - 1), p.id.length) % 90);
+    if (s < ts) { ts = s; target = p; }
+  }
+  if (!target) return toward(me.x, me.y, CX, CY);
+
+  // Dodge: a nearby rival charging at me -> side-step (or counter-charge if brave).
+  for (const p of living(w)) {
+    if (p.id === me.id || p.data.c < 4) continue;
+    const dx = me.x - p.x, dy = me.y - p.y, dist = len(dx, dy);
+    if (dist > 170 || dist < 1) continue;
+    if ((p.data.fx * dx + p.data.fy * dy) / dist < 0.85) continue;
+    if (hash(n, 3) % 3 === 0 && d.cd <= 0 && d.c < config.chargeMax) return toward(me.x, me.y, p.x, p.y, true);
+    if (d.c > 0) break;
+    const side = hash(n, bucket) & 1 ? 1 : -1;
+    let sx = -dy / dist * side, sy = dx / dist * side;
+    if (edgeOf(r, me.x + sx * 40, me.y + sy * 40) < caution) { sx = -sx; sy = -sy; }
+    return { dx: sx, dy: sy, action: false };
+  }
+
+  const [tox, toy] = outwardOf(r, target.x, target.y);
+  const dx = target.x - me.x, dy = target.y - me.y, dist = len(dx, dy);
+  // Am I between the target and the centre (so a ram sends it outward)?
+  const behind = dist > 1 ? (dx * tox + dy * toy) / dist : 0;
+  const aimX = target.x + target.vx * 4, aimY = target.y + target.vy * 4;
+  if (d.c > 0) {
+    // Charging: keep aiming; release once the charge reaches the target (or it is about to slip away).
+    const need = dist + 30;
+    const ready = dashReach(d.c) >= need || d.c >= config.chargeMax;
+    const tooFar = dist > dashReach(config.chargeMax) + 60;
+    const inp = toward(me.x, me.y, aimX, aimY, !(ready || tooFar));
+    return inp;
+  }
+  const gap = 60 + (hash(n, 11) % 40);
+  if (behind < 0.35 && dist > 50) {
+    // Walk around to the inner side of the target.
+    return toward(me.x, me.y, target.x - tox * gap, target.y - toy * gap);
+  }
+  if (dist < dashReach(config.chargeMax) - 20 && d.cd <= 0 && d.t <= 0) {
+    // Charging slows me: only start when it will not carry me over the edge on a miss (unless careless).
+    const ux = dx / Math.max(1, dist), uy = dy / Math.max(1, dist);
+    const land = edgeOf(r, me.x + ux * (dist + 60), me.y + uy * (dist + 60));
+    if (careless || land > -20 || behind > 0.6) return toward(me.x, me.y, aimX, aimY, true);
+  }
+  return toward(me.x, me.y, target.x - tox * gap * 0.6, target.y - toy * gap * 0.6);
+}
+
+/** Bot input: a pure function of the world (no RNG): the living hunt rivals near the edge, ghosts hunt the edge. */
+export function botInput(w: World, id: string, n: number): Input {
   const me = get<PlayerData>(w, id);
   const re = get<RoundData>(w, ROUND_ID);
-  if (!me || !re || re.data.phase !== "play" || me.data.dead) return idle;
-  const r = re.data;
-  const bombs = bombMap(w);
-  const danger = dangerCells(w, r);
-  const burning = new Set<number>();
-  for (const b of bodies<BlastData>(w, "blast")) for (const i of blastCells(b.data)) burning.add(i);
-  const start = idx(cellOf(me.x), cellOf(me.y));
-  // For 3 s after a spawn a bot does not go back to its spawn cell: it spreads out from the crowd.
-  const away = w.tick - me.data.born < BOT_AWAY_TICKS && me.data.home !== start ? me.data.home : -1;
-  const walkable = (i: number) => r.tiles[i] === "." && !bombs.has(i) && !burning.has(i) && i !== away;
-
-  if (danger.has(start)) {
-    const { dist, prev } = bfs(start, walkable);
-    let best = -1;
-    for (let i = 0; i < dist.length; i++) if (dist[i] > 0 && !danger.has(i) && (best < 0 || dist[i] < dist[best])) best = i;
-    // No safe cell in reach: get as far away as possible and hope.
-    if (best < 0) for (let i = 0; i < dist.length; i++) if (dist[i] > 0 && (best < 0 || dist[i] > dist[best])) best = i;
-    return best < 0 ? steer(me, start, false) : steer(me, firstStep(prev, start, best), false);
+  if (!me || !re || re.data.phase !== "play") return IDLE;
+  if (me.data.s === GHOST) return ghostBot(w, re.data, me, n);
+  if (me.data.s !== ALIVE) return IDLE;
+  if (me.data.t > 0) {
+    // Spawn protection: drift a little so the crowd starts moving.
+    const [c, s] = sinCos(hash(n, re.data.round) % 628 / 100);
+    return { dx: c * 0.6, dy: s * 0.6, action: false };
   }
-
-  const rivals = bodies<PlayerData>(w, "player").filter((p) => p.id !== id && !p.data.dead);
-  const worth = (i: number): boolean => {
-    const cx = i % COLS, cy = Math.floor(i / COLS);
-    for (const [dx, dy] of DIRS) { const t = tileAt(r, cx + dx, cy + dy); if (t !== "#" && t !== ".") return true; }
-    const hit = new Set(crossCells(r, cx, cy, me.data.range));
-    return rivals.some((p) => p.data.protect <= 0 && hit.has(idx(cellOf(p.x), cellOf(p.y))));
-  };
-
-  // A good spot with a way out: wait here for the bot's turn to bomb. Fresh spawns hold off for a second
-  // and bots take turns (each on its own tick of 7), so neighbours never wall each other in at once.
-  /** A cell to bomb from: something to hit and a safe cell within 4 steps of it. */
-  const spot = (i: number): boolean => {
-    if (danger.has(i) || !worth(i)) return false;
-    const after = new Set(danger);
-    for (const c of crossCells(r, i % COLS, Math.floor(i / COLS), me.data.range)) after.add(c);
-    const { dist } = bfs(i, walkable);
-    for (let c = 0; c < dist.length; c++) if (dist[c] > 0 && dist[c] <= 4 && !after.has(c)) return true;
-    return false;
-  };
-  // Fresh spawn: first step off the spawn cell to a fixed open neighbour, so a crowd that spawns
-  // together spreads out (and visibly starts moving) before anyone bombs.
-  if (me.data.protect > config.protectTicks - BOT_SETTLE_TICKS && me.data.home >= 0) {
-    const hx = me.data.home % COLS, hy = Math.floor(me.data.home / COLS);
-    const open: number[] = [];
-    for (const [dx, dy] of DIRS) if (walkable(idx(hx + dx, hy + dy))) open.push(idx(hx + dx, hy + dy));
-    if (open.length) return steer(me, open[hash(n, me.data.home, r.round) % open.length], false);
-  }
-  const armed = liveBombs(w, id) < me.data.bombs;
-  if (armed && spot(start)) {
-    const settling = me.data.protect > config.protectTicks - BOT_SETTLE_TICKS;
-    if (!settling && (w.tick + n * 5) % 7 === 0 && !me.data.held) return { dx: 0, dy: 0, action: true };
-    return steer(me, start, false); // wait here for the turn
-  }
-
-  // Walk through lines of bombs that are still far from going off; stop only on safe cells.
-  const soon = new Set(burning);
-  for (const b of bodies<BombData>(w, "bomb")) {
-    if (b.data.fuse <= BOT_CAUTION_TICKS) for (const i of crossCells(r, b.data.cx, b.data.cy, b.data.range)) soon.add(i);
-  }
-  const { dist, prev } = bfs(start, (i) => walkable(i) && !soon.has(i));
-  const slot = Math.floor((w.tick + n * 11) / 30);
-  let best = -1;
-  if (armed) {
-    // Nearest first (ties broken by a fixed per-bot order), so every step brings the bot closer and it
-    // never ping-pongs. The escape check is costly: only the nearest few candidates get it.
-    const cands: Array<[number, number, number]> = [];
-    for (let i = 0; i < dist.length; i++) {
-      if (dist[i] <= 0 || danger.has(i) || !worth(i)) continue;
-      cands.push([dist[i], hash(n, i, r.round), i]);
-    }
-    cands.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
-    for (let k = 0; k < cands.length && k < 8 && best < 0; k++) if (spot(cands[k][2])) best = cands[k][2];
-  }
-  if (best < 0) {
-    // Nothing worth bombing in reach: wander to some reachable cell. The own cell counts too, so the
-    // list (and the pick) stays the same while the bot walks: no ping-pong.
-    const reach: number[] = [];
-    for (let i = 0; i < dist.length; i++) if (dist[i] >= 0 && !danger.has(i)) reach.push(i);
-    if (!reach.length) return steer(me, start, false);
-    best = reach[hash(n, slot, r.round) % reach.length];
-  }
-  return steer(me, best === start ? start : firstStep(prev, start, best), false);
+  return aliveBot(w, re.data, me, n);
 }
 
-// --- rules -----------------------------------------------------------------------------------------------
+// --- step ------------------------------------------------------------------------------------------------------
 
-export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, bonus: 0, score: 0 };
+function quantize<D extends object>(e: Entity<D>): void {
+  e.x = q1(e.x); e.y = q1(e.y); e.vx = q1(e.vx); e.vy = q1(e.vy);
+}
+
+export function step(w: World, inputs: Readonly<Record<string, Input>>): void {
+  const re = round(w);
+  const r = re.data;
+  const all = players(w);
+  if (r.phase === "results") {
+    for (const p of all) { p.vx = 0; p.vy = 0; }
+    if (--r.ticksLeft <= 0) startRound(w, re);
+    return;
+  }
+
+  // Platform shrinks in the last seconds.
+  if (r.ticksLeft < SHRINK_TICKS) {
+    const k = r.ticksLeft / SHRINK_TICKS;
+    r.R = q(r.R0 * (config.shrinkTo + (1 - config.shrinkTo) * k));
+  } else r.R = r.R0;
+
+  for (const p of all) {
+    const d = p.data;
+    const inp = inputs[p.id];
+    const [sx, sy] = stick(inp);
+    if (sx || sy) {
+      const l = len(sx, sy);
+      d.fx = q1(sx / l); d.fy = q1(sy / l);
+    }
+    if (d.cd > 0) d.cd--;
+    if (d.s === FALLING) {
+      p.vx *= 0.6; p.vy *= 0.6;
+      p.x += p.vx; p.y += p.vy;
+      if (--d.t <= 0) { d.s = GHOST; d.t = 0; clampGhost(r, p); }
+      continue;
+    }
+    if (d.s === GHOST) {
+      if (d.t > 0) d.t--;
+      dashInput(p, inp, sx, sy);
+      walk(p, sx, sy, config.ghostSpeed, config.ghostAccel, config.ghostAccel);
+      if (d.d > 0) d.d--;
+      p.x += p.vx; p.y += p.vy;
+      clampGhost(r, p);
+      continue;
+    }
+    // Alive
+    if (d.t > 0) d.t--;
+    dashInput(p, inp, sx, sy);
+    const top = config.walkSpeed * (d.c > 0 ? config.chargeWalk : 1);
+    walk(p, sx, sy, top, config.walkAccel, config.walkFriction);
+    if (d.d > 0) d.d--;
+  }
+
+  // Move the living in substeps so fast rams never tunnel through anyone, colliding living,
+  // unprotected players each substep (in insertion order: deterministic).
+  const moving = all.filter((p) => p.data.s === ALIVE);
+  const alive = moving.filter((p) => p.data.t <= 0);
+  let fastest = 0;
+  for (const p of moving) fastest = Math.max(fastest, Math.abs(p.vx), Math.abs(p.vy));
+  const subs = Math.min(5, Math.max(1, Math.ceil((fastest * 2) / config.playerR)));
+  for (let k = 0; k < subs; k++) {
+    for (const p of moving) { p.x += p.vx / subs; p.y += p.vy / subs; }
+    for (let i = 0; i < alive.length; i++) {
+      const a = alive[i];
+      for (let j = i + 1; j < alive.length; j++) {
+        const b = alive[j];
+        if (Math.abs(b.x - a.x) < a.r + b.r && Math.abs(b.y - a.y) < a.r + b.r) collide(w, a, b);
+      }
+    }
+  }
+  // Ghosts pull living players they touch on the edge.
+  for (const g of all) {
+    if (g.data.s !== GHOST || g.data.t > 0) continue;
+    for (const p of alive) {
+      if (p.data.s !== ALIVE) continue;
+      ghostPull(w, r, g, p);
+      if (g.data.t > 0) break;
+    }
+  }
+
+  for (const h of bodies<HazardData>(w, "hazard")) HAZARD_TYPES.find((t) => t.name === h.data.type)?.step(w, h, re, all);
+
+  // Falls: centre off the platform.
+  for (const p of all) if (p.data.s === ALIVE && edgeOf(r, p.x, p.y) < 0) fall(w, p);
+
+  for (const p of all) quantize(p);
+  r.ticksLeft--;
+  const left = all.filter((p) => p.data.s === ALIVE).length;
+  if ((r.start >= 2 && left <= 1) || r.ticksLeft <= 0) endRound(w, re);
 }
 
 export const rules: GameRules = {
@@ -636,50 +699,11 @@ export const rules: GameRules = {
     round(w);
   },
   join(w, playerId) {
-    const r = round(w);
-    const p = spawn<PlayerData>(w, { id: playerId, kind: "player", r: config.playerR, data: newPlayerData() });
-    placePlayer(w, r.data, p);
+    join(w, playerId);
+  },
+  leave(w, playerId) {
+    despawn(w, playerId);
   },
   bot: botInput,
-  step(w, inputs) {
-    const re = round(w);
-    const r = re.data;
-    if (r.phase === "results") {
-      if (--r.ticksLeft <= 0) startRound(w, re);
-      return;
-    }
-    ageBlasts(w);
-    explodeBombs(w, r);
-    const bombs = bombMap(w);
-    const players = bodies<PlayerData>(w, "player");
-    for (const p of players) {
-      const d = p.data;
-      const inp = inputs[p.id];
-      if (d.crown > 0) d.crown--;
-      if (d.mult > 0) d.mult--;
-      if (d.dead) {
-        p.vx = 0;
-        p.vy = 0;
-        if (--d.respawn <= 0) placePlayer(w, r, p);
-        continue;
-      }
-      if (d.protect > 0) d.protect--;
-      movePlayer(r, bombs, p, inp);
-      const action = inp?.action ?? false;
-      if (action && !d.held) dropBomb(w, bombs, p);
-      d.held = action;
-      const cx = cellOf(p.x), cy = cellOf(p.y);
-      for (const k of bodies<PickupData>(w, "pickup")) {
-        if (k.data.cx !== cx || k.data.cy !== cy) continue;
-        PICKUP_TYPES.find((t) => t.name === k.data.type)?.apply(d);
-        despawn(w, k.id);
-      }
-    }
-    for (const p of players) {
-      if (p.data.dead || p.data.protect > 0) continue;
-      const b = blastAt(w, cellOf(p.x), cellOf(p.y));
-      if (b) knockOut(w, p, b.data.owner);
-    }
-    if (--r.ticksLeft <= 0) endRound(w, re);
-  },
+  step,
 };

@@ -5,7 +5,7 @@
   "main": "./index.ts",
   "types": "./index.ts",
   "tcg": {
-    "title": "Sumo",
+    "title": "Lava Sumo",
     "created": "2026-12-23T16:00:00.000Z",
     "prototype": true,
     "idea": "massive multiplayer sumo \u2014 dash to ram players off the platform \u2014 the knocked-out become lava that pulls"

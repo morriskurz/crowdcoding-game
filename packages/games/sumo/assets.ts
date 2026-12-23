@@ -1,722 +1,756 @@
-import { clamp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+// Lava sumo visuals: lava sea, clay platform (dohyo), sumo blobs with a charge ring, lava ghosts, HUD.
+// Client-only effect state lives here (popups, flashes, confetti); game state comes from snapshots.
+import { Trail, clamp, damp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 
-const C = config.cell;
-const COLS = config.cols;
-const ROWS = config.rows;
+const HZ = config.tickHz;
+const CX = config.arena / 2;
+const CY = config.arena / 2;
+const ALIVE = 0, FALLING = 1, GHOST = 2;
+const GOAL = "Ram everyone off the platform. Last one standing wins.";
 
-export const scene: Scene = {
-  width: COLS * C,
-  height: ROWS * C,
-  background: "#0a0d1a",
-  zoom: 1.2,
-};
+export const scene: Scene = { width: config.arena, height: config.arena, background: "#3b0c05", zoom: 1 };
 
 type Ents = Record<string, Entity>;
 
-// Client-only effect state, fed by snapshots (never game state).
+// --- client-only effect state ------------------------------------------------------------------------------
 let latest: Ents = {};
-interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean }
-const popups: Popup[] = [];
-let leader: string | null = null;
-const trails = new Map<string, { x: number; y: number; t: number }[]>();
+let roundStartAt = -10; // fx.time when the current round's play phase began
+let resultsAt = -10;
+let shrinkAt = -10;
+const popups: { x: number; y: number; text: string; color: string; t0: number; life: number; size: number }[] = [];
+const flashes = new Map<string, { t: number; pow: number }>();
+const trails = new Map<string, Trail>();
+let lastBig: { id: string; t: number; x: number; y: number } | null = null;
+let specFocus: string | null = null;
+let specFrame = { x: CX, y: CY, r: 400 };
+let zoomNow = 0;
+const confetti: { x: number; y: number; vx: number; vy: number; rot: number; vr: number; color: string; t0: number }[] = [];
+let seed = 12345;
+const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
 
-function num(v: unknown, d: number): number {
-  return typeof v === "number" && Number.isFinite(v) ? v : d;
-}
+// --- helpers -------------------------------------------------------------------------------------------------
+const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+const str = (v: unknown, d: string) => (typeof v === "string" ? v : d);
+const dataOf = (e: Entity | undefined) => (e?.data as Record<string, unknown> | undefined) ?? {};
+const roundData = () => dataOf(latest["round"]);
+const stateOf = (e: Entity) => num(dataOf(e).s, ALIVE);
+const isPlayer = (e: Entity) => e.kind === "player";
 
-function str(v: unknown, d: string): string {
-  return typeof v === "string" ? v : d;
-}
-
-function dataOf(e: Entity | undefined): Record<string, unknown> {
-  return (e?.data as Record<string, unknown> | undefined) ?? {};
-}
-
-function playerColor(id: string): string {
+// Player colours: bright, never lava orange/red (those mean lava and ghosts).
+const PALETTE = ["#4cc9f0", "#a78bfa", "#f472b6", "#a3e635", "#34d399", "#60a5fa", "#e879f9", "#2dd4bf", "#c4b5fd", "#facc15", "#93c5fd", "#86efac", "#f0abfc", "#67e8f9", "#bef264", "#fde68a"];
+export function playerColor(id: string): string {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return `hsl(${(h >>> 0) % 360} 85% 62%)`;
+  return PALETTE[(h >>> 0) % PALETTE.length];
 }
 
-function trailColor(id: string): string {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return `hsl(${(h >>> 0) % 360} 90% 80%)`;
-}
+function radiusNow(): number { return num(roundData().R, 300); }
+function radiusStart(): number { return num(roundData().R0, radiusNow()); }
 
-const centre = (c: number) => c * C + C / 2;
-
-function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   const rr = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath();
   ctx.moveTo(x + rr, y);
-  ctx.lineTo(x + w - rr, y);
-  ctx.arcTo(x + w, y, x + w, y + rr, rr);
-  ctx.lineTo(x + w, y + h - rr);
-  ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
-  ctx.lineTo(x + rr, y + h);
-  ctx.arcTo(x, y + h, x, y + h - rr, rr);
-  ctx.lineTo(x, y + rr);
-  ctx.arcTo(x, y, x + rr, y, rr);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
   ctx.closePath();
 }
 
-function tilesOf(round: Entity | undefined): string {
-  const t = dataOf(round).tiles;
-  return typeof t === "string" && t.length === COLS * ROWS ? t : "";
+function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, a = 0.55): void {
+  ctx.fillStyle = `rgba(20,6,2,${a})`;
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.fill();
 }
 
-// --- world -----------------------------------------------------------------------------------------------
-
-function drawWall(ctx: CanvasRenderingContext2D, x: number, y: number, outer: boolean): void {
-  ctx.fillStyle = outer ? "#1e2540" : "#2c3557";
-  ctx.fillRect(x, y, C, C);
-  ctx.fillStyle = outer ? "#283154" : "#3d4877";
-  ctx.fillRect(x + 3, y + 3, C - 6, C - 6);
-  ctx.fillStyle = "rgba(255,255,255,0.12)";
-  ctx.fillRect(x + 3, y + 3, C - 6, 3);
-  ctx.fillStyle = "rgba(0,0,0,0.3)";
-  ctx.fillRect(x + 3, y + C - 6, C - 6, 3);
+function outlined(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, width = 5, maxW?: number): void {
+  ctx.lineJoin = "round";
+  ctx.lineWidth = width;
+  ctx.strokeStyle = "rgba(0,0,0,0.85)";
+  ctx.strokeText(text, x, y, maxW);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y, maxW);
 }
 
-function drawBrick(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-  ctx.fillStyle = "#7a3b1d";
-  ctx.fillRect(x + 1, y + 1, C - 2, C - 2);
-  ctx.fillStyle = "#b8612e";
-  const rowH = (C - 2) / 3;
-  for (let r = 0; r < 3; r++) {
-    const off = r % 2 === 0 ? 0 : (C - 2) / 4;
-    const by = y + 1 + r * rowH;
-    for (let bx = -off; bx < C - 2; bx += (C - 2) / 2) {
-      const x0 = Math.max(0, bx) + x + 1;
-      const x1 = Math.min(C - 2, bx + (C - 2) / 2) + x + 1;
-      ctx.fillRect(x0 + 1, by + 1, Math.max(0, x1 - x0 - 2), rowH - 2);
-    }
+// --- background: lava + platform ----------------------------------------------------------------------------
+
+// Fixed lava blobs (positions in world space), drifting slowly.
+const BLOBS: { x: number; y: number; r: number; sp: number; ph: number }[] = [];
+for (let i = 0; i < 70; i++) BLOBS.push({ x: rnd() * config.arena, y: rnd() * config.arena, r: 40 + rnd() * 110, sp: 0.2 + rnd() * 0.5, ph: rnd() * 6.28 });
+const CRUST: { x: number; y: number; r: number; ph: number }[] = [];
+for (let i = 0; i < 90; i++) CRUST.push({ x: rnd() * config.arena, y: rnd() * config.arena, r: 10 + rnd() * 34, ph: rnd() * 6.28 });
+
+// Platform shapes by name (rules.ts PLATFORM_SHAPES). Unknown names draw as a circle.
+const SHAPE_PATHS: Record<string, (ctx: CanvasRenderingContext2D, R: number) => void> = {
+  circle: (ctx, R) => { ctx.beginPath(); ctx.arc(CX, CY, Math.max(1, R), 0, Math.PI * 2); },
+};
+function shapePath(ctx: CanvasRenderingContext2D, R: number): void {
+  (SHAPE_PATHS[str(roundData().shape, "circle")] ?? SHAPE_PATHS.circle)(ctx, R);
+}
+
+function spectating(fx: Fx): boolean {
+  return !(fx.me && latest[fx.me]);
+}
+
+function updateZoom(fx: Fx): void {
+  const W = fx.camera.viewW, H = fx.camera.viewH;
+  const R = radiusNow();
+  const short = Math.min(W, H - 70);
+  const fitAll = short / (2 * (R + 60));
+  let z: number;
+  if (spectating(fx)) {
+    // Stream: the whole platform when it is readable, else the frame spectateTarget picked.
+    const frame = short / (2 * Math.max(150, specFrame.r));
+    z = fitAll >= 0.8 ? Math.max(fitAll, Math.min(frame, 1.5)) : clamp(frame, Math.max(fitAll, 0.55), 1.5);
+  } else {
+    z = clamp(Math.max(fitAll, Math.min(W, H) / 640), 0.5, 1.4);
   }
-  ctx.fillStyle = "rgba(255,220,180,0.18)";
-  ctx.fillRect(x + 2, y + 2, C - 4, 2);
+  zoomNow = zoomNow ? damp(zoomNow, z, 3, fx.dt) : z;
+  fx.camera.zoom = zoomNow;
 }
 
 export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  // Fit the whole arena on screen, leaving room for the HUD at the top.
-  fx.camera.zoom = clamp(Math.min(fx.camera.viewW / (scene.width + 24), (fx.camera.viewH - 90) / (scene.height + 24)), 0.4, 3);
-  const tiles = tilesOf(latest["round"]);
-  for (let cy = 0; cy < ROWS; cy++) {
-    for (let cx = 0; cx < COLS; cx++) {
-      const x = cx * C, y = cy * C;
-      const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0) ? "#" : ".";
-      if (t === "#") drawWall(ctx, x, y, cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1);
-      else {
-        ctx.fillStyle = (cx + cy) % 2 === 0 ? "#2f6b3a" : "#2a6234";
-        ctx.fillRect(x, y, C, C);
-        if (t !== ".") drawBrick(ctx, x, y);
-      }
-    }
+  updateZoom(fx);
+  const t = fx.time;
+  const cam = fx.camera;
+  const hw = cam.viewW / 2 / cam.zoom + 40, hh = cam.viewH / 2 / cam.zoom + 40;
+  const x0 = cam.x - hw, y0 = cam.y - hh;
+  // Lava base
+  ctx.fillStyle = "#8a1f06";
+  ctx.fillRect(x0, y0, hw * 2, hh * 2);
+  for (const b of BLOBS) {
+    const bx = b.x + Math.sin(t * b.sp + b.ph) * 30, by = b.y + Math.cos(t * b.sp * 0.8 + b.ph) * 30;
+    if (!cam.visible(bx, by, b.r)) continue;
+    drawGlow(ctx, bx, by, b.r, b.r > 100 ? "#ff8a1f" : "#ffb03a", 0.35 + 0.2 * Math.sin(t * 1.3 + b.ph), 0.6);
   }
-}
-
-function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  const id = e.id;
-  let pts = trails.get(id);
-  if (!pts) {
-    pts = [];
-    trails.set(id, pts);
-  }
-  if (pts.length > 0) {
-    const last = pts[pts.length - 1];
-    if (Math.hypot(e.x - last.x, e.y - last.y) > C) pts.length = 0;
-  }
-  if (pts.length === 0) {
-    pts.push({ x: e.x, y: e.y, t: fx.time });
-  } else {
-    const last = pts[pts.length - 1];
-    if (fx.time - last.t >= 0.1 && (e.x !== last.x || e.y !== last.y)) {
-      pts.push({ x: e.x, y: e.y, t: fx.time });
-    }
-  }
-  while (pts.length > 0 && fx.time - pts[0].t > 2) pts.shift();
-  while (pts.length > 20) pts.shift();
-  trails.set(id, pts);
-  const line = [...pts, { x: e.x, y: e.y, t: fx.time }];
-  if (line.length < 2) return;
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = trailColor(id);
-  for (let i = 0; i < line.length - 1; i++) {
-    const age = fx.time - line[i].t;
-    const alpha = Math.max(0, 0.6 * (1 - age / 2));
-    if (alpha <= 0) continue;
-    ctx.globalAlpha = alpha;
+  ctx.fillStyle = "rgba(60,10,2,0.55)";
+  for (const c of CRUST) {
+    const cx = c.x + Math.sin(t * 0.3 + c.ph) * 12, cy = c.y + Math.cos(t * 0.25 + c.ph) * 12;
+    if (!cam.visible(cx, cy, c.r)) continue;
     ctx.beginPath();
-    ctx.moveTo(line[i].x, line[i].y);
-    ctx.lineTo(line[i + 1].x, line[i + 1].y);
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-}
-
-function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  const d = dataOf(e);
-  const color = playerColor(e.id);
-  const r = e.r;
-  const dead = d.dead === true;
-  const protect = num(d.protect, 0);
-  ctx.save();
-  drawTrail(ctx, e, fx);
-  if (dead) {
-    // Ghost: faded, floating, X eyes.
-    const bob = Math.sin(fx.time * 4 + e.x) * 3;
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y - 6 + bob, r, Math.PI, 0);
-    ctx.lineTo(e.x + r, e.y + r - 6 + bob);
-    for (let i = 0; i < 4; i++) ctx.lineTo(e.x + r - (i + 0.5) * (r / 2), e.y + r - 6 + bob - (i % 2 === 0 ? 5 : 0));
-    ctx.lineTo(e.x - r, e.y + r - 6 + bob);
-    ctx.closePath();
+    ctx.ellipse(cx, cy, c.r, c.r * 0.6, c.ph, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalAlpha = 0.7;
-    ctx.strokeStyle = "#0b0e14";
-    ctx.lineWidth = 2;
-    for (const ex of [-5, 5]) {
-      ctx.beginPath();
-      ctx.moveTo(e.x + ex - 2.5, e.y - 9 + bob);
-      ctx.lineTo(e.x + ex + 2.5, e.y - 4 + bob);
-      ctx.moveTo(e.x + ex + 2.5, e.y - 9 + bob);
-      ctx.lineTo(e.x + ex - 2.5, e.y - 4 + bob);
-      ctx.stroke();
-    }
-    ctx.restore();
-    return;
   }
-  const mult = num(d.mult, 0);
-  if (mult > 0) {
-    if (mult < 30) ctx.globalAlpha = Math.sin(fx.time * 24) > 0 ? 1 : 0.25;
-    else ctx.globalAlpha = 0.6 + 0.4 * pulse(fx.time, 0.5);
-    drawGlow(ctx, e.x, e.y, r * 3.2, "#ff3bd4", 0.6);
-    ctx.strokeStyle = "#ff3bd4";
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 12, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = "#ffe6f5";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 8, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = "#ffffff";
-    for (let k = 0; k < 8; k++) {
-      const a = fx.time * 1.5 + k * Math.PI / 4;
-      ctx.beginPath();
-      ctx.arc(e.x + Math.cos(a) * (r + 12), e.y + Math.sin(a) * (r + 12), 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-    ctx.font = "bold 12px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = "#ff3bd4";
-    ctx.fillText("x1.5", e.x, e.y + r + 16);
-  }
-  if (protect > 0) {
-    ctx.globalAlpha = Math.sin(fx.time * 28) > 0 ? 1 : 0.35;
-    drawGlow(ctx, e.x, e.y, r * 2.2, "#9be7ff", 0.5);
-  } else drawGlow(ctx, e.x, e.y, r * 2, color, 0.25);
-  ctx.fillStyle = "rgba(0,0,0,0.3)";
-  ctx.beginPath();
-  ctx.ellipse(e.x, e.y + r * 0.85, r * 0.8, r * 0.3, 0, 0, Math.PI * 2);
-  ctx.fill();
-  const g = ctx.createRadialGradient(e.x - r * 0.35, e.y - r * 0.35, r * 0.1, e.x, e.y, r);
-  g.addColorStop(0, "#ffffff");
-  g.addColorStop(0.25, color);
-  g.addColorStop(1, color);
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
-  ctx.fill();
-  if (e.id === fx.me) {
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-  }
-  if (protect > 0) {
-    ctx.strokeStyle = "#bdf4ff";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 4]);
-    ctx.lineDashOffset = -fx.time * 20;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 4, 0, Math.PI * 2);
+
+  const R = radiusNow(), R0 = radiusStart();
+  const shrinking = R < R0 - 0.5;
+  // Heat glow around the platform.
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,180,60,0.35)";
+  ctx.lineWidth = 26;
+  shapePath(ctx, R + 14);
+  ctx.stroke();
+  // Where the platform used to be (crumbled away): a faint outline.
+  if (shrinking) {
+    ctx.setLineDash([14, 12]);
+    ctx.strokeStyle = "rgba(255,230,200,0.35)";
+    ctx.lineWidth = 3;
+    shapePath(ctx, R0);
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  const bonus = num(d.bonus, 0);
-  if (bonus > 0) {
-    ctx.strokeStyle = "#ffd54a";
-    ctx.lineWidth = 3;
-    ctx.globalAlpha = 0.75 + 0.25 * Math.sin(fx.time * 5);
+  // Rock rim + clay top
+  ctx.fillStyle = "#3a2a20";
+  shapePath(ctx, R + 5);
+  ctx.fill();
+  const g = ctx.createRadialGradient(CX - R * 0.2, CY - R * 0.25, R * 0.1, CX, CY, R);
+  g.addColorStop(0, "#f0d7a6");
+  g.addColorStop(0.75, "#dcb57c");
+  g.addColorStop(1, "#b98a52");
+  ctx.fillStyle = g;
+  shapePath(ctx, R);
+  ctx.fill();
+  // Danger band: how far ghosts reach onto the platform (+ a body), reddish.
+  ctx.save();
+  shapePath(ctx, R);
+  ctx.clip();
+  ctx.strokeStyle = shrinking ? `rgba(220,40,20,${0.28 + 0.15 * pulse(t, 0.6)})` : "rgba(200,60,30,0.22)";
+  ctx.lineWidth = (config.ghostReach + config.playerR) * 2;
+  shapePath(ctx, R);
+  ctx.stroke();
+  ctx.restore();
+  // Straw rope ring (tawara) and the two start lines in the middle.
+  ctx.strokeStyle = "#f6e7b8";
+  ctx.lineWidth = 5;
+  shapePath(ctx, Math.max(4, R - 3));
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(255,255,255,0.75)";
+  ctx.lineWidth = 4;
+  const sl = Math.min(R * 0.12, 34);
+  for (const s of [-1, 1]) {
     ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 6 + Math.sin(fx.time * 5) * 1.2, 0, Math.PI * 2);
+    ctx.moveTo(CX + s * sl * 0.9, CY - sl * 0.45);
+    ctx.lineTo(CX + s * sl * 0.9, CY + sl * 0.45);
     ctx.stroke();
-    ctx.globalAlpha = 1;
-    ctx.font = "bold 12px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = "#ffd54a";
-    ctx.fillText(`x${(1 + bonus / 100).toFixed(1)}`, e.x, e.y - r - 14);
-  }
-  // Eyes look where the player walks.
-  const lx = clamp(e.vx, -1, 1) * 3, ly = clamp(e.vy, -1, 1) * 3;
-  ctx.fillStyle = "#0b0e14";
-  for (const ex of [-4.5, 4.5]) {
-    ctx.beginPath();
-    ctx.arc(e.x + ex + lx, e.y - 2 + ly, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  if (num(d.crown, 0) > 0) {
-    const bob = Math.sin(fx.time * 4 + e.x) * 2;
-    const crownY = e.y - r - 2 + bob;
-    ctx.globalAlpha = clamp(num(d.crown, 0) / 15, 0, 1);
-    drawGlow(ctx, e.x, crownY, 21, "#ffd23a", 0.5);
-    ctx.fillStyle = "#ffd23a";
-    ctx.strokeStyle = "#b8860b";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(e.x - 16.5, crownY - 6);
-    ctx.lineTo(e.x - 16.5, crownY - 13.5);
-    ctx.lineTo(e.x - 8.25, crownY - 6);
-    ctx.lineTo(e.x, crownY - 21);
-    ctx.lineTo(e.x + 8.25, crownY - 6);
-    ctx.lineTo(e.x + 16.5, crownY - 13.5);
-    ctx.lineTo(e.x + 16.5, crownY - 6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = "#ffd23a";
-    ctx.fillRect(e.x - 16.5, crownY - 6, 33, 6);
-    ctx.strokeRect(e.x - 16.5, crownY - 6, 33, 6);
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(e.x - 16.5, crownY - 13.5, 2.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(e.x + 16.5, crownY - 13.5, 2.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#e0245e";
-    ctx.beginPath();
-    ctx.arc(e.x, crownY - 21, 2.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
   }
   ctx.restore();
 }
 
-function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  const d = dataOf(e);
-  const fuseMax = Math.max(1, num(d.fuseMax, config.fuseTicks));
-  const left = clamp(num(d.fuse, fuseMax) / fuseMax, 0, 1);
-  // Pulses faster and swells as the fuse burns down; glows red in the last second.
-  const rate = 4 + (1 - left) * 18;
-  const s = 1 + 0.08 * Math.sin(fx.time * rate) + (1 - left) * 0.08;
-  const r = e.r * s;
-  const late = left < 1 / 3;
+// --- entities ------------------------------------------------------------------------------------------------
+
+function trailOf(id: string): Trail {
+  let tr = trails.get(id);
+  if (!tr) { tr = new Trail(10, 3); trails.set(id, tr); }
+  return tr;
+}
+
+function drawFace(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, fxv: number, fyv: number, angry: boolean): void {
+  // Local frame: +x = facing.
   ctx.save();
-  {
-    const age = fuseMax - num(d.fuse, fuseMax);
-    if (age >= 0 && age <= 30) {
-      const t = age / 30;
-      const R = t * 3 * C;
-      const alpha = 1 - t;
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = 'rgba(255,122,26,' + (alpha * 0.12) + ')';
+  ctx.translate(x, y);
+  ctx.rotate(Math.atan2(fyv, fxv));
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(r * 0.3, s * r * 0.36, r * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#111";
+    ctx.beginPath();
+    ctx.arc(r * 0.4, s * r * 0.34, r * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    if (angry) {
+      ctx.strokeStyle = "#111";
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(e.x, e.y, R, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ff7a1a';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, R, 0, Math.PI * 2);
+      ctx.moveTo(r * 0.62, s * r * 0.12);
+      ctx.lineTo(r * 0.38, s * r * 0.62);
       ctx.stroke();
     }
   }
   ctx.restore();
-  if (late) drawGlow(ctx, e.x, e.y, r * 2.4, "#ff3b1f", 0.35 + 0.35 * pulse(fx.time, 0.2));
-  ctx.save();
-  ctx.fillStyle = "rgba(0,0,0,0.35)";
+}
+
+function drawAlive(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const d = dataOf(e);
+  const color = playerColor(e.id);
+  const r = e.r;
+  const speed = Math.hypot(e.vx, e.vy);
+  const charge = num(d.c, 0);
+  const dashing = num(d.d, 0) > 0;
+  const protect = num(d.t, 0);
+  const fl = flashes.get(e.id);
+  const flashK = fl ? clamp(1 - (fx.time - fl.t) / 0.18, 0, 1) : 0;
+  const tr = trailOf(e.id);
+  if (speed > config.walkSpeed + 1.5) tr.push(e.x, e.y); else tr.shrink();
+  tr.draw(ctx, { color, width: r * 1.6, alpha: 0.45, additive: false });
+
+  // Shadow
+  ctx.fillStyle = "rgba(60,30,10,0.35)";
   ctx.beginPath();
-  ctx.ellipse(e.x, e.y + r * 0.9, r * 0.9, r * 0.3, 0, 0, Math.PI * 2);
+  ctx.ellipse(e.x + 3, e.y + r * 0.55, r * 1.05, r * 0.6, 0, 0, Math.PI * 2);
   ctx.fill();
-  const g = ctx.createRadialGradient(e.x - r * 0.4, e.y - r * 0.4, r * 0.1, e.x, e.y, r);
-  g.addColorStop(0, late ? "#ff8a7a" : "#6b7a99");
-  g.addColorStop(0.4, late ? "#5a1a14" : "#1f2638");
-  g.addColorStop(1, "#05070d");
+
+  // Charge ring: grows with the charge, a pointer shows where the ram goes.
+  if (charge > 0) {
+    const k = clamp(charge / config.chargeMax, 0, 1);
+    const full = k >= 1;
+    const ringR = r + 6 + k * 14;
+    const col = full ? (pulse(fx.time, 0.15) > 0.5 ? "#ffffff" : "#ffe14a") : k > 0.6 ? "#ffb02e" : "#fff3c4";
+    if (full) drawGlow(ctx, e.x, e.y, ringR * 1.8, "#ffe14a", 0.5);
+    ctx.strokeStyle = "rgba(0,0,0,0.35)";
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, ringR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * k);
+    ctx.stroke();
+    const fxv = num(d.fx, 1), fyv = num(d.fy, 0), l = Math.hypot(fxv, fyv) || 1;
+    const ux = fxv / l, uy = fyv / l;
+    const tip = ringR + 10 + k * 10;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(e.x + ux * tip, e.y + uy * tip);
+    ctx.lineTo(e.x + ux * (ringR + 2) - uy * 7, e.y + uy * (ringR + 2) + ux * 7);
+    ctx.lineTo(e.x + ux * (ringR + 2) + uy * 7, e.y + uy * (ringR + 2) - ux * 7);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Body: squash and stretch along the motion, swell on a hit.
+  ctx.save();
+  ctx.translate(e.x, e.y);
+  const ang = Math.atan2(e.vy, e.vx);
+  const st = clamp(speed / 50, 0, 0.35);
+  const sq = charge > 0 ? 1 - clamp(charge / config.chargeMax, 0, 1) * 0.12 : 1;
+  ctx.rotate(ang);
+  ctx.scale((1 + st) * (1 + flashK * 0.25), (1 - st * 0.6) * sq * (1 + flashK * 0.25));
+  ctx.rotate(-ang);
+  if (dashing) drawGlow(ctx, 0, 0, r * 2.6, color, 0.55);
+  const g = ctx.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.15, 0, 0, r);
+  g.addColorStop(0, "#ffffff");
+  g.addColorStop(0.3, color);
+  g.addColorStop(1, color);
   ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  // Belt (mawashi)
+  ctx.strokeStyle = "rgba(30,20,60,0.55)";
+  ctx.lineWidth = r * 0.28;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.72, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.stroke();
+  ctx.strokeStyle = e.id === fx.me ? "#ffffff" : "rgba(0,0,0,0.45)";
+  ctx.lineWidth = e.id === fx.me ? 3 : 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+  if (flashK > 0) {
+    ctx.globalAlpha = flashK;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  drawFace(ctx, e.x, e.y, r, num(d.fx, 1), num(d.fy, 0), charge > 0 || dashing);
+
+  // Spawn protection: a blinking bubble.
+  if (protect > 0) {
+    ctx.globalAlpha = 0.5 + 0.4 * Math.sin(fx.time * 20);
+    ctx.strokeStyle = "#bff3ff";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, r + 5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  // Winner's crown during results.
+  const rd = roundData();
+  if (rd.phase === "results" && rd.winner === e.id) drawCrown(ctx, e.x, e.y - r - 6 + Math.sin(fx.time * 5) * 2, 1);
+}
+
+function drawCrown(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
+  drawGlow(ctx, x, y - 8 * s, 26 * s, "#ffd23a", 0.6);
+  ctx.fillStyle = "#ffd23a";
+  ctx.strokeStyle = "#8a5a00";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x - 15 * s, y);
+  ctx.lineTo(x - 15 * s, y - 14 * s);
+  ctx.lineTo(x - 7 * s, y - 6 * s);
+  ctx.lineTo(x, y - 18 * s);
+  ctx.lineTo(x + 7 * s, y - 6 * s);
+  ctx.lineTo(x + 15 * s, y - 14 * s);
+  ctx.lineTo(x + 15 * s, y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+function drawFalling(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const k = clamp(num(dataOf(e).t, 0) / config.fallTicks, 0, 1); // 1 = just fell, 0 = gone
+  const r = e.r * (0.35 + 0.65 * k);
+  // Splash rings
+  ctx.strokeStyle = `rgba(255,220,120,${0.8 * (1 - k)})`;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, e.r * (1 + (1 - k) * 1.6), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 0.4 + 0.6 * k;
+  ctx.fillStyle = playerColor(e.id);
   ctx.beginPath();
   ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
   ctx.fill();
-  // Cap and a fuse that shrinks as it burns.
-  ctx.fillStyle = "#4b5563";
-  ctx.fillRect(e.x + r * 0.35, e.y - r * 1.05, r * 0.45, r * 0.35);
-  const fx0 = e.x + r * 0.58, fy0 = e.y - r * 1.05;
-  const len = 4 + 14 * left;
-  const tipX = fx0 + len * 0.6, tipY = fy0 - len * 0.8;
-  ctx.strokeStyle = "#d6c7a1";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(fx0, fy0);
-  ctx.quadraticCurveTo(fx0 + len * 0.1, fy0 - len * 0.7, tipX, tipY);
-  ctx.stroke();
-  const flick = 0.6 + 0.4 * Math.sin(fx.time * 47 + e.x);
-  drawGlow(ctx, tipX, tipY, 10 + 4 * flick, "#ffb238", 0.9);
-  ctx.fillStyle = "#fff6c2";
-  ctx.beginPath();
-  ctx.arc(tipX, tipY, 2 + flick, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(255,120,20,${1 - k})`;
   ctx.fill();
-  ctx.restore();
+  ctx.globalAlpha = 1;
+  drawGlow(ctx, e.x, e.y, e.r * 2.5, "#ffb03a", 0.6 * (1 - k));
+  void fx;
 }
 
-function drawBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+function drawGhost(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
-  const life = clamp(num(d.ticksLeft, 0) / config.blastTicks, 0, 1);
-  const cx = e.x, cy = e.y;
-  const up = num(d.up, 0), down = num(d.down, 0), left = num(d.left, 0), right = num(d.right, 0);
-  const wob = 1 + 0.06 * Math.sin(fx.time * 40 + cx);
-  const layers: Array<[number, string]> = [[0.9, "#ff4d1a"], [0.62, "#ffa62b"], [0.32, "#fff3b0"]];
+  const r = e.r;
+  const cool = num(d.t, 0) > 0;
+  const bob = Math.sin(fx.time * 5 + e.x * 0.05) * 2;
+  const x = e.x, y = e.y + bob;
+  const tr = trailOf(e.id);
+  tr.push(e.x, e.y);
+  tr.draw(ctx, { color: "#ff7a1a", width: r * 1.3, alpha: 0.35, additive: true });
+  drawGlow(ctx, x, y, r * 2.6, "#ff5a10", cool ? 0.3 : 0.7);
   ctx.save();
-  ctx.globalAlpha = 0.25 + 0.75 * life;
-  drawGlow(ctx, cx, cy, C * 1.6, "#ff7a1a", 0.8 * life);
-  for (const [share, color] of layers) {
-    const w = C * share * (0.55 + 0.45 * life) * wob;
-    ctx.fillStyle = color;
-    roundRectPath(ctx, cx - left * C - w / 2, cy - w / 2, (left + right) * C + w, w, w / 2);
-    ctx.fill();
-    roundRectPath(ctx, cx - w / 2, cy - up * C - w / 2, w, (up + down) * C + w, w / 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function drawPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  const bob = Math.sin(fx.time * 3 + e.x) * 2;
-  const s = C * 0.62;
-  drawGlow(ctx, e.x, e.y + bob, s, "#ffb238", 0.4 + 0.2 * pulse(fx.time, 1));
-  ctx.save();
-  roundRectPath(ctx, e.x - s / 2, e.y - s / 2 + bob, s, s, 6);
-  ctx.fillStyle = "#3b1d63";
-  ctx.fill();
-  ctx.strokeStyle = "#ffcf5a";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  // Flame
-  ctx.fillStyle = "#ff8a1a";
+  ctx.globalAlpha = cool ? 0.45 : 0.78;
+  const g = ctx.createRadialGradient(x, y - r * 0.3, r * 0.1, x, y, r * 1.1);
+  g.addColorStop(0, "#fff1a8");
+  g.addColorStop(0.45, "#ff9a1f");
+  g.addColorStop(1, "rgba(220,40,0,0.6)");
+  ctx.fillStyle = g;
+  // Blobby ghost: round top, wavy skirt.
   ctx.beginPath();
-  ctx.moveTo(e.x - 3, e.y + 7 + bob);
-  ctx.quadraticCurveTo(e.x - 10, e.y + bob, e.x - 4, e.y - 9 + bob);
-  ctx.quadraticCurveTo(e.x - 2, e.y - 2 + bob, e.x + 1, e.y - 4 + bob);
-  ctx.quadraticCurveTo(e.x + 8, e.y + 1 + bob, e.x + 3, e.y + 7 + bob);
+  ctx.arc(x, y - r * 0.15, r, Math.PI, 0);
+  const waves = 4;
+  for (let i = 0; i <= waves * 2; i++) {
+    const px = x + r - (i / (waves * 2)) * 2 * r;
+    const py = y + r * 0.75 + (i % 2 ? -1 : 1) * r * 0.18 * Math.sin(fx.time * 8 + i);
+    ctx.lineTo(px, py);
+  }
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 9px system-ui, sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText("+1", e.x + 6, e.y + 6 + bob);
   ctx.restore();
+  // Hollow glowing eyes and an open mouth.
+  ctx.fillStyle = "#3a0700";
+  for (const s of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(x + s * r * 0.36, y - r * 0.25, r * 0.17, r * 0.24, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.ellipse(x, y + r * 0.22, r * 0.2, r * 0.14 + 0.06 * r * Math.sin(fx.time * 6), 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Reaching hands when a living player is close.
+  if (!cool) {
+    let near = false;
+    for (const o of Object.values(latest)) {
+      if (o.kind === "player" && stateOf(o) === ALIVE && Math.hypot(o.x - e.x, o.y - e.y) < 70) { near = true; break; }
+    }
+    if (near) {
+      ctx.strokeStyle = "#ffcf5a";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, y, r + 6 + 3 * pulse(fx.time, 0.3), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
 }
 
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  if (e.kind === "player") drawPlayer(ctx, e, fx);
-  else if (e.kind === "bomb") drawBomb(ctx, e, fx);
-  else if (e.kind === "blast") drawBlast(ctx, e, fx);
-  else if (e.kind === "pickup") drawPickup(ctx, e, fx);
+  if (e.kind !== "player") return; // round: drawn by drawBackground; hazards: add a drawer per type here
+  const s = stateOf(e);
+  if (s === GHOST) drawGhost(ctx, e, fx);
+  else if (s === FALLING) drawFalling(ctx, e, fx);
+  else drawAlive(ctx, e, fx);
 }
 
-export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
-  const dead = dataOf(e).dead === true;
-  return { color: playerColor(e.id), alpha: dead ? 0.4 : 1, dy: -2, size: 12 };
+export function nameStyle(e: Entity, _name: string, fx: Fx): NameStyle {
+  const s = stateOf(e);
+  if (s === GHOST) return { color: "#ffc58a", alpha: 0.55, size: 11, dy: 2 };
+  if (s === FALLING) return { color: "#ffd0a0", alpha: 0.4, size: 11 };
+  const me = e.id === fx.me;
+  return { color: me ? "#ffffff" : "#fff6e0", alpha: 1, size: me ? 14 : 12, dy: num(dataOf(e).c, 0) > 0 ? -12 : -2 };
 }
 
-// --- snapshot effects ------------------------------------------------------------------------------------
+// --- snapshot effects ---------------------------------------------------------------------------------------
 
-function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean): void {
-  popups.push({ x, y, text, color, t0: fx.time, life, size, outline });
-  if (popups.length > 40) popups.shift();
+function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size = 18): void {
+  popups.push({ x, y, text, color, t0: fx.time, life, size });
+  if (popups.length > 30) popups.shift();
 }
 
-function nearMe(next: Readonly<Ents>, x: number, y: number, fx: Fx): number {
+function audible(next: Readonly<Ents>, x: number, y: number, fx: Fx): number {
   const me = fx.me ? next[fx.me] : undefined;
-  if (!me) return 0.6;
-  const dist = Math.hypot(me.x - x, me.y - y);
-  return clamp(1 - dist / 700, 0.25, 1);
+  if (!me) return 0.55;
+  return clamp(1 - Math.hypot(me.x - x, me.y - y) / 800, 0.15, 1);
+}
+
+function spawnConfetti(fx: Fx): void {
+  confetti.length = 0;
+  const W = fx.camera.viewW;
+  for (let i = 0; i < 140; i++) {
+    confetti.push({ x: rnd() * W, y: -20 - rnd() * 200, vx: (rnd() - 0.5) * 80, vy: 80 + rnd() * 160, rot: rnd() * 6, vr: (rnd() - 0.5) * 10, color: PALETTE[i % PALETTE.length], t0: fx.time });
+  }
 }
 
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
-  if (!prev) return;
-  const pr = dataOf(prev["round"]), nr = dataOf(next["round"]);
-  if (pr.phase !== "results" && nr.phase === "results") {
+  const nr = dataOf(next["round"]);
+  if (!prev) {
+    if (nr.phase === "play") roundStartAt = fx.time - (config.roundSeconds * HZ - num(nr.ticksLeft, 0)) / HZ;
+    return;
+  }
+  const pr = dataOf(prev["round"]);
+  if (nr.phase === "play" && (pr.phase === "results" || pr.round !== nr.round)) {
+    roundStartAt = fx.time;
+    popups.length = 0;
+    confetti.length = 0;
+    lastBig = null;
+    fx.sfx.play("powerup", { volume: 0.5 });
+  }
+  if (pr.phase === "play" && nr.phase === "results") {
+    resultsAt = fx.time;
     const wid = str(nr.winner, "");
-    const wEnt = next[wid];
-    if (wEnt) fx.particles.emit({ x: wEnt.x, y: wEnt.y, count: 70, color: "#ffd54a", speed: 240, life: 1.3, size: 3, drag: 2 });
-    fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
+    const w = next[wid];
+    if (w) fx.particles.emit({ x: w.x, y: w.y, count: 60, color: "#ffd23a", speed: 260, life: 1.2, size: 3, drag: 2 });
+    spawnConfetti(fx);
+    fx.sfx.play(fx.me && wid === fx.me ? "win" : fx.me && next[fx.me] ? "lose" : "win", { volume: 0.7 });
   }
-  if (pr.phase === "results" && nr.phase === "play") popups.length = 0;
-
-  // Broken bricks: debris where a block turned into floor.
-  const t0 = tilesOf(prev["round"]), t1 = tilesOf(next["round"]);
-  if (t0 && t1 && pr.round === nr.round) {
-    for (let i = 0; i < t1.length; i++) {
-      if (t0[i] === t1[i] || t1[i] !== ".") continue;
-      const x = centre(i % COLS), y = centre(Math.floor(i / COLS));
-      fx.particles.emit({ x, y, count: 14, color: "#b8612e", speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
-    }
-  }
-
-  for (const e of Object.values(next)) {
-    if (prev[e.id]) continue;
-    if (e.kind === "bomb" && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
-    if (e.kind === "blast") {
-      const d = dataOf(e);
-      const vol = nearMe(next, e.x, e.y, fx);
-      fx.sfx.play("explode", { volume: vol, pitch: 0.9 + ((e.x + e.y) % 7) * 0.03 });
-      if (vol > 0.6) fx.camera.shake(6 + 6 * vol, 0.35);
-      fx.particles.emit({ x: e.x, y: e.y, count: 30, color: "#ffb238", speed: 220, life: 0.6, size: 4, drag: 3 });
-      const arms: Array<[number, number, number]> = [[0, -1, num(d.up, 0)], [0, 1, num(d.down, 0)], [-1, 0, num(d.left, 0)], [1, 0, num(d.right, 0)]];
-      for (const [dx, dy, n] of arms) {
-        for (let k = 1; k <= n; k++) {
-          fx.particles.emit({ x: e.x + dx * k * C, y: e.y + dy * k * C, count: 8, color: k === n ? "#ff4d1a" : "#ff9a2e", speed: 90, vx: dx * 120, vy: dy * 120, life: 0.45, size: 4, drag: 3 });
-        }
-      }
-    }
-  }
-
-  for (const e of Object.values(prev)) {
-    if (e.kind !== "pickup" || next[e.id]) continue;
-    // Collected (not burnt): somebody stands on it now.
-    for (const p of Object.values(next)) {
-      if (p.kind !== "player" || Math.abs(p.x - e.x) > C / 2 || Math.abs(p.y - e.y) > C / 2) continue;
-      fx.particles.emit({ x: e.x, y: e.y, count: 16, color: "#ffcf5a", speed: 120, life: 0.5, size: 3, drag: 3 });
-      if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "BLAST +1", "#ffcf5a", fx); }
-      break;
-    }
+  const shrinkTicks = config.shrinkSeconds * HZ;
+  if (nr.phase === "play" && num(pr.ticksLeft, 0) >= shrinkTicks && num(nr.ticksLeft, 0) < shrinkTicks) {
+    shrinkAt = fx.time;
+    fx.sfx.play("explode", { volume: 0.4, pitch: 0.5 });
   }
 
   for (const p of Object.values(next)) {
-    if (p.kind !== "player") continue;
+    if (!isPlayer(p)) continue;
     const q = prev[p.id];
     if (!q) continue;
     const a = dataOf(q), b = dataOf(p);
     const mine = p.id === fx.me;
-    if (num(b.deaths, 0) > num(a.deaths, 0)) {
-      fx.particles.emit({ x: p.x, y: p.y, count: 40, color: playerColor(p.id), speed: 220, life: 0.9, size: 3, drag: 2 });
-      fx.sfx.play(mine ? "die" : "hurt", { volume: mine ? 1 : 0.45 * nearMe(next, p.x, p.y, fx) });
-      if (mine) fx.camera.shake(12, 0.5);
-      const killer = str(b.killer, "");
-      if (killer) {
-        popup(p.x, p.y - 48, `+1 ${fx.names?.[killer] ?? "player"}`, playerColor(killer), fx, 1.5, 22, true);
-      } else {
-        popup(p.x, p.y - 18, "KO!", "#ff6b6b", fx);
-      }
-      const killerEnt = killer ? next[killer] : undefined;
-      if (killerEnt && num(dataOf(killerEnt).bonus, 0) > 0) {
-        const links = Math.max(0, num(dataOf(killerEnt).chain, 0) - 3);
-        for (let k = 0; k < links; k++) {
-          fx.particles.emit({ x: p.x, y: p.y, count: 18, color: "#ffd54a", speed: 200 + k * 15, life: 0.8, size: 3, drag: 2 });
+    const vol = mine ? 1 : audible(next, p.x, p.y, fx);
+    // Hits: the hit counter rose. Impact = change of velocity.
+    if (num(b.n, 0) > num(a.n, 0)) {
+      const pow = Math.hypot(p.vx - q.vx, p.vy - q.vy);
+      flashes.set(p.id, { t: fx.time, pow });
+      if (pow > 3) {
+        const big = pow > 14;
+        fx.particles.emit({ x: p.x, y: p.y, count: big ? 26 : 10, color: big ? "#ffffff" : "#ffe9b0", speed: 90 + pow * 9, life: 0.4, size: big ? 4 : 3, drag: 4 });
+        fx.particles.emit({ x: p.x, y: p.y + 8, count: 8, color: "#c9a06a", speed: 60 + pow * 4, life: 0.6, size: 3, drag: 3, additive: false });
+        fx.sfx.play("hit", { volume: clamp(0.25 + pow / 25, 0.2, 1) * vol, pitch: big ? 0.8 : 1.1 });
+        const meInvolved = mine || str(b.h, "") === fx.me;
+        if (meInvolved) fx.camera.shake(clamp(pow * 0.7, 3, 16), 0.3);
+        else if (big && spectating(fx)) fx.camera.shake(5, 0.25);
+        if (big) {
+          lastBig = { id: p.id, t: fx.time, x: p.x, y: p.y };
+          if (stateOf(p) === ALIVE && pow > 18) popup(p.x, p.y - 26, pow > 26 ? "SMASH!" : "WHAM!", "#ffffff", fx, 0.7, pow > 26 ? 24 : 20);
         }
       }
     }
-    if (num(b.ko, 0) > num(a.ko, 0)) {
-      popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
-      if (mine) fx.sfx.play("coin");
+    // Dash start
+    if (num(b.d, 0) > 0 && num(a.d, 0) <= 0) {
+      fx.sfx.play("whoosh", { volume: 0.6 * vol, pitch: stateOf(p) === GHOST ? 0.7 : 1 });
+      fx.particles.emit({ x: p.x, y: p.y + 6, count: 8, color: stateOf(p) === GHOST ? "#ff9a1f" : "#e8cfa0", speed: 70, life: 0.4, size: 3, drag: 3, additive: stateOf(p) === GHOST });
     }
-    if (num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
-      const bonus = num(b.bonus, 0);
-      popup(p.x, p.y - 34, bonus > 0 ? `${num(b.chain, 0)} chain +${bonus}%` : `${num(b.chain, 0)} chain`, playerColor(p.id), fx, 3, 22, true);
+    if (mine && num(b.c, 0) >= config.chargeMax && num(a.c, 0) < config.chargeMax) fx.sfx.play("blip", { volume: 0.5, pitch: 1.4 });
+    if (mine && num(b.c, 0) > 0 && num(a.c, 0) === 0) fx.sfx.play("click", { volume: 0.4 });
+    // Fell into the lava
+    if (num(a.s, 0) === ALIVE && num(b.s, 0) === FALLING) {
+      fx.particles.emit({ x: p.x, y: p.y, count: 34, color: "#ffb03a", speed: 200, life: 0.8, size: 4, drag: 2, gravity: -40 });
+      fx.particles.emit({ x: p.x, y: p.y, count: 16, color: playerColor(p.id), speed: 140, life: 0.6, size: 3, drag: 2 });
+      fx.sfx.play(mine ? "die" : "explode", { volume: (mine ? 1 : 0.5) * vol, pitch: mine ? 1 : 0.6 });
+      if (mine) fx.camera.shake(14, 0.5);
+      const by = str(b.h, "");
+      const name = by ? fx.names[by] ?? "someone" : "";
+      const ghostKill = by && next[by] && stateOf(next[by]) === GHOST;
+      popup(p.x, p.y - 30, by ? (ghostKill ? `pulled in by ${name}` : `KO by ${name}`) : "fell in!", by ? (ghostKill ? "#ffb36b" : "#ffffff") : "#ffd0a0", fx, 1.8, 17);
     }
-    if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
-    if (num(b.score, 0) - num(a.score, 0) >= 1.5 && num(b.mult, 0) > 0) {
-      popup(p.x, p.y - 30, "+1.5 x1.5", "#ff3bd4", fx, 1.4, 18, true);
-    }
+    if (mine && num(b.k, 0) > num(a.k, 0)) { fx.sfx.play("coin"); popup(p.x, p.y - 44, "+1 KO", "#ffe14a", fx, 1.2, 22); }
   }
+  for (const id of flashes.keys()) if (!next[id]) flashes.delete(id);
+  for (const id of trails.keys()) if (!next[id]) trails.delete(id);
 }
 
-/** Spectator camera: the winner during results, else the biggest bunch of bombs, else the top scorer. */
-export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<string, string>>, _fx: Fx): { x: number; y: number; focus?: string } | null {
-  const players = list.filter((e) => e.kind === "player");
-  const rd = dataOf(latest["round"]);
+// --- spectator camera ------------------------------------------------------------------------------------------
+
+/**
+ * Stream camera: the winner during results; the survivors when 3 or fewer are left or in the last 10 s;
+ * a big hit for 1.5 s; else the biggest cluster of living players (sticky).
+ */
+export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<string, string>>, fx: Fx): { x: number; y: number; focus?: string } | null {
+  const rd = roundData();
+  const alive = list.filter((e) => isPlayer(e) && stateOf(e) === ALIVE);
+  const R = radiusNow();
   if (rd.phase === "results") {
-    const w = players.find((p) => p.id === rd.winner);
-    if (w) return { x: w.x, y: w.y, focus: w.id };
+    const w = list.find((e) => e.id === rd.winner);
+    if (w) { specFrame = { x: w.x, y: w.y, r: 170 }; return { x: w.x, y: w.y, focus: w.id }; }
+    specFrame = { x: CX, y: CY, r: R + 40 };
+    return { x: CX, y: CY };
   }
-  const bombs = list.filter((e) => e.kind === "bomb");
-  if (bombs.length) {
-    let best: Entity[] = [];
-    for (const b of bombs) {
-      const near = bombs.filter((o) => Math.abs(o.x - b.x) + Math.abs(o.y - b.y) <= 3 * C);
-      if (near.length > best.length) best = near;
-    }
-    const x = best.reduce((s, b) => s + b.x, 0) / best.length;
-    const y = best.reduce((s, b) => s + b.y, 0) / best.length;
-    const owner = str(dataOf(best[0]).owner, "");
-    return { x, y, focus: players.some((p) => p.id === owner) ? owner : undefined };
+  if (!alive.length) { specFrame = { x: CX, y: CY, r: R + 60 }; return { x: CX, y: CY }; }
+  if (alive.length <= 3 || num(rd.ticksLeft, 9999) <= 10 * HZ) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of alive) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    const x = (x0 + x1) / 2, y = (y0 + y1) / 2;
+    specFrame = { x, y, r: Math.max(200, Math.hypot(x1 - x0, y1 - y0) / 2 + 110) };
+    return { x, y, focus: alive.length === 1 ? alive[0].id : undefined };
   }
-  if (!players.length) return null;
-  const ko = (e: Entity) => num(dataOf(e).ko, 0);
-  let top = players.find((p) => p.id === leader) ?? players[0];
-  for (const p of players) if (ko(p) > ko(top)) top = p;
-  leader = top.id;
-  return { x: top.x, y: top.y, focus: top.id };
+  if (lastBig && fx.time - lastBig.t < 1.5) {
+    const e = list.find((o) => o.id === lastBig!.id);
+    const x = e ? (e.x + lastBig.x) / 2 : lastBig.x, y = e ? (e.y + lastBig.y) / 2 : lastBig.y;
+    specFrame = { x, y, r: 260 };
+    return { x, y, focus: lastBig.id };
+  }
+  // Biggest cluster: the living player with the most living neighbours within 200 px.
+  const count = (p: Entity) => alive.filter((o) => Math.hypot(o.x - p.x, o.y - p.y) < 200).length;
+  let best = alive.find((p) => p.id === specFocus) ?? alive[0];
+  let bc = count(best);
+  for (const p of alive) { const c = count(p); if (c > bc + 1) { best = p; bc = c; } }
+  specFocus = best.id;
+  let sx = 0, sy = 0, n = 0;
+  for (const o of alive) if (Math.hypot(o.x - best.x, o.y - best.y) < 200) { sx += o.x; sy += o.y; n++; }
+  specFrame = { x: sx / n, y: sy / n, r: 280 };
+  return { x: sx / n, y: sy / n, focus: best.id };
 }
 
-// --- HUD -------------------------------------------------------------------------------------------------
-
-function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha = 0.6): void {
-  ctx.fillStyle = `rgba(0,0,0,${alpha})`;
-  roundRectPath(ctx, x, y, w, h, 8);
-  ctx.fill();
-}
+// --- HUD -----------------------------------------------------------------------------------------------------
 
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  const W = fx.camera.viewW;
-  const H = fx.camera.viewH;
-  const rd = dataOf(latest["round"]);
-  const players = Object.values(latest).filter((e) => e.kind === "player");
-  const name = (id: string) => fx.names?.[id] ?? "player";
-  const score = (e: Entity) => num(dataOf(e).score, 0);
-  const fmt = (s: number) => String(Math.round(s * 10) / 10);
-  const deaths = (e: Entity) => num(dataOf(e).deaths, 0);
-  const ranked = [...players].sort((a, b) => score(b) - score(a) || deaths(a) - deaths(b) || (a.id < b.id ? -1 : 1));
+  const W = fx.camera.viewW, H = fx.camera.viewH;
+  const rd = roundData();
+  const all = Object.values(latest).filter(isPlayer);
+  const alive = all.filter((p) => stateOf(p) === ALIVE);
+  const name = (id: string) => fx.names[id] ?? "player";
+  const ko = (e: Entity) => num(dataOf(e).k, 0);
   const me = fx.me ? latest[fx.me] : undefined;
-
+  const play = rd.phase !== "results";
+  const narrow = W < 700;
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
 
   // Popups float up from where they happened.
-  ctx.font = "bold 17px system-ui, sans-serif";
   for (let i = popups.length - 1; i >= 0; i--) {
     const p = popups[i];
     const age = fx.time - p.t0;
-    const life = p.life ?? 1.4;
-    if (age > life) { popups.splice(i, 1); continue; }
+    if (age > p.life) { popups.splice(i, 1); continue; }
     const s = fx.camera.worldToScreen(p.x, p.y);
-    ctx.globalAlpha = clamp(1 - age / life, 0, 1);
-    const py = s.y - age * 28;
-    if (p.size) ctx.font = `bold ${p.size}px system-ui, sans-serif`;
-    if (p.outline) {
-      ctx.lineJoin = "round";
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = "rgba(0,0,0,0.85)";
-      ctx.strokeText(p.text, s.x, py);
-    } else {
-      ctx.fillStyle = "rgba(0,0,0,0.6)";
-      ctx.fillText(p.text, s.x + 1, py + 1);
-    }
-    ctx.fillStyle = p.color;
-    ctx.fillText(p.text, s.x, py);
-    if (p.size) ctx.font = "bold 17px system-ui, sans-serif";
+    ctx.globalAlpha = clamp(1.4 - age / p.life, 0, 1);
+    const pop = 1 + Math.max(0, 0.25 - age) * 1.5;
+    ctx.font = `bold ${Math.round(p.size * pop)}px system-ui, sans-serif`;
+    outlined(ctx, p.text, s.x, s.y - age * 30, p.color, 4);
   }
   ctx.globalAlpha = 1;
 
-  // Timer + own knockouts: top centre (below the host's status line on narrow screens).
-  const narrow = W < 700;
-  const py = narrow ? 62 : 8;
-  const play = rd.phase !== "results";
-  const secs = Math.max(0, Math.ceil(num(rd.ticksLeft, 0) / config.tickHz));
+  // Timer + living count (top centre).
+  const py = narrow ? 34 : 8;
+  const secs = Math.max(0, Math.ceil(num(rd.ticksLeft, 0) / HZ));
+  const shrinking = play && num(rd.ticksLeft, 0) < config.shrinkSeconds * HZ;
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "RESULTS";
-  const myRank = me ? ranked.findIndex((p) => p.id === me.id) + 1 : 0;
-  const sub = me ? `Your score: ${fmt(score(me))}  ·  #${myRank} of ${ranked.length}` : `Round ${num(rd.round, 1)}  ·  ${players.length} bombers`;
-  ctx.font = "15px system-ui, sans-serif";
-  const pw = Math.max(130, ctx.measureText(sub).width + 30);
-  panel(ctx, W / 2 - pw / 2, py, pw, 58);
-  ctx.font = "bold 26px system-ui, sans-serif";
-  ctx.fillStyle = play && secs <= 10 ? "#fca5a5" : "#ffffff";
-  ctx.fillText(timer, W / 2, py + 19);
-  ctx.font = "15px system-ui, sans-serif";
-  ctx.fillStyle = "rgba(255,255,255,0.85)";
-  ctx.fillText(sub, W / 2, py + 44);
+  const sub = me ? `${alive.length}/${all.length} alive · your KOs ${ko(me)}` : `round ${num(rd.round, 1)} · ${alive.length}/${all.length} alive`;
+  ctx.font = "bold 15px system-ui, sans-serif";
+  const pw = Math.max(150, ctx.measureText(sub).width + 30);
+  panel(ctx, W / 2 - pw / 2, py, pw, 60);
+  ctx.font = "bold 28px system-ui, sans-serif";
+  ctx.fillStyle = play && secs <= 10 ? "#ff8a7a" : "#ffffff";
+  ctx.fillText(timer, W / 2, py + 21);
+  ctx.font = "bold 15px system-ui, sans-serif";
+  ctx.fillStyle = "#ffe0b8";
+  ctx.fillText(sub, W / 2, py + 46);
+  if (shrinking) {
+    ctx.font = "bold 13px system-ui, sans-serif";
+    ctx.globalAlpha = 0.6 + 0.4 * pulse(fx.time, 0.8);
+    outlined(ctx, "PLATFORM SHRINKING", W / 2, py + 74, "#ff9a7a", 4);
+    ctx.globalAlpha = 1;
+  }
 
-  // Top 3 scoreboard: top left.
-  const top = ranked.slice(0, 3);
-  if (top.length && play) {
+  // Top 3 knockouts (top left; below the timer on phones).
+  const ranked = [...all].sort((a, b) => ko(b) - ko(a) || (stateOf(a) === ALIVE ? 0 : 1) - (stateOf(b) === ALIVE ? 0 : 1) || (a.id < b.id ? -1 : 1));
+  const top = ranked.slice(0, 3).filter((p) => ko(p) > 0);
+  if (play && top.length) {
+    const bw = narrow ? 168 : 210, bx = 8, by = narrow ? py + 92 : 36;
+    panel(ctx, bx, by, bw, 26 + top.length * 22);
     ctx.textAlign = "left";
-    ctx.font = "15px system-ui, sans-serif";
-    const rows = top.map((p, i) => `${i + 1}. ${name(p.id)}`);
-    const bw = Math.min(narrow ? W * 0.5 : 260, Math.max(130, ...rows.map((t) => ctx.measureText(t).width)) + 70);
-    const bx = 8, by = narrow ? py + 66 : 44;
-    panel(ctx, bx, by, bw, top.length * 24 + 30);
-    ctx.fillStyle = "rgba(255,255,255,0.6)";
-    ctx.font = "bold 12px system-ui, sans-serif";
-    ctx.fillText("SCORE", bx + 12, by + 13);
-    ctx.font = "15px system-ui, sans-serif";
+    ctx.font = "bold 11px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(255,230,200,0.7)";
+    ctx.fillText("MOST KNOCKOUTS", bx + 10, by + 13);
+    ctx.font = "14px system-ui, sans-serif";
     top.forEach((p, i) => {
-      const y = by + 32 + i * 24;
+      const y = by + 34 + i * 22;
+      const out = stateOf(p) !== ALIVE;
+      ctx.fillStyle = out ? "#ff8a3a" : playerColor(p.id);
+      ctx.beginPath();
+      ctx.arc(bx + 16, y, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = p.id === fx.me ? "#9be7ff" : out ? "rgba(255,210,170,0.75)" : "#ffffff";
+      ctx.textAlign = "left";
+      ctx.fillText(`${name(p.id)}${out ? " (lava)" : ""}`, bx + 28, y, bw - 66);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#ffe14a";
+      ctx.fillText(String(ko(p)), bx + bw - 10, y);
+    });
+  }
+  ctx.textAlign = "center";
+
+  // Round start: the goal, big; and the controls for players.
+  const since = fx.time - roundStartAt;
+  if (play && since < 4.5) {
+    ctx.globalAlpha = clamp(4.5 - since, 0, 1);
+    ctx.font = `bold ${narrow ? 18 : 26}px system-ui, sans-serif`;
+    const y = H * (narrow ? 0.3 : 0.24);
+    const maxW = W - 24;
+    if (narrow) {
+      outlined(ctx, "Ram everyone off the platform.", W / 2, y, "#ffffff", 5, maxW);
+      outlined(ctx, "Last one standing wins.", W / 2, y + 26, "#ffe14a", 5, maxW);
+    } else outlined(ctx, GOAL, W / 2, y, "#ffffff", 6, maxW);
+    if (me) {
+      ctx.font = `bold ${narrow ? 14 : 17}px system-ui, sans-serif`;
+      outlined(ctx, narrow ? "Hold the button to charge, let go to ram" : "Move: WASD / arrows · Hold SPACE to charge, release to ram", W / 2, y + (narrow ? 54 : 36), "#ffe0b8", 4, maxW);
+    }
+    ctx.globalAlpha = 1;
+  }
+  if (play && fx.time - shrinkAt < 2.5) {
+    ctx.font = `bold ${narrow ? 20 : 28}px system-ui, sans-serif`;
+    ctx.globalAlpha = clamp(2.5 - (fx.time - shrinkAt), 0, 1);
+    outlined(ctx, "The platform is shrinking!", W / 2, H * 0.3, "#ff9a7a", 6, W - 24);
+    ctx.globalAlpha = 1;
+  }
+
+  // I am lava: what to do now.
+  if (me && play && stateOf(me) !== ALIVE) {
+    ctx.font = `bold ${narrow ? 15 : 18}px system-ui, sans-serif`;
+    const line = narrow ? "You're lava! Touch players on the edge to pull them in" : "You're lava! Swim to players on the edge and touch them to pull them in. Their fall is your KO.";
+    const by = str(dataOf(me).h, "");
+    const y = narrow ? H * 0.62 : H - 40;
+    const tw = Math.min(W - 16, ctx.measureText(line).width + 30);
+    panel(ctx, W / 2 - tw / 2, y - 18, tw, by ? 56 : 36, 0.6);
+    outlined(ctx, line, W / 2, y, "#ffb36b", 3, W - 30);
+    if (by) {
+      ctx.font = "14px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(255,230,210,0.85)";
+      ctx.fillText(`knocked out by ${name(by)}`, W / 2, y + 22, W - 30);
+    }
+  }
+
+  // Results: winner, crown, confetti, the top of the table.
+  if (!play) {
+    const wid = str(rd.winner, "");
+    const t = fx.time - resultsAt;
+    for (const c of confetti) {
+      const a = fx.time - c.t0;
+      const x = c.x + c.vx * a, y = c.y + c.vy * a + 40 * a * a;
+      if (y > H + 20) continue;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(c.rot + c.vr * a);
+      ctx.fillStyle = c.color;
+      ctx.fillRect(-5, -3, 10, 6);
+      ctx.restore();
+    }
+    const by = H * (narrow ? 0.3 : 0.22);
+    const s = 1 + Math.max(0, 0.4 - t) * 1.5;
+    if (wid) {
+      drawCrown(ctx, W / 2, by - 34 * s, 2 * s);
+      ctx.font = `bold ${Math.round((narrow ? 30 : 46) * s)}px system-ui, sans-serif`;
+      outlined(ctx, `${name(wid)} wins!`, W / 2, by + 8, "#ffe14a", 7, W - 20);
+      const wEnt = latest[wid];
+      const how = wEnt && stateOf(wEnt) === ALIVE && alive.length === 1 ? "last one standing" : "most knockouts";
+      ctx.font = `bold ${narrow ? 15 : 18}px system-ui, sans-serif`;
+      outlined(ctx, `${how} · ${wEnt ? ko(wEnt) : 0} KOs`, W / 2, by + (narrow ? 38 : 48), "#ffffff", 4, W - 20);
+    } else {
+      ctx.font = `bold ${narrow ? 28 : 40}px system-ui, sans-serif`;
+      outlined(ctx, "Nobody wins!", W / 2, by, "#ffe14a", 7);
+    }
+    const rows = ranked.slice(0, 5);
+    const bw = Math.min(W - 24, 320), bx = W / 2 - bw / 2, ty = by + (narrow ? 64 : 80);
+    panel(ctx, bx, ty, bw, 30 + rows.length * 24, 0.6);
+    ctx.font = "bold 11px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(255,230,200,0.7)";
+    ctx.textAlign = "right";
+    ctx.fillText("KO", bx + bw - 14, ty + 14);
+    ctx.font = "15px system-ui, sans-serif";
+    rows.forEach((p, i) => {
+      const y = ty + 36 + i * 24;
+      ctx.textAlign = "left";
       ctx.fillStyle = playerColor(p.id);
       ctx.beginPath();
       ctx.arc(bx + 18, y, 6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = p.id === fx.me ? "#7dd3fc" : "#ffffff";
-      ctx.textAlign = "left";
-      ctx.fillText(rows[i], bx + 30, y, bw - 80);
+      ctx.fillStyle = p.id === fx.me ? "#9be7ff" : "#ffffff";
+      ctx.fillText(`${i + 1}. ${name(p.id)}`, bx + 32, y, bw - 80);
       ctx.textAlign = "right";
-      ctx.fillStyle = "#ffd54a";
-      ctx.fillText(fmt(score(p)), bx + bw - 12, y);
-    });
-  }
-
-  // Knocked out: who did it and the respawn countdown.
-  ctx.textAlign = "center";
-  if (me && play && dataOf(me).dead === true) {
-    const by = str(dataOf(me).killer, "");
-    const left = Math.max(1, Math.ceil(num(dataOf(me).respawn, 0) / config.tickHz));
-    const line1 = by ? `Knocked out by ${name(by)}` : "Knocked out!";
-    ctx.font = "bold 26px system-ui, sans-serif";
-    const bw = Math.min(W - 16, ctx.measureText(line1).width + 48);
-    panel(ctx, W / 2 - bw / 2, H / 2 - 44, bw, 80, 0.65);
-    ctx.fillStyle = "#ff8a8a";
-    ctx.fillText(line1, W / 2, H / 2 - 18, W - 40);
-    ctx.font = "17px system-ui, sans-serif";
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(`Respawn in ${left}…`, W / 2, H / 2 + 16);
-  }
-
-  // Results: the round's table.
-  if (!play) {
-    const rows = ranked.slice(0, 6);
-    const wid = str(rd.winner, "");
-    const title = wid ? `${name(wid)} wins the round!` : "Round over: no knockouts";
-    const bw = Math.min(W - 16, 380);
-    const bh = 96 + rows.length * 26;
-    const bx = W / 2 - bw / 2, by = Math.max(py + 66, H / 2 - bh / 2);
-    panel(ctx, bx, by, bw, bh, 0.78);
-    ctx.font = "bold 24px system-ui, sans-serif";
-    ctx.fillStyle = "#ffd54a";
-    ctx.fillText(title, W / 2, by + 26 + pulse(fx.time, 1.2) * 3, bw - 20);
-    ctx.font = "bold 12px system-ui, sans-serif";
-    ctx.fillStyle = "rgba(255,255,255,0.6)";
-    ctx.textAlign = "right";
-    ctx.fillText("SCORE", bx + bw - 70, by + 56);
-    ctx.fillText("OUT", bx + bw - 18, by + 56);
-    ctx.font = "16px system-ui, sans-serif";
-    rows.forEach((p, i) => {
-      const y = by + 80 + i * 26;
-      ctx.textAlign = "left";
-      ctx.fillStyle = playerColor(p.id);
-      ctx.beginPath();
-      ctx.arc(bx + 22, y, 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = p.id === fx.me ? "#7dd3fc" : "#ffffff";
-      ctx.fillText(`${i + 1}. ${name(p.id)}`, bx + 36, y, bw - 150);
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#ffd54a";
-      ctx.fillText(fmt(score(p)), bx + bw - 70, y);
-      ctx.fillStyle = "rgba(255,255,255,0.7)";
-      ctx.fillText(String(deaths(p)), bx + bw - 18, y);
+      ctx.fillStyle = "#ffe14a";
+      ctx.fillText(String(ko(p)), bx + bw - 14, y);
     });
     ctx.textAlign = "center";
-    ctx.font = "13px system-ui, sans-serif";
-    ctx.fillStyle = "rgba(255,255,255,0.7)";
-    ctx.fillText(`Next round in ${secs}…`, W / 2, by + bh - 12);
+    ctx.font = "14px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(255,240,220,0.85)";
+    ctx.fillText(`next round in ${secs}…`, W / 2, ty + 46 + rows.length * 24);
   }
   ctx.restore();
 }

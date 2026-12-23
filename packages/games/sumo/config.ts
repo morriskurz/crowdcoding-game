@@ -1,41 +1,56 @@
 // Agent-editable. Numbers only. No imports outside @tcg/shared.
-// Units: px and ticks (15 ticks = 1 s). The arena is a grid of cols x rows cells of `cell` px.
+// Units: px and ticks (15 ticks = 1 s). Velocities in px per tick.
 export const config = {
   tickHz: 15,
   drainSeconds: 60, // per-game drain window, Q19
 
-  // Grid arena. The outer ring is wall; pillars stand on every cell with even column and even row.
-  cols: 15,
-  rows: 13,
-  cell: 40, // px; arena = 600 x 520
-  brickChance: 0.55, // share of free interior cells that start as breakable bricks
+  // World: a square lava sea; the platform sits in its middle.
+  arena: 1600, // px, width = height
+  // Platform radius at round start = platformBase + platformPerPlayer * sqrt(players), capped.
+  platformBase: 130,
+  platformPerPlayer: 52,
+  platformMax: 640,
+  shrinkSeconds: 30, // the platform shrinks steadily during the last this many seconds
+  shrinkTo: 0.4, // ... down to this share of its start radius
+  lavaRing: 150, // px of lava beyond the edge that ghosts may swim in
 
-  // Players
-  playerR: 15,
-  moveSpeed: 5, // px per tick (8 ticks per cell)
-  stickDeadZone: 0.3,
+  // Players (everyone is the same size: speed decides hits, not size)
+  playerR: 16,
+  walkSpeed: 5.2, // px/tick top walking speed
+  walkAccel: 1.5, // px/tick² toward the stick direction (reversing is snappy)
+  walkFriction: 0.6, // px/tick² slow-down with the stick released (a little slide)
+  knockDrag: 0.11, // share of speed lost per tick while faster than walking (flying after a hit)
+  airControl: 0.25, // px/tick² of steering while flying
+  stickDeadZone: 0.2,
 
-  // Bombs
-  fuseTicks: 45, // 3 s
-  blastRange: 2, // cells per arm at round start
-  maxBlastRange: 6, // pickups never push the range past this
-  bombsPerPlayer: 1, // live bombs per player at a time
-  blastTicks: 8, // how long a blast burns (and kills) after it goes off
+  // Dash: hold action to charge, release to ram.
+  chargeMin: 2, // ticks: a tap still gives the shortest dash
+  chargeMax: 15, // ticks (1 s) for the strongest dash
+  chargeWalk: 0.4, // walking speed share while charging (the risk of charging)
+  dashMin: 12, // px/tick at the shortest charge
+  dashMax: 25, // px/tick at full charge
+  dashTicks: 5, // ticks a dash counts as "dashing" (low drag, extra push on hits)
+  dashDrag: 0.04,
+  dashCooldown: 9, // ticks after a dash before the next charge can start
 
-  // Pickups dropped by broken bricks
-  pickupChance: 0.12,
+  // Collisions (equal masses; push = approach speed along the contact normal)
+  bumpBounce: 0.25, // restitution for slow bumps (walking players shove softly)
+  dashBounce: 1.15, // restitution for fast impacts (rams: big transfers, dashers bounce)
+  hitMin: 4, // px/tick of transferred push that counts as a hit (credit + juice)
+  creditTicks: 45, // a fall within 3 s of a hit is credited to the hitter
 
-  // Knockouts
-  respawnTicks: 45, // 3 s as a ghost before respawning
-  protectTicks: 30, // 2 s of blinking protection after a (re)spawn
-
-  // Crown
-  crownTicks: 75, // ticks the leader's gold crown lasts (5 s)
-  chainMultMinChain: 3, // bombs in a chain needed to earn the score multiplier
-  chainMultTicks: 150, // multiplier lasts 10 s
-  chainMultFactor: 1.5, // score factor on knockouts while active
+  // Falling and ghosts
+  fallTicks: 12, // sink animation before the fallen player becomes a lava ghost
+  ghostSpeed: 7.5, // px/tick (faster than walking)
+  ghostAccel: 2,
+  ghostReach: 32, // px a ghost's centre may reach onto the platform (one body length)
+  ghostPull: 12, // px/tick outward impulse on a living player a ghost touches
+  ghostCooldown: 18, // ticks before the same ghost can pull again
+  assistTicks: 8, // a ghost touching someone rammed by a living rival this recently does not steal the knockout
 
   // Round loop
-  roundSeconds: 180,
+  roundSeconds: 90,
   resultsSeconds: 5,
+  protectTicks: 23, // ~1.5 s of spawn protection (no collisions, ghosts cannot pull)
+  lateJoinTicks: 45, // joining within the first 3 s of a round still puts you on the platform
 } as const;

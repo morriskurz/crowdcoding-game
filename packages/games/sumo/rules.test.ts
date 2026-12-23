@@ -1,56 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Input, type World } from "@tcg/shared";
+import { createWorld, joinPlayer, leavePlayer, runTick, bodies, get, type Input, type World } from "@tcg/shared";
 import {
-  rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID,
-  type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
+  rules, ROUND_ID, ALIVE, FALLING, GHOST, CX, CY, PLATFORM_SHAPES, HAZARD_TYPES, DASH_TYPES,
+  edgeOf, platformRadius, sinCos, pickWinner,
+  type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
 
 const idle: Input = { dx: 0, dy: 0, action: false };
-const bomb: Input = { dx: 0, dy: 0, action: true };
-const right: Input = { dx: 1, dy: 0, action: false };
-
 const rd = (w: World) => get<RoundData>(w, ROUND_ID)!.data;
 const pl = (w: World, id: string) => get<PlayerData>(w, id)!;
-const bombs = (w: World) => bodies<BombData>(w, "bomb");
-const blasts = (w: World) => bodies<BlastData>(w, "blast");
-
-/** Walls and pillars only: no bricks, so tests place what they need. */
-function openTiles(): string {
-  let s = "";
-  for (let y = 0; y < config.rows; y++) {
-    for (let x = 0; x < config.cols; x++) {
-      const wall = x === 0 || y === 0 || x === config.cols - 1 || y === config.rows - 1 || (x % 2 === 0 && y % 2 === 0);
-      s += wall ? "#" : ".";
-    }
-  }
-  return s;
-}
-
-function setTile(w: World, cx: number, cy: number, ch: string): void {
-  const r = rd(w);
-  const i = idx(cx, cy);
-  r.tiles = r.tiles.slice(0, i) + ch + r.tiles.slice(i + 1);
-}
-
-/** An open arena with the given players, unprotected, at the given cells. */
-function arena(players: Record<string, [number, number]>, seed = 7): World {
-  const w = createWorld(seed);
-  rules.init!(w);
-  rd(w).tiles = openTiles();
-  for (const [id, [cx, cy]] of Object.entries(players)) {
-    joinPlayer(w, rules, id, id);
-    put(w, id, cx, cy);
-  }
-  return w;
-}
-
-function put(w: World, id: string, cx: number, cy: number): void {
-  const p = pl(w, id);
-  p.x = centre(cx);
-  p.y = centre(cy);
-  p.data.protect = 0;
-}
+const HZ = config.tickHz;
 
 function tick(w: World, inputs: Record<string, Input> = {}, n = 1): void {
   for (let i = 0; i < n; i++) {
@@ -60,524 +20,364 @@ function tick(w: World, inputs: Record<string, Input> = {}, n = 1): void {
   }
 }
 
-describe("arena", () => {
-  it("has border walls, pillars on even cells, free corners and seeded bricks", () => {
-    const w = createWorld(3);
-    rules.init!(w);
-    const r = rd(w);
-    expect(r.tiles.length).toBe(config.cols * config.rows);
-    for (let x = 0; x < config.cols; x++) { expect(tileAt(r, x, 0)).toBe("#"); expect(tileAt(r, x, config.rows - 1)).toBe("#"); }
-    expect(tileAt(r, 2, 2)).toBe("#");
-    expect(tileAt(r, 4, 6)).toBe("#");
-    for (const [x, y] of [[1, 1], [2, 1], [1, 2], [13, 11], [12, 11], [13, 10]]) expect(tileAt(r, x, y)).toBe(".");
-    const bricks = [...r.tiles].filter((c) => c === BLOCK_TYPES[0].char).length;
-    expect(bricks).toBeGreaterThan(20);
-    expect(rules.arena).toEqual({ w: config.cols * config.cell, h: config.rows * config.cell });
+/** A world with these players, unprotected, at the given offsets from the centre. */
+function arena(players: Record<string, [number, number]>, seed = 7): World {
+  const w = createWorld(seed);
+  rules.init!(w);
+  for (const id of Object.keys(players)) joinPlayer(w, rules, id, id);
+  for (const [id, [x, y]] of Object.entries(players)) put(w, id, x, y);
+  return w;
+}
+
+function put(w: World, id: string, x: number, y: number): void {
+  const p = pl(w, id);
+  p.x = CX + x; p.y = CY + y; p.vx = 0; p.vy = 0;
+  p.data.s = ALIVE; p.data.t = 0; p.data.c = 0; p.data.d = 0; p.data.cd = 0;
+}
+
+/** Hold action for `ticks` ticks with a stick direction, then release (one tick). */
+function dash(w: World, id: string, ticks: number, dx = 1, dy = 0, others: Record<string, Input> = {}): void {
+  for (let i = 0; i < ticks; i++) tick(w, { ...others, [id]: { dx, dy, action: true } });
+  tick(w, { ...others, [id]: { dx, dy, action: false } });
+}
+
+function runBots(w: World, ids: string[], ticks: number, onTick?: () => void): void {
+  for (let t = 0; t < ticks; t++) {
+    const inputs: Record<string, Input> = {};
+    ids.forEach((id, i) => { if (get(w, id)) inputs[id] = rules.bot!(w, id, i + 1); });
+    runTick(w, rules, inputs);
+    onTick?.();
+  }
+}
+
+function botWorld(n: number, seed: number): { w: World; ids: string[] } {
+  const w = createWorld(seed);
+  rules.init!(w);
+  const ids: string[] = [];
+  for (let i = 1; i <= n; i++) { ids.push(`bot:${i}`); joinPlayer(w, rules, `bot:${i}`, `bot ${i}`); }
+  return { w, ids };
+}
+
+describe("platform", () => {
+  it("is a circle in the middle of the arena whose radius grows with the player count", () => {
+    expect(PLATFORM_SHAPES[0].name).toBe("circle");
+    expect(platformRadius(10)).toBeGreaterThan(platformRadius(4));
+    expect(platformRadius(100)).toBeGreaterThan(platformRadius(40));
+    expect(platformRadius(100) + config.lavaRing).toBeLessThan(config.arena / 2);
+    expect(rules.arena).toEqual({ w: config.arena, h: config.arena });
+    const w = arena({ a: [0, 0], b: [50, 0] });
+    expect(edgeOf(rd(w), CX, CY)).toBeCloseTo(rd(w).R);
+    expect(edgeOf(rd(w), CX + rd(w).R + 10, CY)).toBeCloseTo(-10);
   });
 
-  it("is the same for the same seed and different for another", () => {
-    const a = createWorld(11), b = createWorld(11), c = createWorld(12);
-    expect(buildTiles(a)).toBe(buildTiles(b));
-    expect(buildTiles(a)).not.toBe(buildTiles(c));
+  it("extensible lists: one shape, no hazards, one dash type on day one", () => {
+    expect(PLATFORM_SHAPES.length).toBeGreaterThanOrEqual(1);
+    expect(HAZARD_TYPES).toEqual([]);
+    expect(DASH_TYPES[0].name).toBe("ram");
   });
 
-  it("day one lists: brick blocks, a normal bomb, a blast+1 pickup", () => {
-    expect(BLOCK_TYPES.map((b) => b.name)).toEqual(["brick"]);
-    expect(BOMB_TYPES.map((b) => b.name)).toEqual(["normal"]);
-    expect(PICKUP_TYPES.map((p) => p.name)).toEqual(["blast+1"]);
+  it("sinCos matches Math.cos/sin closely", () => {
+    for (const a of [0, 0.5, 1.7, 3.1, -2.4, 9.9]) {
+      const [c, s] = sinCos(a);
+      expect(c).toBeCloseTo(Math.cos(a), 9);
+      expect(s).toBeCloseTo(Math.sin(a), 9);
+    }
+  });
+
+  it("shrinks steadily in the last 30 s, down to shrinkTo", () => {
+    const w = arena({ a: [0, 0], b: [60, 0] });
+    const R0 = rd(w).R0;
+    rd(w).ticksLeft = config.shrinkSeconds * HZ + 1;
+    tick(w);
+    expect(rd(w).R).toBe(R0);
+    tick(w, {}, 15 * HZ);
+    expect(rd(w).R).toBeLessThan(R0 * 0.8);
+    expect(rd(w).R).toBeGreaterThan(R0 * config.shrinkTo);
   });
 });
 
-describe("players", () => {
-  it("spawn on a free floor cell inside the arena, protected, with a numeric size", () => {
-    const w = createWorld(5);
-    rules.init!(w);
-    for (let i = 0; i < 30; i++) joinPlayer(w, rules, `p${i}`, `p${i}`);
-    for (const p of bodies<PlayerData>(w, "player")) {
-      expect(p.x).toBeGreaterThan(0);
-      expect(p.x).toBeLessThan(rules.arena!.w);
-      expect(p.y).toBeGreaterThan(0);
-      expect(p.y).toBeLessThan(rules.arena!.h);
-      expect(typeof p.r).toBe("number");
-      expect(tileAt(rd(w), cellOf(p.x), cellOf(p.y))).toBe(".");
-      expect(p.data.protect).toBe(config.protectTicks);
-    }
+describe("movement", () => {
+  it("accelerates quickly to walking speed, slides a little, reverses snappily", () => {
+    const w = arena({ a: [0, 0], b: [0, 150] });
+    tick(w, { a: { dx: 1, dy: 0, action: false } }, 4);
+    expect(pl(w, "a").vx).toBeCloseTo(config.walkSpeed, 0);
+    tick(w, { a: { dx: 1, dy: 0, action: false } }, 4);
+    const x = pl(w, "a").x;
+    tick(w, {}, 2);
+    expect(pl(w, "a").x).toBeGreaterThan(x + 3); // slide
+    put(w, "a", 0, 0);
+    tick(w, { a: { dx: 1, dy: 0, action: false } }, 6);
+    tick(w, { a: { dx: -1, dy: 0, action: false } }, 4);
+    expect(pl(w, "a").vx).toBeLessThan(0); // reversed within 4 ticks
   });
 
-  it("move with input and stop at walls and bricks", () => {
-    const w = arena({ a: [1, 1] });
-    tick(w, { a: right }, 4);
-    expect(pl(w, "a").x).toBe(centre(1) + 4 * config.moveSpeed);
-    tick(w, { a: { dx: -1, dy: 0, action: false } }, 20);
-    expect(pl(w, "a").x).toBe(centre(1)); // wall at column 0
-    setTile(w, 2, 1, "b");
-    tick(w, { a: right }, 20);
-    expect(pl(w, "a").x).toBe(centre(1)); // brick at (2,1)
-  });
-
-  it("line up with the row before turning a corner", () => {
-    const w = arena({ a: [1, 1] });
-    pl(w, "a").y = centre(1) + 6; // slightly into (1,2)'s direction but still in row 1
-    tick(w, { a: right });
-    expect(pl(w, "a").y).toBe(centre(1) + 1);
-    tick(w, { a: right });
-    expect(pl(w, "a").y).toBe(centre(1));
-    expect(pl(w, "a").x).toBeGreaterThan(centre(1));
+  it("charging slows walking down", () => {
+    const w = arena({ a: [0, 0], b: [0, 150] });
+    tick(w, { a: { dx: 1, dy: 0, action: true } }, 8);
+    expect(pl(w, "a").data.c).toBe(8);
+    expect(Math.abs(pl(w, "a").vx)).toBeLessThanOrEqual(config.walkSpeed * config.chargeWalk + 0.1);
   });
 });
 
-describe("bombs", () => {
-  it("one live bomb per player, one per fresh press", () => {
-    const w = arena({ a: [1, 1] });
-    tick(w, { a: bomb }, 5); // held: still one
-    expect(bombs(w).length).toBe(1);
-    tick(w, { a: right }, 8); // walk off it
-    tick(w, { a: bomb });
-    expect(bombs(w).length).toBe(1);
-    expect(bombs(w)[0].data.cx).toBe(1);
+describe("dash", () => {
+  it("longer charge = faster ram, in the stick direction; then a cooldown", () => {
+    const w = arena({ a: [-100, 0], b: [0, 150] });
+    dash(w, "a", 1, 0, -1);
+    const short = Math.hypot(pl(w, "a").vx, pl(w, "a").vy);
+    expect(pl(w, "a").vy).toBeLessThan(0);
+    expect(short).toBeGreaterThan(config.dashMin * 0.8);
+    expect(pl(w, "a").data.cd).toBeGreaterThan(0);
+    // No new charge during the cooldown.
+    tick(w, { a: { dx: 0, dy: 0, action: true } });
+    expect(pl(w, "a").data.c).toBe(0);
+    put(w, "a", -100, 0);
+    dash(w, "a", config.chargeMax, 0, 1);
+    const full = Math.hypot(pl(w, "a").vx, pl(w, "a").vy);
+    expect(full).toBeGreaterThan(short + 8);
+    expect(pl(w, "a").vy).toBeGreaterThan(0);
   });
 
-  it("go off exactly 3 s after they are dropped", () => {
-    const w = arena({ a: [1, 1], z: [13, 11] });
-    tick(w, { a: bomb });
-    put(w, "a", 5, 5);
-    tick(w, {}, config.fuseTicks - 1);
-    expect(bombs(w).length).toBe(1);
-    expect(blasts(w).length).toBe(0);
-    tick(w);
-    expect(bombs(w).length).toBe(0);
-    expect(blasts(w).length).toBe(1);
-    expect(config.fuseTicks).toBe(3 * config.tickHz);
-  });
-
-  it("blast cross stops at pillars and breaks only the first brick", () => {
-    const w = arena({ a: [2, 1] });
-    setTile(w, 3, 1, "b");
-    setTile(w, 4, 1, "b");
-    tick(w, { a: bomb });
-    put(w, "a", 9, 9);
-    bombs(w)[0].data.fuse = 1;
-    tick(w);
-    const r = rd(w);
-    expect(tileAt(r, 3, 1)).toBe(".");
-    expect(tileAt(r, 4, 1)).toBe("b");
-    const b = blasts(w)[0].data;
-    expect(b.right).toBe(1); // first brick
-    expect(b.left).toBe(1); // border wall after (1,1)
-    expect(b.up).toBe(0); // border wall
-    expect(b.down).toBe(0); // pillar at (2,2)
-  });
-
-  it("players cannot walk onto someone's bomb but can leave their own", () => {
-    const w = arena({ a: [1, 1], b: [3, 1] });
-    tick(w, { b: bomb });
-    tick(w, { a: right }, 20);
-    expect(cellOf(pl(w, "a").x)).toBe(2);
-    expect(pl(w, "a").x).toBe(centre(2));
-    tick(w, { b: right }, 8);
-    expect(cellOf(pl(w, "b").x)).toBe(4);
+  it("with the stick idle the dash goes the way the player faces", () => {
+    const w = arena({ a: [0, 0], b: [0, 150] });
+    tick(w, { a: { dx: -1, dy: 0, action: false } });
+    dash(w, "a", 5, 0, 0);
+    expect(pl(w, "a").vx).toBeLessThan(-config.dashMin * 0.8);
   });
 });
 
-describe("knockouts", () => {
-  it("chain reaction: every knockout goes to the owner of the bomb that started it", () => {
-    const w = arena({ a: [1, 1], b: [3, 1], c: [5, 1] });
-    tick(w, { a: bomb, b: bomb });
-    put(w, "a", 1, 5); // safe
-    put(w, "b", 3, 3); // in b's own (chained) blast
-    // c stays at (5,1): in reach of b's bomb only
-    const [ba, bb] = bombs(w);
-    ba.data.fuse = 1;
-    bb.data.fuse = 40;
-    tick(w);
-    expect(bombs(w).length).toBe(0);
-    expect(blasts(w).every((b) => b.data.owner === "a")).toBe(true);
-    expect(pl(w, "c").data.dead).toBe(true);
-    expect(pl(w, "b").data.dead).toBe(true);
-    expect(pl(w, "a").data.dead).toBe(false);
-    expect(pl(w, "a").data.ko).toBe(2);
-    expect(pl(w, "b").data.ko).toBe(0);
-    expect(pl(w, "c").data.killer).toBe("a");
+describe("collisions", () => {
+  it("a dasher ramming a standing player stops and the victim flies (hit credited)", () => {
+    const w = arena({ a: [-120, 0], b: [0, 0] });
+    dash(w, "a", config.chargeMax, 1, 0);
+    let hit = false;
+    for (let i = 0; i < 12 && !hit; i++) { tick(w); hit = pl(w, "b").vx > 10; }
+    expect(hit).toBe(true);
+    expect(pl(w, "b").vx).toBeGreaterThan(config.dashMax * 0.8);
+    expect(Math.abs(pl(w, "a").vx)).toBeLessThan(5);
+    expect(pl(w, "b").data.h).toBe("a");
   });
 
-  it("a bomb dropped into a burning blast goes off at once, credited to the blast's owner", () => {
-    const w = arena({ a: [1, 1], b: [3, 1], c: [3, 3] });
-    tick(w, { a: bomb });
-    put(w, "a", 1, 5);
-    bombs(w)[0].data.fuse = 1;
-    pl(w, "b").data.protect = 99; // b stands in the blast, protected, and drops a bomb there
-    tick(w);
-    tick(w, { b: bomb });
-    tick(w);
-    expect(pl(w, "c").data.dead).toBe(true);
-    expect(pl(w, "a").data.ko).toBe(1);
+  it("hits depend on speed: a walking bump only shoves softly", () => {
+    const w = arena({ a: [-60, 0], b: [0, 0] });
+    for (let i = 0; i < 20; i++) tick(w, { a: { dx: 1, dy: 0, action: false } });
+    expect(pl(w, "b").vx).toBeLessThan(config.walkSpeed + 1);
+    expect(pl(w, "b").data.h).toBeUndefined();
   });
 
-  it("records the chain size and a rising chainSeq on the player who started it", () => {
-    const w = arena({ a: [1, 1] });
-    expect(pl(w, "a").data.chain).toBe(0);
-    expect(pl(w, "a").data.chainSeq).toBe(0);
-    tick(w, { a: bomb });
-    put(w, "a", 1, 5);
-    bombs(w)[0].data.fuse = 1;
-    tick(w);
-    expect(pl(w, "a").data.chain).toBe(1);
-    expect(pl(w, "a").data.chainSeq).toBe(1);
-
-    const w2 = arena({ a: [1, 1], b: [3, 1], c: [5, 1] });
-    tick(w2, { a: bomb, b: bomb, c: bomb });
-    put(w2, "a", 1, 5);
-    put(w2, "b", 7, 5);
-    put(w2, "c", 9, 9);
-    const ordered = bombs(w2).sort((p, q) => p.data.cx - q.data.cx);
-    ordered[0].data.fuse = 1;
-    ordered[1].data.fuse = 40;
-    ordered[2].data.fuse = 40;
-    tick(w2);
-    expect(bombs(w2).length).toBe(0);
-    expect(pl(w2, "a").data.chain).toBe(3);
-    expect(pl(w2, "a").data.chainSeq).toBe(1);
-    expect(pl(w2, "b").data.chainSeq).toBe(0);
-    expect(pl(w2, "c").data.chainSeq).toBe(0);
-
-    // a second chain by the same player
-    tick(w2, {}, config.blastTicks + 1);
-    pl(w2, "a").data.dead = false;
-    put(w2, "a", 1, 1);
-    tick(w2, { a: bomb });
-    put(w2, "a", 1, 5);
-    bombs(w2)[0].data.fuse = 1;
-    tick(w2);
-    expect(pl(w2, "a").data.chain).toBe(1);
-    expect(pl(w2, "a").data.chainSeq).toBe(2);
+  it("two dashers colliding head-on both bounce back", () => {
+    const w = arena({ a: [-100, 0], b: [100, 0] });
+    for (let i = 0; i < 8; i++) tick(w, { a: { dx: 1, dy: 0, action: true }, b: { dx: -1, dy: 0, action: true } });
+    tick(w, { a: { dx: 1, dy: 0, action: false }, b: { dx: -1, dy: 0, action: false } });
+    for (let i = 0; i < 10; i++) tick(w);
+    expect(pl(w, "a").vx).toBeLessThan(-3);
+    expect(pl(w, "b").vx).toBeGreaterThan(3);
+    expect(pl(w, "a").data.h).toBe("b");
+    expect(pl(w, "b").data.h).toBe("a");
   });
 
-  describe("chain bonus", () => {
-    /** Players drop bombs on the given cells, then a's bomb (first by position) fires and chains the rest. */
-    function chainOf(cells: [number, number][]): World {
-      const players: Record<string, [number, number]> = {};
-      cells.forEach(([cx, cy], i) => { players[`p${i}`] = [cx, cy]; });
-      const w = arena(players);
-      tick(w, Object.fromEntries(Object.keys(players).map((id) => [id, bomb])));
-      Object.keys(players).forEach((id, i) => put(w, id, 1 + (i % 13), 11));
-      const ordered = bombs(w).sort((p, q) => p.data.cy - q.data.cy || p.data.cx - q.data.cx);
-      ordered[0].data.fuse = 1;
-      for (let i = 1; i < ordered.length; i++) ordered[i].data.fuse = 40;
-      tick(w);
-      expect(bombs(w).length).toBe(0);
-      return w;
-    }
-    const row = (n: number, y = 1): [number, number][] => Array.from({ length: n }, (_, i) => [1 + 2 * i, y]);
-
-    it("a chain of 3 gives no bonus, a chain of 5 gives 20%", () => {
-      const w3 = chainOf(row(3));
-      expect(pl(w3, "p0").data.chain).toBe(3);
-      expect(pl(w3, "p0").data.bonus).toBe(0);
-      const w5 = chainOf(row(5));
-      expect(pl(w5, "p0").data.chain).toBe(5);
-      expect(pl(w5, "p0").data.bonus).toBe(20);
-    });
-
-    it("the bonus is capped at 100%", () => {
-      const w = chainOf([...row(7, 1), ...row(7, 3)]);
-      expect(pl(w, "p0").data.chain).toBe(14);
-      expect(pl(w, "p0").data.bonus).toBe(100);
-    });
-
-    it("a knockout made by a chain of 5 scores 1.2 x multiplier, a chain of 1 scores 1", () => {
-      const w = arena({ a: [1, 1], b: [3, 1], c: [5, 1], d: [7, 1], e: [9, 1], v: [1, 3] });
-      tick(w, { a: bomb, b: bomb, c: bomb, d: bomb, e: bomb });
-      ["a", "b", "c", "d", "e"].forEach((id, i) => put(w, id, 1 + 2 * i, 11));
-      put(w, "v", 1, 3);
-      const ordered = bombs(w).sort((p, q) => p.data.cx - q.data.cx);
-      ordered[0].data.fuse = 1;
-      for (let i = 1; i < ordered.length; i++) ordered[i].data.fuse = 40;
-      tick(w);
-      expect(pl(w, "v").data.dead).toBe(true);
-      expect(pl(w, "a").data.bonus).toBe(20);
-      expect(pl(w, "a").data.ko).toBe(1);
-      expect(pl(w, "a").data.score).toBeCloseTo(1.2 * config.chainMultFactor, 5); // chain of 5 also earns the multiplier
-
-      const w1 = arena({ a: [1, 1], v: [1, 3] });
-      tick(w1, { a: bomb });
-      put(w1, "a", 1, 11);
-      put(w1, "v", 1, 3);
-      bombs(w1)[0].data.fuse = 1;
-      tick(w1);
-      expect(pl(w1, "v").data.dead).toBe(true);
-      expect(pl(w1, "a").data.score).toBe(1);
-    });
-
-    it("the round winner is the highest score, not the most knockouts", () => {
-      const w = arena({ a: [1, 1], b: [3, 1] });
-      pl(w, "a").data.ko = 3;
-      pl(w, "a").data.score = 3;
-      pl(w, "b").data.ko = 2;
-      pl(w, "b").data.score = 4.4;
-      tick(w, {}, 180 * config.tickHz);
-      expect(rd(w).phase).toBe("results");
-      expect(rd(w).winner).toBe("b");
-    });
-  });
-
-  describe("crown", () => {
-    /** Players `ids` each drop a bomb in a row at y, left to right 2 cells apart from x=1; the first one fires. */
-    function chainRow(w: World, ids: string[], y: number): void {
-      ids.forEach((id, i) => put(w, id, 1 + 2 * i, y));
-      tick(w, Object.fromEntries(ids.map((id) => [id, bomb])));
-      ids.forEach((id, i) => put(w, id, 1 + 2 * i, 11)); // everyone out of the way
-      const ordered = bombs(w).sort((p, q) => p.data.cx - q.data.cx);
-      ordered[0].data.fuse = 1;
-      for (let i = 1; i < ordered.length; i++) ordered[i].data.fuse = 40;
-      tick(w);
-      expect(bombs(w).length).toBe(0);
-    }
-    const settle = (w: World) => tick(w, {}, config.blastTicks + 1);
-    // explodeBombs awards the crown, then the same step counts it down once.
-    const fresh = config.crownTicks - 1;
-
-    it("goes to a player finishing a chain of 1 or more", () => {
-      const w1 = arena({ a: [1, 1] });
-      chainRow(w1, ["a"], 1);
-      expect(pl(w1, "a").data.chain).toBe(1);
-      expect(pl(w1, "a").data.crown).toBe(fresh);
-      const w = arena({ a: [1, 1], b: [3, 1] });
-      chainRow(w, ["a", "b"], 1);
-      expect(pl(w, "a").data.chain).toBe(2);
-      expect(pl(w, "a").data.crown).toBe(fresh);
-      expect(pl(w, "b").data.crown).toBe(0);
-    });
-
-    it("moves to a longer chain by another player and is not stolen by a shorter one", () => {
-      const w = arena({ a: [1, 1], b: [3, 1], c: [1, 5], d: [3, 5], e: [5, 5] });
-      chainRow(w, ["a", "b"], 1);
-      expect(pl(w, "a").data.crown).toBe(fresh);
-      settle(w);
-      chainRow(w, ["c", "d", "e"], 5);
-      expect(pl(w, "c").data.chain).toBe(3);
-      expect(pl(w, "c").data.crown).toBe(fresh);
-      expect(pl(w, "a").data.crown).toBe(0);
-      settle(w);
-      const held = pl(w, "c").data.crown;
-      expect(held).toBeGreaterThan(0);
-      chainRow(w, ["a", "b"], 1); // shorter chain by another player
-      expect(pl(w, "a").data.chain).toBe(2);
-      expect(pl(w, "a").data.crown).toBe(0);
-      expect(pl(w, "c").data.crown).toBe(held - 2); // the two ticks of chainRow
-    });
-
-    it("counts down by 1 per step and runs out after crownTicks steps", () => {
-      const w = arena({ a: [1, 1], b: [3, 1], z: [13, 11] });
-      chainRow(w, ["a", "b"], 1);
-      expect(pl(w, "a").data.crown).toBe(fresh);
-      tick(w);
-      expect(pl(w, "a").data.crown).toBe(fresh - 1);
-      tick(w, {}, fresh - 2);
-      expect(pl(w, "a").data.crown).toBe(1);
-      tick(w);
-      expect(pl(w, "a").data.crown).toBe(0);
-      tick(w);
-      expect(pl(w, "a").data.crown).toBe(0);
-    });
-  });
-
-  describe("chain multiplier", () => {
-    /** a, b, c bomb in a row at y=1 and chain; victim v stands in the first blast's path. */
-    function chain3(n = 3): World {
-      const ids = ["a", "b", "c"].slice(0, n);
-      const w = arena({ a: [1, 1], b: [3, 1], c: [5, 1], v: [1, 3] });
-      tick(w, Object.fromEntries(ids.map((id) => [id, bomb])));
-      ids.forEach((id, i) => put(w, id, 1 + 2 * i, 11));
-      if (n < 3) put(w, "c", 13, 11);
-      put(w, "v", 1, 3);
-      const ordered = bombs(w).sort((p, q) => p.data.cx - q.data.cx);
-      ordered[0].data.fuse = 1;
-      for (let i = 1; i < ordered.length; i++) ordered[i].data.fuse = 40;
-      tick(w);
-      return w;
-    }
-    const blastOn = (w: World, owner: string) =>
-      spawn<BlastData>(w, { kind: "blast", x: centre(1), y: centre(3), r: 1, data: { owner, ticksLeft: 5, cx: 1, cy: 3, up: 0, down: 0, left: 0, right: 0 } });
-
-    it("a chain of 3 sets the multiplier and its knockout scores 1.5x", () => {
-      const w = chain3(3);
-      expect(pl(w, "a").data.chain).toBe(3);
-      expect(pl(w, "a").data.mult).toBe(config.chainMultTicks - 1);
-      expect(pl(w, "v").data.dead).toBe(true);
-      expect(pl(w, "a").data.score).toBeCloseTo(config.chainMultFactor, 5);
-    });
-
-    it("a chain of 2 gives no multiplier", () => {
-      const w = chain3(2);
-      expect(pl(w, "a").data.mult).toBe(0);
-      expect(pl(w, "a").data.score).toBe(1);
-    });
-
-    it("expires after chainMultTicks ticks; later knockouts score 1x", () => {
-      const w = chain3(3);
-      tick(w, {}, config.chainMultTicks - 1);
-      expect(pl(w, "a").data.mult).toBe(0);
-      const before = pl(w, "a").data.score;
-      put(w, "v", 1, 3);
-      pl(w, "v").data.dead = false;
-      blastOn(w, "a");
-      tick(w);
-      expect(pl(w, "v").data.dead).toBe(true);
-      expect(pl(w, "a").data.score - before).toBe(1);
-    });
-
-    it("a later chain under 3 clears the multiplier", () => {
-      const w = chain3(3);
-      expect(pl(w, "a").data.mult).toBeGreaterThan(0);
-      tick(w, {}, config.blastTicks + 1);
-      put(w, "a", 7, 7);
-      tick(w, { a: bomb });
-      put(w, "a", 13, 11);
-      bombs(w)[0].data.fuse = 1;
-      tick(w);
-      expect(pl(w, "a").data.chain).toBe(1);
-      expect(pl(w, "a").data.mult).toBe(0);
-    });
-  });
-
-  it("self knockouts score nothing", () => {
-    const w = arena({ a: [1, 1] });
-    tick(w, { a: bomb });
-    bombs(w)[0].data.fuse = 1;
-    tick(w);
-    expect(pl(w, "a").data.dead).toBe(true);
-    expect(pl(w, "a").data.deaths).toBe(1);
-    expect(pl(w, "a").data.ko).toBe(0);
-  });
-
-  it("respawn after 3 s on a free cell with 2 s of protection", () => {
-    const w = arena({ a: [1, 1], b: [7, 7] });
-    tick(w, { a: bomb });
-    bombs(w)[0].data.fuse = 1;
-    tick(w);
-    expect(pl(w, "a").data.dead).toBe(true);
-    tick(w, {}, config.respawnTicks - 1);
-    expect(pl(w, "a").data.dead).toBe(true);
-    tick(w);
-    const a = pl(w, "a");
-    expect(a.data.dead).toBe(false);
-    expect(a.data.protect).toBe(config.protectTicks);
-    expect(tileAt(rd(w), cellOf(a.x), cellOf(a.y))).toBe(".");
-    expect(config.respawnTicks).toBe(3 * config.tickHz);
-    expect(config.protectTicks).toBe(2 * config.tickHz);
-  });
-
-  it("protected players survive blasts until protection runs out", () => {
-    const w = arena({ a: [1, 1], b: [3, 1] });
-    pl(w, "b").data.protect = config.protectTicks;
-    tick(w, { a: bomb });
-    put(w, "a", 1, 5);
-    bombs(w)[0].data.fuse = 1;
-    tick(w);
-    expect(pl(w, "b").data.dead).toBe(false);
-    const w2 = arena({ a: [1, 1], b: [3, 1] });
-    tick(w2, { a: bomb });
-    put(w2, "a", 1, 5);
-    bombs(w2)[0].data.fuse = 1;
-    tick(w2);
-    expect(pl(w2, "b").data.dead).toBe(true);
-  });
-
-  it("free cells avoid bombs and their blast lines", () => {
-    const w = arena({ a: [7, 5] });
-    tick(w, { a: bomb });
-    for (let i = 0; i < 50; i++) {
-      const [cx, cy] = freeCell(w, rd(w));
-      expect(cx === 7 && Math.abs(cy - 5) <= 2).toBe(false);
-      expect(cy === 5 && Math.abs(cx - 7) <= 2).toBe(false);
-    }
+  it("spawn protection: protected players pass through and cannot be rammed", () => {
+    const w = arena({ a: [-120, 0], b: [0, 0] });
+    pl(w, "b").data.t = 40;
+    dash(w, "a", config.chargeMax, 1, 0);
+    tick(w, {}, 8);
+    expect(Math.abs(pl(w, "b").vx)).toBeLessThan(1);
   });
 });
 
-describe("pickups", () => {
-  it("blast+1 adds a cell of range, capped", () => {
-    const w = arena({ a: [1, 1] });
-    const k = { kind: "pickup", x: centre(2), y: centre(1), r: 10, data: { type: "blast+1", cx: 2, cy: 1 } satisfies PickupData };
-    w.entities.k1 = { id: "k1", vx: 0, vy: 0, ...k };
-    tick(w, { a: right }, 6);
-    expect(pl(w, "a").data.range).toBe(config.blastRange + 1);
-    expect(get(w, "k1")).toBeUndefined();
-    const d = pl(w, "a").data;
-    for (let i = 0; i < 20; i++) PICKUP_TYPES[0].apply(d);
-    expect(d.range).toBe(config.maxBlastRange);
+describe("falling and knockouts", () => {
+  it("leaving the platform makes you fall, then a lava ghost; the knockout goes to the hitter within 3 s", () => {
+    const w = arena({ a: [0, 0], b: [0, 0], c: [0, 200] });
+    const R = rd(w).R;
+    put(w, "a", R - 140, 0);
+    put(w, "b", R - 100, 0);
+    dash(w, "a", config.chargeMax, 1, 0);
+    let fell = false;
+    for (let i = 0; i < 40 && !fell; i++) { tick(w); fell = pl(w, "b").data.s === FALLING; }
+    expect(fell).toBe(true);
+    expect(pl(w, "a").data.k).toBe(1);
+    tick(w, {}, config.fallTicks + 1);
+    expect(pl(w, "b").data.s).toBe(GHOST);
+  });
+
+  it("an old hit (more than 3 s ago) earns nothing; walking off yourself scores nobody", () => {
+    const w = arena({ a: [0, 0], b: [0, 0], c: [0, -150] });
+    const R = rd(w).R;
+    put(w, "b", R - 10, 0);
+    pl(w, "b").data.h = "a";
+    pl(w, "b").data.ht = w.tick - config.creditTicks - 5;
+    tick(w, { b: { dx: 1, dy: 0, action: false } }, 10);
+    expect(pl(w, "b").data.s).not.toBe(ALIVE);
+    expect(pl(w, "a").data.k).toBe(0);
+    expect(pl(w, "b").data.h).toBeUndefined();
+  });
+
+  it("ghosts stay in the lava ring, reaching one body length onto the platform", () => {
+    const w = arena({ a: [0, 0], b: [0, 0], g: [0, 0] });
+    const g = pl(w, "g");
+    g.data.s = GHOST;
+    g.x = CX; g.y = CY;
+    tick(w, { g: { dx: -1, dy: 0, action: false } });
+    expect(edgeOf(rd(w), g.x, g.y)).toBeLessThanOrEqual(config.ghostReach + 0.1);
+    for (let i = 0; i < 60; i++) tick(w, { g: { dx: 1, dy: 0, action: false } });
+    expect(edgeOf(rd(w), g.x, g.y)).toBeGreaterThanOrEqual(-config.lavaRing - 0.1);
+    // Faster than walking.
+    expect(config.ghostSpeed).toBeGreaterThan(config.walkSpeed);
+  });
+
+  it("a ghost touching a living player on the edge pulls them in and scores the knockout", () => {
+    const w = arena({ a: [0, 0], b: [0, -100], g: [0, 0] });
+    const R = rd(w).R;
+    put(w, "a", R - 40, 0);
+    const g = pl(w, "g");
+    g.data.s = GHOST; g.data.t = 0;
+    g.x = CX + R + 30; g.y = CY;
+    let pulled = false;
+    for (let i = 0; i < 20 && !pulled; i++) { tick(w, { g: { dx: -1, dy: 0, action: false } }); pulled = pl(w, "a").data.h === "g"; }
+    expect(pulled).toBe(true);
+    for (let i = 0; i < 20; i++) tick(w);
+    expect(pl(w, "a").data.s).not.toBe(ALIVE);
+    expect(pl(w, "g").data.k).toBe(1);
+  });
+
+  it("a player joining mid-round starts as a ghost", () => {
+    const w = arena({ a: [0, 0], b: [100, 0], c: [-100, 0] });
+    tick(w, {}, config.lateJoinTicks + 5);
+    joinPlayer(w, rules, "late", "late");
+    expect(pl(w, "late").data.s).toBe(GHOST);
   });
 });
 
 describe("round loop", () => {
-  it("180 s of play, 5 s of results, then a fresh arena with scores reset", () => {
-    const w = arena({ a: [1, 1] });
-    pl(w, "a").data.ko = 4;
-    pl(w, "a").data.score = 4;
-    const before = rd(w).tiles;
-    expect(rd(w).ticksLeft).toBe(180 * config.tickHz);
-    tick(w, {}, 180 * config.tickHz - 1);
-    expect(rd(w).phase).toBe("play");
+  it("last one standing wins, 5 s of results, then everyone is back on the platform protected", () => {
+    const w = arena({ a: [0, 0], b: [0, 0], c: [0, 0] });
+    const R = rd(w).R;
+    put(w, "a", 0, 0);
+    put(w, "b", R + 5, 0);
+    put(w, "c", -R - 5, 0);
+    pl(w, "b").data.h = "a"; pl(w, "b").data.ht = w.tick;
     tick(w);
     expect(rd(w).phase).toBe("results");
     expect(rd(w).winner).toBe("a");
-    tick(w, {}, 5 * config.tickHz - 1);
-    expect(rd(w).phase).toBe("results");
-    tick(w);
+    expect(pl(w, "a").data.w).toBe(1);
+    tick(w, {}, config.resultsSeconds * HZ);
     expect(rd(w).phase).toBe("play");
-    expect(rd(w).round).toBe(2);
-    expect(pl(w, "a").data.ko).toBe(0);
-    expect(rd(w).tiles).not.toBe(before);
-    expect(rd(w).ticksLeft).toBe(180 * config.tickHz);
+    for (const id of ["a", "b", "c"]) {
+      const p = pl(w, id);
+      expect(p.data.s).toBe(ALIVE);
+      expect(p.data.k).toBe(0);
+      expect(p.data.t).toBeGreaterThan(0);
+      expect(edgeOf(rd(w), p.x, p.y)).toBeGreaterThan(30);
+    }
+    // Evenly spaced: nobody overlaps.
+    const ps = bodies<PlayerData>(w, "player");
+    for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) expect(Math.hypot(ps[i].x - ps[j].x, ps[i].y - ps[j].y)).toBeGreaterThan(40);
+  });
+
+  it("time-out: most knockouts among the living wins; a tie goes to the survivor nearest the centre", () => {
+    const w = arena({ a: [0, 0], b: [0, 0], c: [0, 0] });
+    put(w, "a", 40, 0); put(w, "b", 10, 0); put(w, "c", -40, 0);
+    pl(w, "a").data.k = 2; pl(w, "b").data.k = 1;
+    rd(w).ticksLeft = 1;
+    tick(w);
+    expect(rd(w).phase).toBe("results");
+    expect(rd(w).winner).toBe("a");
+    const w2 = arena({ a: [100, 0], b: [10, 0], c: [-50, 50] });
+    put(w2, "a", 100, 0); put(w2, "b", 10, 0); put(w2, "c", -50, 50);
+    expect(pickWinner(w2, rd(w2))).toBe("b");
+  });
+
+  it("time-out tie among the living: a ghost strictly ahead on knockouts takes it", () => {
+    const w = arena({ a: [100, 0], b: [10, 0], g: [0, 0] });
+    put(w, "a", 100, 0); put(w, "b", 10, 0);
+    pl(w, "a").data.k = 1; pl(w, "b").data.k = 1;
+    pl(w, "g").data.s = GHOST; pl(w, "g").data.k = 3;
+    expect(pickWinner(w, rd(w))).toBe("g");
+  });
+
+  it("a solo player keeps playing; a second player starts a fresh round", () => {
+    const w = createWorld(3);
+    rules.init!(w);
+    joinPlayer(w, rules, "a", "a");
+    tick(w, {}, 30);
+    expect(rd(w).phase).toBe("play");
+    const r0 = rd(w).round;
+    joinPlayer(w, rules, "b", "b");
+    expect(rd(w).round).toBe(r0 + 1);
+    expect(pl(w, "b").data.s).toBe(ALIVE);
+    leavePlayer(w, rules, "b");
+    tick(w);
+    expect(rd(w).phase).toBe("results");
   });
 });
 
 describe("bots and determinism", () => {
-  function botRun(seed: number, ticks: number): World {
-    const w = createWorld(seed);
-    rules.init!(w);
-    for (let i = 1; i <= 8; i++) joinPlayer(w, rules, `bot:${i}`, `bot${i}`);
-    for (let t = 0; t < ticks; t++) {
-      const inputs: Record<string, Input> = {};
-      for (let i = 1; i <= 8; i++) inputs[`bot:${i}`] = rules.bot!(w, `bot:${i}`, i);
-      runTick(w, rules, inputs);
-    }
-    return w;
+  function run(seed: number): string {
+    const { w, ids } = botWorld(10, seed);
+    runBots(w, ids, 900);
+    return JSON.stringify(w);
   }
 
   it("same seed and inputs give the same world", () => {
-    expect(JSON.stringify(botRun(9, 600))).toBe(JSON.stringify(botRun(9, 600)));
+    expect(run(5)).toBe(run(5));
+    expect(run(5)).not.toBe(run(6));
   });
 
-  it("every bot gets moving within 3 s of joining, whatever the seed", () => {
-    for (let seed = 1; seed <= 100; seed++) {
-      const w = createWorld(seed * 7919);
-      rules.init!(w);
-      joinPlayer(w, rules, "human", "human");
-      const ids = [1, 2, 3, 4, 5].map((i) => `bot:${i}`);
-      for (const id of ids) joinPlayer(w, rules, id, id);
-      const start = ids.map((id) => [pl(w, id).x, pl(w, id).y]);
-      for (let t = 0; t < 3 * config.tickHz; t++) {
-        const inputs: Record<string, Input> = { human: idle };
-        ids.forEach((id, i) => { inputs[id] = rules.bot!(w, id, i + 1); });
-        runTick(w, rules, inputs);
+  it("10 bots play 2+ full rounds: knockouts, ghost pulls, last-one-standing winners, nobody stuck", () => {
+    for (const seed of [1, 2]) {
+      const { w, ids } = botWorld(10, seed);
+      const results: { secs: number; winner: string; alive: number }[] = [];
+      let start = w.tick, kos = 0, ghostKos = 0;
+      const prevS: Record<string, number> = {};
+      const still: Record<string, number> = {};
+      let maxStill = 0;
+      const last: Record<string, [number, number]> = {};
+      runBots(w, ids, 15 * 60 * 4, () => {
+        const r = rd(w);
+        for (const p of bodies<PlayerData>(w, "player")) {
+          if (prevS[p.id] === ALIVE && p.data.s === FALLING && p.data.h) {
+            kos++;
+            if (get<PlayerData>(w, p.data.h)?.data.s === GHOST) ghostKos++;
+          }
+          prevS[p.id] = p.data.s;
+          const [lx, ly] = last[p.id] ?? [0, 0];
+          if (r.phase === "play" && p.data.s !== FALLING && Math.hypot(p.x - lx, p.y - ly) < 0.5) still[p.id] = (still[p.id] ?? 0) + 1;
+          else still[p.id] = 0;
+          maxStill = Math.max(maxStill, still[p.id]);
+          last[p.id] = [p.x, p.y];
+        }
+        if (r.phase === "results" && r.ticksLeft === config.resultsSeconds * HZ) {
+          results.push({ secs: (w.tick - start) / HZ, winner: r.winner, alive: bodies<PlayerData>(w, "player").filter((p) => p.data.s === ALIVE).length });
+        }
+        if (r.phase === "play" && r.ticksLeft === config.roundSeconds * HZ) start = w.tick;
+      });
+      expect(results.length).toBeGreaterThanOrEqual(2);
+      expect(kos).toBeGreaterThan(results.length * 4);
+      expect(ghostKos).toBeGreaterThan(0);
+      const lastStanding = results.filter((r) => r.alive === 1).length;
+      expect(lastStanding).toBeGreaterThanOrEqual(Math.ceil(results.length / 2));
+      for (const r of results) expect(r.winner).not.toBe("");
+      expect(maxStill).toBeLessThan(3 * HZ);
+      for (const p of bodies(w, "player")) {
+        expect(p.x).toBeGreaterThan(0); expect(p.y).toBeGreaterThan(0);
+        expect(p.x).toBeLessThan(config.arena); expect(p.y).toBeLessThan(config.arena);
       }
-      const still = ids.filter((id, i) => pl(w, id).x === start[i][0] && pl(w, id).y === start[i][1]);
-      expect({ seed, still }).toEqual({ seed, still: [] });
     }
   });
 
-  it("bots bomb bricks and stay inside the arena", () => {
-    const w0 = createWorld(9);
-    rules.init!(w0);
-    const start = [...rd(w0).tiles].filter((c) => c === "b").length;
-    const w = botRun(9, 900);
-    const now = [...rd(w).tiles].filter((c) => c === "b").length;
-    expect(now).toBeLessThan(start - 5);
-    for (const p of bodies(w, "player")) {
-      expect(p.x).toBeGreaterThan(0);
-      expect(p.x).toBeLessThan(rules.arena!.w);
-      expect(p.y).toBeGreaterThan(0);
-      expect(p.y).toBeLessThan(rules.arena!.h);
-    }
+  it("world JSON stays under 8 KB with 40 players", () => {
+    const { w, ids } = botWorld(40, 3);
+    let max = 0;
+    runBots(w, ids, 900, () => { if (w.tick % 10 === 0) max = Math.max(max, JSON.stringify(w.entities).length); });
+    expect(max).toBeLessThan(8192);
+  });
+
+  it("100 players: a tick takes well under 20 ms", () => {
+    const { w, ids } = botWorld(100, 4);
+    runBots(w, ids, 30);
+    const t0 = performance.now();
+    runBots(w, ids, 150);
+    const per = (performance.now() - t0) / 150;
+    expect(per).toBeLessThan(8);
+    expect(bodies(w, "player").length).toBe(100);
   });
 });
