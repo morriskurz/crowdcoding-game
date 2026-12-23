@@ -54,6 +54,12 @@ export const config = {
   scoreBurstGravity: 520, // px/s² pulling the fountain back down
   scoreBurstGoldShare: 0.3, // share of the particles that are gold sparks
 
+  // Sinking rings
+  sinkEveryTicks: 375, // every 25 s the current outermost ring of the arena sinks into water
+  sinkWarnTicks: 45, // the ring flashes a warning for the last 3 s before it sinks
+  sinkMaxRings: 3, // rings that can sink per round (a 7 x 5 core island always remains)
+  shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away
+
   // Round loop
   roundSeconds: 180,
   resultsSeconds: 5,
