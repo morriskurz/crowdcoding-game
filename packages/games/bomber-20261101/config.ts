@@ -34,6 +34,13 @@ export const config = {
   speedBoostFactor: 1.3, // move speed multiplier while boosted
   speedBoostTicks: 90, // boost lasts 6 s
 
+  // Chain torch (left by a bomb chain on the cell of its first bomb)
+  torchTicks: 90, // a torch lies for 6 s, then goes out
+  torchMax: 3, // torches lying on the field at once; a chain drops none while this many lie
+  torchEndingTicks: 22, // the torch flickers for its last 1.5 s
+  torchKoFactor: 2, // score factor on the holder's next knockout
+  torchChainFactor: 2, // the holder's chain length is multiplied by this on that knockout
+
   // Knockouts
   respawnTicks: 45, // 3 s as a ghost before respawning
   protectTicks: 30, // 2 s of blinking protection after a (re)spawn
