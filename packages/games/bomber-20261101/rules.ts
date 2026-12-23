@@ -5,6 +5,8 @@
 // credited to the player whose bomb started it. Knocked-out players wait 3 s as ghosts, then respawn
 // with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
+// A player starts with one bomb; 20 s after a bomb of theirs blasts they hold a second one until the round ends
+// (a knockout neither takes it away nor stops the countdown).
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, any other char a block from BLOCK_TYPES.
@@ -29,7 +31,8 @@ export interface PlayerData {
   respawn: number; // ticks until respawn while dead
   protect: number; // ticks of spawn protection left (blasts do not hurt)
   range: number; // blast arm length in cells
-  bombs: number; // live bombs allowed at once
+  bombs: number; // bombs held: live bombs allowed at once
+  extraIn: number; // ticks until the extra bomb is earned (0 = no countdown running)
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (a bomb needs a fresh press)
   killer: string; // who knocked this player out last ("" = nobody / self)
@@ -319,6 +322,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.deaths = 0;
     d.range = config.blastRange;
     d.bombs = config.bombsPerPlayer;
+    d.extraIn = 0;
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
     d.chain = 0;
@@ -416,6 +420,23 @@ function dropBomb(w: World, bombs: Map<number, Entity<BombData>>, p: Entity<Play
 
 // --- explosions ----------------------------------------------------------------------------------------
 
+/** A bomb of this player went off: start the countdown to the extra bomb, unless one runs or they hold the max.
+ *  Ghosts count too: a bomb may outlive its owner. */
+function startExtraBomb(w: World, owner: string): void {
+  const p = get<PlayerData>(w, owner);
+  if (!p || p.kind !== "player") return;
+  if (p.data.bombs < config.maxBombsHeld && p.data.extraIn === 0) p.data.extraIn = config.extraBombTicks;
+}
+
+/** Counts down to the extra bomb of every player, ghosts included, and hands it over at 0. */
+function tickExtraBombs(w: World): void {
+  for (const p of bodies<PlayerData>(w, "player")) {
+    const d = p.data;
+    if (d.extraIn <= 0) continue;
+    if (--d.extraIn === 0) d.bombs = Math.min(config.maxBombsHeld, d.bombs + 1);
+  }
+}
+
 function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
   setTile(r, idx(cx, cy), ".");
   if (PICKUP_TYPES.length && random(w) < config.pickupChance) {
@@ -467,6 +488,7 @@ function explodeBombs(w: World, r: RoundData): void {
     }
     despawn(w, b.id);
     bombs.delete(idx(b.data.cx, b.data.cy));
+    startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
     spawn<BlastData>(w, {
       kind: "blast",
       x: b.x,
@@ -680,7 +702,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, bonus: 0, score: 0, boost: 0 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, bonus: 0, score: 0, boost: 0 };
 }
 
 export const rules: GameRules = {
@@ -702,6 +724,9 @@ export const rules: GameRules = {
       return;
     }
     ageBlasts(w);
+    // Before explodeBombs: a countdown set by a blast this tick first counts down next tick, so the player
+    // holds the extra bomb exactly extraBombTicks ticks after the blast.
+    tickExtraBombs(w);
     explodeBombs(w, r);
     const bombs = bombMap(w);
     const players = bodies<PlayerData>(w, "player");

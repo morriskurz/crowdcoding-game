@@ -179,6 +179,135 @@ describe("bombs", () => {
   });
 });
 
+describe("extra bomb", () => {
+  /** a drops a bomb at (1,1), steps away to (5,5) and the bomb goes off in the last tick run. */
+  function blastOnce(w: World): void {
+    put(w, "a", 1, 1);
+    tick(w, { a: bomb });
+    put(w, "a", 5, 5);
+    bombs(w).find((b) => b.data.cx === 1 && b.data.cy === 1)!.data.fuse = 1;
+    tick(w);
+  }
+
+  it("is earned exactly extraBombTicks after the player's bomb blasts", () => {
+    const w = arena({ a: [1, 1] });
+    const d = pl(w, "a").data;
+    expect([d.bombs, d.extraIn]).toEqual([1, 0]);
+    blastOnce(w);
+    expect(blasts(w).length).toBe(1);
+    expect([d.bombs, d.extraIn]).toEqual([1, config.extraBombTicks]);
+    tick(w, {}, config.extraBombTicks - 1);
+    expect([d.bombs, d.extraIn]).toEqual([1, 1]);
+    tick(w);
+    expect([d.bombs, d.extraIn]).toEqual([2, 0]);
+  });
+
+  it("a second blast does not restart a running countdown", () => {
+    const w = arena({ a: [1, 1] });
+    blastOnce(w);
+    tick(w, {}, 20);
+    blastOnce(w); // two ticks
+    expect(pl(w, "a").data.extraIn).toBe(config.extraBombTicks - 22);
+  });
+
+  it("a bomb set off in someone else's chain counts for its own owner", () => {
+    const w = arena({ a: [1, 1], b: [3, 1], c: [9, 9] });
+    tick(w, { a: bomb, b: bomb });
+    put(w, "a", 5, 5);
+    put(w, "b", 7, 7);
+    bombs(w).find((b) => b.data.owner === "a")!.data.fuse = 1;
+    tick(w);
+    expect(blasts(w).map((b) => b.data.owner)).toEqual(["a", "a"]);
+    expect(["a", "b", "c"].map((id) => pl(w, id).data.extraIn)).toEqual([config.extraBombTicks, config.extraBombTicks, 0]);
+  });
+
+  it("lets the player have two live bombs at once, not three", () => {
+    const w = arena({ a: [1, 1] });
+    blastOnce(w);
+    tick(w, {}, config.extraBombTicks);
+    for (const [cx, cy] of [[1, 1], [5, 5], [9, 9]]) {
+      put(w, "a", cx, cy);
+      tick(w, { a: bomb });
+      tick(w); // release
+    }
+    expect(bombs(w).map((b) => [b.data.cx, b.data.cy])).toEqual([[1, 1], [5, 5]]);
+  });
+
+  it("never goes above maxBombsHeld and starts no countdown there", () => {
+    const w = arena({ a: [1, 1] });
+    const d = pl(w, "a").data;
+    blastOnce(w);
+    tick(w, {}, config.extraBombTicks);
+    expect(d.bombs).toBe(config.maxBombsHeld);
+    for (let i = 0; i < 3; i++) {
+      blastOnce(w);
+      expect(d.extraIn).toBe(0);
+      tick(w, {}, config.extraBombTicks + 1);
+      expect(d.bombs).toBe(config.maxBombsHeld);
+    }
+  });
+
+  /** a drops a bomb at (1,1) and stands in its blast. Takes two ticks. */
+  function selfKo(w: World): void {
+    put(w, "a", 1, 1);
+    tick(w, { a: bomb });
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    expect(pl(w, "a").data.dead).toBe(true);
+  }
+
+  it("is kept through a knockout and the respawn", () => {
+    const w = arena({ a: [1, 1] });
+    const d = pl(w, "a").data;
+    blastOnce(w);
+    tick(w, {}, config.extraBombTicks);
+    expect(d.bombs).toBe(2);
+    selfKo(w);
+    expect(d.bombs).toBe(2);
+    tick(w, {}, config.respawnTicks);
+    expect(d.dead).toBe(false);
+    expect([d.bombs, d.extraIn]).toEqual([2, 0]);
+  });
+
+  it("a countdown running at a knockout finishes on time, even while a ghost", () => {
+    const w = arena({ a: [1, 1] });
+    const d = pl(w, "a").data;
+    blastOnce(w);
+    tick(w, {}, config.extraBombTicks - 12);
+    selfKo(w);
+    expect([d.bombs, d.extraIn]).toEqual([1, 10]);
+    tick(w, {}, 9);
+    expect([d.bombs, d.extraIn]).toEqual([1, 1]);
+    tick(w);
+    expect(d.dead).toBe(true);
+    expect([d.bombs, d.extraIn]).toEqual([2, 0]);
+  });
+
+  it("a bomb that blasts while its owner is a ghost starts the countdown", () => {
+    const w = arena({ a: [1, 1], b: [9, 9] });
+    const d = pl(w, "a").data;
+    tick(w, { a: bomb, b: bomb });
+    put(w, "a", 9, 9);
+    put(w, "b", 5, 5);
+    const bombOf = (id: string) => bombs(w).find((x) => x.data.owner === id)!;
+    bombOf("b").data.fuse = 1;
+    tick(w);
+    expect([d.dead, d.extraIn]).toEqual([true, 0]);
+    bombOf("a").data.fuse = 1;
+    tick(w);
+    expect([d.dead, d.extraIn]).toEqual([true, config.extraBombTicks]);
+  });
+
+  it("a new round starts with one bomb and no countdown", () => {
+    const w = arena({ a: [1, 1] });
+    blastOnce(w);
+    rd(w).ticksLeft = 1;
+    tick(w, {}, 1 + config.resultsSeconds * config.tickHz);
+    expect(rd(w).round).toBe(2);
+    expect([pl(w, "a").data.bombs, pl(w, "a").data.extraIn]).toEqual([config.bombsPerPlayer, 0]);
+  });
+});
+
 describe("knockouts", () => {
   it("chain reaction: every knockout goes to the owner of the bomb that started it", () => {
     const w = arena({ a: [1, 1], b: [3, 1], c: [5, 1] });
