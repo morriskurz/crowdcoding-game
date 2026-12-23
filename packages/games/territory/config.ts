@@ -1,39 +1,37 @@
 // Agent-editable. Numbers only. No imports outside @tcg/shared.
-// Units: px and ticks (15 ticks = 1 s). The arena is a grid of cols x rows cells of `cell` px.
+// Units: cells, px and ticks (15 ticks = 1 s). The map is a square grid of `side` x `side` cells of
+// `cell` px; `side` is picked at round start from the player count (see mapSide in rules.ts).
 export const config = {
   tickHz: 15,
   drainSeconds: 60, // per-game drain window, Q19
 
-  // Grid arena. The outer ring is wall; pillars stand on every cell with even column and even row.
-  cols: 15,
-  rows: 13,
-  cell: 40, // px; arena = 600 x 520
-  brickChance: 0.55, // share of free interior cells that start as breakable bricks
+  // Grid
+  cell: 16, // px per cell
+  subPx: 4, // px per movement sub-step (cell / subPx sub-steps per cell, collisions resolve per sub-step)
+  maxSide: 200, // cells; the world (scene, arena) is maxSide x maxSide, the map sits centred inside it
+  minSide: 44, // cells, smallest map (1-4 players)
+  sideBase: 20, // map side = sideBase + sidePerSqrt * sqrt(players), clamped to [minSide, maxSide]
+  sidePerSqrt: 17,
+  regrowTicks: 75, // a player joining in the first 5 s of a round regrows the map if it got too small
 
-  // Players
-  playerR: 15,
-  moveSpeed: 5, // px per tick (8 ticks per cell)
+  // Movement: always forward, steer with dx/dy (4 directions, never straight back)
+  stepsPerTick: 2, // sub-steps per tick at normal speed (2 x 4 px = 8 px/tick = 7.5 cells/s)
+  boostSteps: 4, // sub-steps per tick while boosting (15 cells/s)
+  boostTicks: 12, // 0.8 s of boost
+  boostCooldown: 75, // 5 s from the press until the next boost
   stickDeadZone: 0.3,
 
-  // Bombs
-  fuseTicks: 45, // 3 s
-  blastRange: 2, // cells per arm at round start
-  maxBlastRange: 6, // pickups never push the range past this
-  bombsPerPlayer: 1, // live bombs per player at a time
-  blastTicks: 8, // how long a blast burns (and kills) after it goes off
+  // Land
+  spawnR: 2, // spawn square = (2 * spawnR + 1)^2 cells (5 x 5)
+  fadeTicks: 15, // a dead player's land stays (fading) this long, then turns neutral
 
-  // Pickups dropped by broken bricks
-  pickupChance: 0.12,
+  // Death / respawn
+  respawnTicks: 45, // 3 s
+  protectTicks: 30, // 2 s: others cannot cut your trail
 
-  // Knockouts
-  respawnTicks: 45, // 3 s as a ghost before respawning
-  protectTicks: 30, // 2 s of blinking protection after a (re)spawn
-
-  // Crown
-  crownTicks: 75, // ticks the leader's gold crown lasts (5 s)
-  chainMultMinChain: 3, // bombs in a chain needed to earn the score multiplier
-  chainMultTicks: 150, // multiplier lasts 10 s
-  chainMultFactor: 1.5, // score factor on knockouts while active
+  // Pickups (PICKUP_TYPES; none on day one)
+  pickupEveryTicks: 150, // one new pickup every 10 s while fewer than maxPickups lie on the map
+  maxPickups: 4,
 
   // Round loop
   roundSeconds: 180,
