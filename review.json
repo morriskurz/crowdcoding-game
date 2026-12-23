@@ -7,5 +7,44 @@
     "A player standing one cell beyond the tip of a blast arm is pushed one cell away from the bomb; if that cell is water they drown, the bomb's chain owner gets the knockout and their chain count rises by 1 (covered by a rules test)",
     "In the after clip the arena edge is visibly water after the first sink, with players only on the remaining land"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "fix",
+      "score": 4,
+      "playerImpact": true,
+      "visible": false,
+      "criteria": [
+        {
+          "text": "25 s into a round the outermost ring of land turns into water and stays water until the round ends; 25 s later the next ring follows, until 3 rings are gone and a core island remains",
+          "met": true,
+          "evidence": "preview-long video at 25.15 s: the border and outer land ring are water with a sand/foam shoreline, pill reads 'Ring sinks in 25s'; rules.test.ts 'the border and ring 1 sink after sinkEveryTicks and stay water until the next round' and 'no more than sinkMaxRings rings sink in a round' pass"
+        },
+        {
+          "text": "For the 3 s before a ring sinks, that ring visibly flashes a warning",
+          "met": true,
+          "evidence": "preview-long video 22-25 s: the outer ring and border flash red and 'RING SINKS 3/2/1' shows in large red text"
+        },
+        {
+          "text": "A living player standing on the ring when it sinks is knocked out (drowned) and respawns on the remaining land; nobody can walk onto or respawn on water",
+          "met": true,
+          "evidence": "preview-long video at 25.15 s: bot4 and bot5 splash in the water with KO!; rules.test.ts 'drowns players on the ring, even protected ones, and nobody scores' and 'stops blasts and walkers like a wall' pass"
+        },
+        {
+          "text": "A player standing one cell beyond the tip of a blast arm is pushed one cell away from the bomb; if that cell is water they drown, the bomb's chain owner gets the knockout and their chain count rises by 1 (covered by a rules test)",
+          "met": true,
+          "evidence": "rules.ts shovePlayers/shove; rules.test.ts 'shoves a player just beyond a full-range arm one cell away' and 'into water: drowned, credited to the bomber, and the chain grows by one' pass (70/70 rules tests)"
+        },
+        {
+          "text": "In the after clip the arena edge is visibly water after the first sink, with players only on the remaining land",
+          "met": true,
+          "evidence": "Only in the 32 s after recording (preview-long/after/shot-3 and video 25-32 s): water all round, living players all on the island. The standard 12 s clip ends before the first sink"
+        }
+      ],
+      "findings": [
+        "The 12 s ship-vote clip looks the same as before apart from a small 'Ring sinks in Ns' pill (unreadable at phone width). In packages/games/bomber-20261101/assets.ts drawBackground, mark the ring that sinks next for the whole countdown, not only the last 3 s: a steady water-blue wash (alpha about 0.35) over those cells, including walls and bricks and the border before the first sink, plus a 4 px wh"
+      ],
+      "packagesTree": "51ea6ab0846b92b2d487a8625cf73d019bdded6b+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-23T21:56:08.040Z"
+    }
+  ]
 }
