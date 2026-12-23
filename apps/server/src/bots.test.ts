@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createWorld, runTick } from "@tcg/shared";
 import { GAMES, CURRENT_SLUG } from "@tcg/games";
-import { BOT_FILL, Bots, CURRENT_FILL, botInput, botLabel, botTarget, fetchBotNames, isBotId } from "./bots.js";
+import { BOT_FILL, Bots, CURRENT_FILL, PROTOTYPE_FILL, botInput, botLabel, botTarget, fetchBotNames, isBotId } from "./bots.js";
 
 const rules = GAMES[CURRENT_SLUG].rules;
 
@@ -15,6 +15,9 @@ describe("bots", () => {
   it("fill a room only while someone is connected", () => {
     expect(botTarget(true, 0)).toBe(0);
     expect(botTarget(true, 1)).toBe(BOT_FILL - 1);
+    expect(botTarget(true, 1, 0, true)).toBe(PROTOTYPE_FILL - 1);
+    expect(botTarget(true, 0, 1, true)).toBe(PROTOTYPE_FILL);
+    expect(botTarget(true, 0, 0, true)).toBe(0);
     expect(botTarget(true, BOT_FILL + 3)).toBe(0);
     expect(botTarget(false, 1)).toBe(CURRENT_FILL - 1); // the current game gets a few, so the stream is never empty
     expect(botTarget(true, 0, 1)).toBe(BOT_FILL); // a spectator alone watches a full archive room

@@ -2,6 +2,7 @@ import { Room } from "./room.js";
 import { getServerByName } from "partyserver";
 import { isHtml, pageHeaders } from "./csp.js";
 import { assetPath, resolveRoom, roomFromPath } from "./routes.js";
+import { gameList } from "@tcg/games";
 export { Room };
 
 // One Worker `tcg-live`, no preview environment (spec §3).
@@ -60,6 +61,8 @@ export default {
         return Response.json({ ok: false, version: env.BUILD_VERSION ?? "v1", now: Date.now(), room: name, error: String(e) }, { status: 503 });
       }
     }
+    // Every game side by side, with the game vote prototypes' ballot idea and pitch (read by the chat bot).
+    if (url.pathname === "/games" && req.method === "GET") return withCors(Response.json(gameList()));
     if (url.pathname === "/drain") {
       const name = resolveRoom(url.searchParams.get("room")).room;
       const stub = await room(env, name);

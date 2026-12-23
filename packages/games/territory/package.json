@@ -1,0 +1,26 @@
+{
+  "name": "@tcg/game-territory",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "tcg": {
+    "title": "Territory",
+    "created": "2026-12-23T16:00:00.000Z",
+    "prototype": true,
+    "idea": "massive multiplayer territory capture — draw loops to claim land — your trail kills you while you're outside",
+    "pitch": "You always move. Leave your land and you draw a deadly trail; loop back and everything inside turns your colour, even rivals' land. Anyone who touches your trail kills you, so one cut ends the biggest empire. Most land after 3 min wins."
+  },
+  "dependencies": {
+    "@tcg/shared": "workspace:^",
+    "@tcg/kit": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

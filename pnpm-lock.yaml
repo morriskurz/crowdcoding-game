@@ -90,7 +90,71 @@ importers:
         specifier: ^2.1.0
         version: 2.1.9(@types/node@26.6.5)
 
+  packages/games/maze-chase:
+    dependencies:
+      '@tcg/kit':
+        specifier: workspace:^
+        version: link:../../kit
+      '@tcg/shared':
+        specifier: workspace:^
+        version: link:../../shared
+    devDependencies:
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9(@types/node@26.6.5)
+
+  packages/games/sumo:
+    dependencies:
+      '@tcg/kit':
+        specifier: workspace:^
+        version: link:../../kit
+      '@tcg/shared':
+        specifier: workspace:^
+        version: link:../../shared
+    devDependencies:
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9(@types/node@26.6.5)
+
   packages/games/template:
+    dependencies:
+      '@tcg/kit':
+        specifier: workspace:^
+        version: link:../../kit
+      '@tcg/shared':
+        specifier: workspace:^
+        version: link:../../shared
+    devDependencies:
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9(@types/node@26.6.5)
+
+  packages/games/territory:
+    dependencies:
+      '@tcg/kit':
+        specifier: workspace:^
+        version: link:../../kit
+      '@tcg/shared':
+        specifier: workspace:^
+        version: link:../../shared
+    devDependencies:
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9(@types/node@26.6.5)
+
+  packages/games/tile-match:
     dependencies:
       '@tcg/kit':
         specifier: workspace:^

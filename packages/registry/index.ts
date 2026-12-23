@@ -17,17 +17,33 @@ export interface Game extends GameModule {
   title: string;
   /** ISO time from package.json `tcg.created`; the newest game is current. */
   created: string;
+  /** `tcg.prototype`: a candidate for the next game vote, playable at /<slug>, never the current game. */
+  prototype: boolean;
+  /** Prototypes only: the ballot text (`tcg.idea`) and pitch (`tcg.pitch`); "" otherwise. */
+  idea: string;
+  pitch: string;
 }
 
 // Typed against GameModule here, so a game that exports the wrong shape fails `pnpm -r check`.
-const list: readonly { slug: string; title: string; created: string; module: GameModule }[] = GAME_LIST;
+const list: readonly { slug: string; title: string; created: string; prototype: boolean; idea: string; pitch: string; module: GameModule }[] = GAME_LIST;
 
 export const GAMES: Readonly<Record<string, Game>> = Object.freeze(
-  Object.fromEntries(list.map(({ slug, title, created, module: m }) => [slug, { slug, title, created, rules: m.rules, config: m.config, assets: m.assets }])),
+  Object.fromEntries(list.map(({ slug, title, created, prototype, idea, pitch, module: m }) => [slug, { slug, title, created, prototype, idea, pitch, rules: m.rules, config: m.config, assets: m.assets }])),
 );
 
 export const CURRENT_SLUG: string = GEN_CURRENT;
 if (!GAMES[CURRENT_SLUG]) throw new Error(`@tcg/games: current game "${CURRENT_SLUG}" missing; run node scripts/registry.mjs`);
+
+/** Public game list (GET /games): the chat bot puts every prototype on the game vote with a link to play it. */
+export function gameList(): { current: string; games: { slug: string; title: string; created: string; current: boolean; prototype: boolean; idea?: string; pitch?: string }[] } {
+  return {
+    current: CURRENT_SLUG,
+    games: Object.values(GAMES).map((g) => ({
+      slug: g.slug, title: g.title, created: g.created, current: g.slug === CURRENT_SLUG, prototype: g.prototype,
+      ...(g.prototype ? { idea: g.idea, pitch: g.pitch } : {}),
+    })),
+  };
+}
 
 /** Room the default URL (no slug) plays: the current game. */
 export const MAIN_ROOM = "main";
@@ -39,6 +55,8 @@ export interface RoomGame {
   slug: string;
   /** true for every game but the current one: old weeks stay playable, flagged as archive. */
   archived: boolean;
+  /** A game vote prototype (also `archived`: not this week's game, filled with bots). */
+  prototype?: boolean;
 }
 
 /**
@@ -47,6 +65,6 @@ export interface RoomGame {
  */
 export function gameForRoom(room: string, current: string = CURRENT_SLUG, slugs: readonly string[] = Object.keys(GAMES)): RoomGame {
   if (room === current) return { room: MAIN_ROOM, slug: current, archived: false };
-  if (slugs.includes(room)) return { room, slug: room, archived: true };
+  if (slugs.includes(room)) return GAMES[room]?.prototype ? { room, slug: room, archived: true, prototype: true } : { room, slug: room, archived: true };
   return { room, slug: current, archived: false };
 }
