@@ -74,7 +74,7 @@ export interface PlatformShape {
 
 /** Evenly spaced: one ring when there is room for it, else a sunflower (golden angle) over the disc. */
 function discSpawn(i: number, n: number, R: number, turn: number): [number, number] {
-  const ringR = R * 0.6;
+  const ringR = R * 0.5;
   if ((TAU * ringR) / Math.max(1, n) >= 70) {
     const [c, s] = sinCos(turn + (TAU * i) / n);
     return [c * ringR, s * ringR];
@@ -546,7 +546,9 @@ function aliveBot(w: World, r: RoundData, me: Entity<PlayerData>, n: number): In
   if (!target) return toward(me.x, me.y, CX, CY);
 
   // Dodge: a nearby rival charging at me -> side-step (or counter-charge if brave).
+  const alert = hash(n, bucket, 4) % 100 < 45; // bots only sometimes notice
   for (const p of living(w)) {
+    if (!alert) break;
     if (p.id === me.id || p.data.c < 4) continue;
     const dx = me.x - p.x, dy = me.y - p.y, dist = len(dx, dy);
     if (dist > 170 || dist < 1) continue;
@@ -565,19 +567,28 @@ function aliveBot(w: World, r: RoundData, me: Entity<PlayerData>, n: number): In
   const behind = dist > 1 ? (dx * tox + dy * toy) / dist : 0;
   const aimX = target.x + target.vx * 4, aimY = target.y + target.vy * 4;
   if (d.c > 0) {
-    // Charging: keep aiming; release once the charge reaches the target (or it is about to slip away).
-    const need = dist + 30;
-    const ready = dashReach(d.c) >= need || d.c >= config.chargeMax;
+    // Charging: enough power to send the target over its edge (more the farther it is from it), and
+    // the reach to get there. Too close for a run-up: back off while charging.
+    const te = edgeOf(r, target.x, target.y);
+    const want = Math.min(config.chargeMax, Math.max(config.chargeMin + 3, Math.round((te / r.R) * config.chargeMax * 1.3)));
+    const ready = (d.c >= want && dashReach(d.c) >= dist + 30) || d.c >= config.chargeMax;
     const tooFar = dist > dashReach(config.chargeMax) + 60;
-    const inp = toward(me.x, me.y, aimX, aimY, !(ready || tooFar));
-    return inp;
+    if (!ready && !tooFar && dist < 55) {
+      const back = toward(me.x, me.y, me.x - dx + tox * 0, me.y - dy, true);
+      if (edgeOf(r, me.x - dx / Math.max(1, dist) * 40, me.y - dy / Math.max(1, dist) * 40) > caution) return back;
+    }
+    return toward(me.x, me.y, aimX, aimY, !(ready || tooFar));
   }
   const gap = 60 + (hash(n, 11) % 40);
-  if (behind < 0.35 && dist > 50) {
+  // Near the edge: get to its inner side first. In the middle: just go for it.
+  const nearEdge = edgeOf(r, target.x, target.y) < r.R * 0.5;
+  if (nearEdge && behind < 0.35 && dist > 50) {
     // Walk around to the inner side of the target.
     return toward(me.x, me.y, target.x - tox * gap, target.y - toy * gap);
   }
-  if (dist < dashReach(config.chargeMax) - 20 && d.cd <= 0 && d.t <= 0) {
+  // Size each other up for a moment at round start (a different moment per bot).
+  const warm = config.roundSeconds * HZ - r.ticksLeft < config.protectTicks + 30 + (hash(n, 9) % 45);
+  if (!warm && dist < dashReach(config.chargeMax) - 20 && d.cd <= 0 && d.t <= 0) {
     // Charging slows me: only start when it will not carry me over the edge on a miss (unless careless).
     const ux = dx / Math.max(1, dist), uy = dy / Math.max(1, dist);
     const land = edgeOf(r, me.x + ux * (dist + 60), me.y + uy * (dist + 60));
@@ -612,7 +623,10 @@ export function step(w: World, inputs: Readonly<Record<string, Input>>): void {
   const r = re.data;
   const all = players(w);
   if (r.phase === "results") {
-    for (const p of all) { p.vx = 0; p.vy = 0; }
+    for (const p of all) {
+      p.vx = 0; p.vy = 0;
+      if (p.data.s === FALLING && --p.data.t <= 0) { p.data.s = GHOST; p.data.t = 0; clampGhost(r, p); }
+    }
     if (--r.ticksLeft <= 0) startRound(w, re);
     return;
   }

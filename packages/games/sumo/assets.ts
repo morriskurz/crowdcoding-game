@@ -24,7 +24,7 @@ const flashes = new Map<string, { t: number; pow: number }>();
 const trails = new Map<string, Trail>();
 let lastBig: { id: string; t: number; x: number; y: number } | null = null;
 let specFocus: string | null = null;
-let specFrame = { x: CX, y: CY, r: 400 };
+let specFrame = { x: CX, y: CY, r: 400, close: false };
 let zoomNow = 0;
 const confetti: { x: number; y: number; vx: number; vy: number; rot: number; vr: number; color: string; t0: number }[] = [];
 let seed = 12345;
@@ -95,18 +95,24 @@ function spectating(fx: Fx): boolean {
   return !(fx.me && latest[fx.me]);
 }
 
+/** Zoom that shows the whole platform (and a bit of lava) below the HUD. */
+function fitAllZoom(fx: Fx): number {
+  return Math.min(fx.camera.viewW, fx.camera.viewH - 70) / (2 * (radiusStart() + 50));
+}
+
 function updateZoom(fx: Fx): void {
   const W = fx.camera.viewW, H = fx.camera.viewH;
-  const R = radiusNow();
   const short = Math.min(W, H - 70);
-  const fitAll = short / (2 * (R + 60));
+  const fitAll = fitAllZoom(fx);
   let z: number;
   if (spectating(fx)) {
-    // Stream: the whole platform when it is readable, else the frame spectateTarget picked.
+    // Stream: the whole platform when it is readable (zooming in on the finale), else the frame
+    // spectateTarget picked.
     const frame = short / (2 * Math.max(150, specFrame.r));
-    z = fitAll >= 0.8 ? Math.max(fitAll, Math.min(frame, 1.5)) : clamp(frame, Math.max(fitAll, 0.55), 1.5);
+    z = fitAll >= 0.75 ? (specFrame.close ? clamp(frame, fitAll, 1.4) : fitAll) : clamp(frame, Math.max(fitAll, 0.55), 1.4);
   } else {
-    z = clamp(Math.max(fitAll, Math.min(W, H) / 640), 0.5, 1.4);
+    const ghost = stateOf(latest[fx.me!]) !== ALIVE;
+    z = clamp(Math.max(fitAll, Math.min(W, H) / (ghost ? 760 : 640)), 0.45, 1.4);
   }
   zoomNow = zoomNow ? damp(zoomNow, z, 3, fx.dt) : z;
   fx.camera.zoom = zoomNow;
@@ -167,7 +173,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.save();
   shapePath(ctx, R);
   ctx.clip();
-  ctx.strokeStyle = shrinking ? `rgba(220,40,20,${0.28 + 0.15 * pulse(t, 0.6)})` : "rgba(200,60,30,0.22)";
+  ctx.strokeStyle = shrinking ? `rgba(225,45,20,${0.34 + 0.16 * pulse(t, 0.6)})` : "rgba(215,60,30,0.3)";
   ctx.lineWidth = (config.ghostReach + config.playerR) * 2;
   shapePath(ctx, R);
   ctx.stroke();
@@ -237,6 +243,14 @@ function drawAlive(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (speed > config.walkSpeed + 1.5) tr.push(e.x, e.y); else tr.shrink();
   tr.draw(ctx, { color, width: r * 1.6, alpha: 0.45, additive: false });
 
+  // You: a pulsing white ground ring.
+  if (e.id === fx.me) {
+    ctx.strokeStyle = `rgba(255,255,255,${0.35 + 0.3 * pulse(fx.time, 1.2)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(e.x, e.y + 4, r * 1.6, r * 1.25, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   // Shadow
   ctx.fillStyle = "rgba(60,30,10,0.35)";
   ctx.beginPath();
@@ -324,7 +338,7 @@ function drawAlive(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   }
   // Winner's crown during results.
   const rd = roundData();
-  if (rd.phase === "results" && rd.winner === e.id) drawCrown(ctx, e.x, e.y - r - 6 + Math.sin(fx.time * 5) * 2, 1);
+  if (rd.phase === "results" && rd.winner === e.id) drawCrown(ctx, e.x, e.y - r - 24 + Math.sin(fx.time * 5) * 2, 1);
 }
 
 function drawCrown(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
@@ -431,7 +445,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
 
 export function nameStyle(e: Entity, _name: string, fx: Fx): NameStyle {
   const s = stateOf(e);
-  if (s === GHOST) return { color: "#ffc58a", alpha: 0.55, size: 11, dy: 2 };
+  if (s === GHOST) return { color: "#fff0b0", alpha: 0.85, size: 11, dy: 2 };
   if (s === FALLING) return { color: "#ffd0a0", alpha: 0.4, size: 11 };
   const me = e.id === fx.me;
   return { color: me ? "#ffffff" : "#fff6e0", alpha: 1, size: me ? 14 : 12, dy: num(dataOf(e).c, 0) > 0 ? -12 : -2 };
@@ -440,6 +454,8 @@ export function nameStyle(e: Entity, _name: string, fx: Fx): NameStyle {
 // --- snapshot effects ---------------------------------------------------------------------------------------
 
 function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size = 18): void {
+  // One popup per spot: both sides of a collision report the same hit.
+  if (popups.some((p) => p.text === text && fx.time - p.t0 < 0.3 && Math.hypot(p.x - x, p.y - y) < 60)) return;
   popups.push({ x, y, text, color, t0: fx.time, life, size });
   if (popups.length > 30) popups.shift();
 }
@@ -546,27 +562,30 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
   const rd = roundData();
   const alive = list.filter((e) => isPlayer(e) && stateOf(e) === ALIVE);
   const R = radiusNow();
+  const whole = fitAllZoom(fx) >= 0.75; // small platform: keep all of it in view, lean toward the action
+  const aim = (x: number, y: number, r: number, close: boolean, focus?: string) => {
+    specFrame = { x, y, r, close };
+    if (whole && !close) return { x: CX + (x - CX) * 0.3, y: CY + (y - CY) * 0.3, focus };
+    return { x, y, focus };
+  };
   if (rd.phase === "results") {
     const w = list.find((e) => e.id === rd.winner);
-    if (w) { specFrame = { x: w.x, y: w.y, r: 170 }; return { x: w.x, y: w.y, focus: w.id }; }
-    specFrame = { x: CX, y: CY, r: R + 40 };
-    return { x: CX, y: CY };
+    if (w) return aim(w.x, w.y - 40, 230, true, w.id);
+    return aim(CX, CY, R + 40, false);
   }
-  if (!alive.length) { specFrame = { x: CX, y: CY, r: R + 60 }; return { x: CX, y: CY }; }
+  if (!alive.length) return aim(CX, CY, R + 60, false);
   if (alive.length <= 3 || num(rd.ticksLeft, 9999) <= 10 * HZ) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of alive) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
-    const x = (x0 + x1) / 2, y = (y0 + y1) / 2;
-    specFrame = { x, y, r: Math.max(200, Math.hypot(x1 - x0, y1 - y0) / 2 + 110) };
-    return { x, y, focus: alive.length === 1 ? alive[0].id : undefined };
+    const r = Math.max(230, Math.hypot(x1 - x0, y1 - y0) / 2 + 130);
+    return aim((x0 + x1) / 2, (y0 + y1) / 2, r, true, alive.length === 1 ? alive[0].id : undefined);
   }
   if (lastBig && fx.time - lastBig.t < 1.5) {
     const e = list.find((o) => o.id === lastBig!.id);
     const x = e ? (e.x + lastBig.x) / 2 : lastBig.x, y = e ? (e.y + lastBig.y) / 2 : lastBig.y;
-    specFrame = { x, y, r: 260 };
-    return { x, y, focus: lastBig.id };
+    return aim(x, y, 280, false, lastBig.id);
   }
-  // Biggest cluster: the living player with the most living neighbours within 200 px.
+  // Biggest cluster: the living player with the most living neighbours within 200 px (sticky).
   const count = (p: Entity) => alive.filter((o) => Math.hypot(o.x - p.x, o.y - p.y) < 200).length;
   let best = alive.find((p) => p.id === specFocus) ?? alive[0];
   let bc = count(best);
@@ -574,8 +593,7 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
   specFocus = best.id;
   let sx = 0, sy = 0, n = 0;
   for (const o of alive) if (Math.hypot(o.x - best.x, o.y - best.y) < 200) { sx += o.x; sy += o.y; n++; }
-  specFrame = { x: sx / n, y: sy / n, r: 280 };
-  return { x: sx / n, y: sy / n, focus: best.id };
+  return aim(sx / n, sy / n, 300, false, best.id);
 }
 
 // --- HUD -----------------------------------------------------------------------------------------------------
@@ -608,7 +626,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.globalAlpha = 1;
 
   // Timer + living count (top centre).
-  const py = narrow ? 34 : 8;
+  const py = narrow ? 58 : 8;
   const secs = Math.max(0, Math.ceil(num(rd.ticksLeft, 0) / HZ));
   const shrinking = play && num(rd.ticksLeft, 0) < config.shrinkSeconds * HZ;
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "RESULTS";
@@ -712,7 +730,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fillRect(-5, -3, 10, 6);
       ctx.restore();
     }
-    const by = H * (narrow ? 0.3 : 0.22);
+    const by = H * (narrow ? 0.27 : 0.2);
     const s = 1 + Math.max(0, 0.4 - t) * 1.5;
     if (wid) {
       drawCrown(ctx, W / 2, by - 34 * s, 2 * s);
@@ -726,8 +744,11 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.font = `bold ${narrow ? 28 : 40}px system-ui, sans-serif`;
       outlined(ctx, "Nobody wins!", W / 2, by, "#ffe14a", 7);
     }
-    const rows = ranked.slice(0, 5);
-    const bw = Math.min(W - 24, 320), bx = W / 2 - bw / 2, ty = by + (narrow ? 64 : 80);
+    // The table sits off-centre: the camera shows the winner (with its crown) in the middle.
+    const rows = ranked.slice(0, narrow ? 3 : 5);
+    const bw = Math.min(W - 24, narrow ? 300 : 280);
+    const bx = narrow ? W / 2 - bw / 2 : W - bw - 16;
+    const ty = narrow ? H * 0.6 : 84;
     panel(ctx, bx, ty, bw, 30 + rows.length * 24, 0.6);
     ctx.font = "bold 11px system-ui, sans-serif";
     ctx.fillStyle = "rgba(255,230,200,0.7)";
@@ -748,9 +769,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fillText(String(ko(p)), bx + bw - 14, y);
     });
     ctx.textAlign = "center";
-    ctx.font = "14px system-ui, sans-serif";
-    ctx.fillStyle = "rgba(255,240,220,0.85)";
-    ctx.fillText(`next round in ${secs}…`, W / 2, ty + 46 + rows.length * 24);
+    ctx.font = "bold 14px system-ui, sans-serif";
+    outlined(ctx, `next round in ${secs}…`, narrow ? W / 2 : bx + bw / 2, ty + 48 + rows.length * 24, "#fff0dc", 4);
   }
   ctx.restore();
 }

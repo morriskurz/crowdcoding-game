@@ -8,7 +8,7 @@ export const config = {
   arena: 1600, // px, width = height
   // Platform radius at round start = platformBase + platformPerPlayer * sqrt(players), capped.
   platformBase: 130,
-  platformPerPlayer: 52,
+  platformPerPlayer: 58,
   platformMax: 640,
   shrinkSeconds: 30, // the platform shrinks steadily during the last this many seconds
   shrinkTo: 0.4, // ... down to this share of its start radius
@@ -19,7 +19,7 @@ export const config = {
   walkSpeed: 5.2, // px/tick top walking speed
   walkAccel: 1.5, // px/tick² toward the stick direction (reversing is snappy)
   walkFriction: 0.6, // px/tick² slow-down with the stick released (a little slide)
-  knockDrag: 0.11, // share of speed lost per tick while faster than walking (flying after a hit)
+  knockDrag: 0.13, // share of speed lost per tick while faster than walking (flying after a hit)
   airControl: 0.25, // px/tick² of steering while flying
   stickDeadZone: 0.2,
 
@@ -27,15 +27,15 @@ export const config = {
   chargeMin: 2, // ticks: a tap still gives the shortest dash
   chargeMax: 15, // ticks (1 s) for the strongest dash
   chargeWalk: 0.4, // walking speed share while charging (the risk of charging)
-  dashMin: 12, // px/tick at the shortest charge
-  dashMax: 25, // px/tick at full charge
+  dashMin: 10, // px/tick at the shortest charge
+  dashMax: 23, // px/tick at full charge
   dashTicks: 5, // ticks a dash counts as "dashing" (low drag, extra push on hits)
   dashDrag: 0.04,
   dashCooldown: 9, // ticks after a dash before the next charge can start
 
   // Collisions (equal masses; push = approach speed along the contact normal)
   bumpBounce: 0.25, // restitution for slow bumps (walking players shove softly)
-  dashBounce: 1.15, // restitution for fast impacts (rams: big transfers, dashers bounce)
+  dashBounce: 1.05, // restitution for fast impacts (rams: big transfers, dashers bounce)
   hitMin: 4, // px/tick of transferred push that counts as a hit (credit + juice)
   creditTicks: 45, // a fall within 3 s of a hit is credited to the hitter
 
