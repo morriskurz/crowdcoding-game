@@ -6,5 +6,40 @@
     "The torch holder's next knockout of another player scores twice the points it would otherwise score and doubles the holder's chain length, then the torch is used up",
     "Torches on the floor are clearly visible flames with a shrinking timer, a torch holder wears a visible flame until the torch is used, and the after clip shows torches on the field and players carrying one"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "When a bomb chain goes off, a torch pickup appears on the cell of the chain's first bomb (at most 3 torches lie on the field at once) and disappears after 6 s if nobody takes it",
+          "met": true,
+          "evidence": "after/shot-3 shows 3 torches on the floor with timer rings; rules.ts dropTorch/agePickups (torchMax 3, torchTicks 90); rules.test.ts 'chain torch' tests for first-bomb cell, torchMax and expiry pass"
+        },
+        {
+          "text": "A living player who walks onto a torch takes it: they hold the maximum number of bombs immediately and any running extra-bomb countdown ends",
+          "met": true,
+          "evidence": "rules.ts pickup loop sets bombs=maxBombsHeld, extraIn=0, torch=true; rules.test.ts 'walking onto it gives max bombs and a lit torch' passes. A torch cannot be taken while a blast still burns on its cell"
+        },
+        {
+          "text": "The torch holder's next knockout of another player scores twice the points it would otherwise score and doubles the holder's chain length, then the torch is used up",
+          "met": true,
+          "evidence": "rules.ts knockOut applies torchKoFactor, then recordChain(chain*2, minimum 1) and clears torch; tests around rules.test.ts:999-1049 pass (leader bounty is not doubled; a chain of 0 becomes 1)"
+        },
+        {
+          "text": "Torches on the floor are clearly visible flames with a shrinking timer, a torch holder wears a visible flame until the torch is used, and the after clip shows torches on the field and players carrying one",
+          "met": true,
+          "evidence": "after/shot-3: 3 flame torches in gold timer rings and holders with a flame and x2 label (bottom left, bottom right, upper middle); after/shot-2: 2 torches on the field; before shots have none"
+        }
+      ],
+      "findings": [
+        "Minor: a held torch's flame and x2 are partly covered by the '1 chain' label on crowded players (after/shot-3, upper middle); in packages/games/bomber-20261101/assets.ts draw drawHeldTorch above those labels or offset it further",
+        "Minor: every single bomb counts as a chain, so torches are very common (3 on the field by 2:50); if they should feel special, drop them in rules.ts only for chains of 2 or more, or lower torchMax in config.ts (would need the criteria reworded)"
+      ],
+      "packagesTree": "266ae9d24d799e30b51da6aaeae0d922cc8c34e6+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-23T23:35:28.134Z"
+    }
+  ]
 }
