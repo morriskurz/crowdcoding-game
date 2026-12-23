@@ -1,76 +1,45 @@
 [
   {
     "id": "t1",
-    "title": "config: extra bomb delay and max bombs held",
+    "title": "config: sinking ring timing, max rings, shove",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 5,
-    "actualMin": 1.3,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.3
-      }
-    ]
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: earn a second bomb 20 s after a blast, max 2 + tests",
+    "title": "rules: outer ring warns, sinks to water and drowns players + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 4.9,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.9
-      }
-    ]
+    "done": false
   },
   {
     "id": "t3",
-    "title": "assets: bomb pips above each player's head",
+    "title": "rules: blast shockwave shoves players; shoved into water credits bomber, chain +1 + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 20,
+    "done": false
+  },
+  {
+    "id": "t4",
+    "title": "assets: water tiles, flashing sink warning, drowning splash",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 4.8,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.8
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "config: correct the bombsPerPlayer comment",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 3,
-    "actualMin": 0.9,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 0.9
-      }
-    ]
+    "done": false
   }
 ]
