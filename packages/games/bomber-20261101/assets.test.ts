@@ -497,3 +497,112 @@ describe("sinking rings", () => {
     expect(lines(0).n).toBe(0);
   });
 });
+
+describe("chain leader", () => {
+  const RED = "#ff2d2d";
+  const ARC = "#ffe3ea";
+  type Arc = { r: number; from: number; to: number; style: string; alpha: number };
+
+  /** Records texts and every stroked arc with its colour and alpha. */
+  function recCtx() {
+    const texts: { s: string; y: number; style: string }[] = [];
+    const arcs: Arc[] = [];
+    let cur: Omit<Arc, "style" | "alpha"> | null = null;
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "beginPath") return () => { cur = null; };
+        if (prop === "arc") return (_x: number, _y: number, r: number, from: number, to: number) => { cur = { r, from, to }; };
+        if (prop === "stroke") return () => { if (cur) arcs.push({ ...cur, style: String(t.strokeStyle), alpha: Number(t.globalAlpha) }); };
+        if (prop === "fillText") return (s: string, _x: number, y: number) => { texts.push({ s, y, style: String(t.fillStyle) }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, texts, arcs };
+  }
+
+  const player = (data: Record<string, unknown>) => ent("a", "player", data);
+  function draw(data: Record<string, unknown>, time = 1) {
+    const c = recCtx();
+    drawEntity(c.ctx, player(data), mockFx(time));
+    return c;
+  }
+  /** Popups and sounds after player "a" went from one state to the next. */
+  function change(from: Record<string, unknown>, to: Record<string, unknown>, time: number, me = "") {
+    const fx = mockFx(time);
+    fx.me = me;
+    onSnapshot({ round: roundEnt(), a: player(from) }, { round: roundEnt(), a: player(to) }, fx);
+    const c = recCtx();
+    drawOverlay(c.ctx, fx);
+    return { texts: c.texts, sounds: fx.sfx.play.mock.calls.map(([n]: any[]) => n) };
+  }
+  const find = (texts: { s: string; y: number }[], part: string) => texts.find((t) => t.s.includes(part));
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("draws the red ring around the leader only", () => {
+    const red = draw({ lead: true }).arcs.filter((a) => a.style === RED);
+    expect(red.some((a) => a.r >= 14 + 5 && a.r <= 14 + 8 && a.alpha === 1)).toBe(true);
+    expect(draw({ lead: false, chain: 3, bonus: 20, mult: 90 }).arcs.filter((a) => a.style === RED)).toHaveLength(0);
+    expect(draw({}).arcs.filter((a) => a.style === RED)).toHaveLength(0);
+  });
+
+  it("fades the ring on a ghost leader", () => {
+    const red = draw({ lead: true, dead: true }).arcs.filter((a) => a.style === RED);
+    expect(red.length).toBeGreaterThan(0);
+    expect(Math.max(...red.map((a) => a.alpha))).toBeCloseTo(0.35);
+  });
+
+  it("fills the progress arc clockwise from the top with the time as leader", () => {
+    const arc = (leadTicks: number) => draw({ lead: true, leadTicks }).arcs.find((a) => a.style === ARC);
+    expect(arc(0)).toBeUndefined();
+    const third = arc(config.leaderUnhitTicks / 3)!;
+    expect(third.from).toBeCloseTo(-Math.PI / 2);
+    expect(third.to - third.from).toBeCloseTo((Math.PI * 2) / 3);
+    const over = arc(config.leaderUnhitTicks * 2)!;
+    expect(over.to - over.from).toBeCloseTo(Math.PI * 2);
+  });
+
+  it("shows the x2 badge only while the hunt multiplier runs", () => {
+    const badge = (hunt: number) => draw({ hunt }).texts.find((t) => t.s === "x2");
+    expect(badge(config.leaderHuntTicks)?.style).toBe(RED);
+    expect(badge(1)).toBeDefined();
+    expect(badge(0)).toBeUndefined();
+  });
+
+  it("pops up the leader bounty when bountySeq rises, clear of the KO and chain popups", () => {
+    const from = { bountySeq: 0, ko: 0, chainSeq: 0, score: 0 };
+    const hit = change(from, { bountySeq: 1, ko: 1, chainSeq: 1, chain: 2, score: 6 }, 3000, "a");
+    const bounty = find(hit.texts, "+5 LEADER KO! x2")!;
+    expect(bounty).toBeDefined();
+    expect(find(hit.texts, "+1 KO")!.y - bounty.y).toBeGreaterThanOrEqual(24);
+    expect(find(hit.texts, "2 chain")!.y - bounty.y).toBeGreaterThanOrEqual(24);
+    expect(hit.sounds).toContain("powerup");
+    const plain = change(from, { ...from, ko: 1, score: 1 }, 3010, "a");
+    expect(find(plain.texts, "LEADER KO")).toBeUndefined();
+    expect(plain.sounds).not.toContain("powerup");
+  });
+
+  it("pops up the survival bonus when unhitSeq rises, not as a multiplied knockout", () => {
+    const from = { unhitSeq: 1, score: 4, mult: 60 };
+    const paid = change(from, { unhitSeq: 2, score: 6, mult: 59 }, 3020);
+    expect(find(paid.texts, "+2 UNTOUCHED")).toBeDefined();
+    expect(find(paid.texts, "x1.5")).toBeUndefined();
+    expect(find(change(from, from, 3030).texts, "UNTOUCHED")).toBeUndefined();
+  });
+
+  it("marks the leader on the scoreboard", () => {
+    const marks = (lead: boolean) => {
+      onSnapshot(null, { round: roundEnt(), a: player({ lead }) }, mockFx(3040));
+      const c = recCtx();
+      drawOverlay(c.ctx, mockFx(3040));
+      return c.arcs.filter((a) => a.style === RED).length;
+    };
+    expect(marks(true)).toBe(1);
+    expect(marks(false)).toBe(0);
+  });
+});

@@ -1,7 +1,7 @@
 [
   {
     "id": "t1",
-    "title": "config: sinking ring timing, max rings, shove",
+    "title": "config: leader bounty, 2x hunt multiplier and un-hit bonus numbers",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
@@ -19,77 +19,39 @@
   },
   {
     "id": "t2",
-    "title": "rules: outer ring warns, sinks to water and drowns players + tests",
+    "title": "rules: chain leader flag, bounty on leader knockout, 2x score for 10 s, +2 after 45 s un-hit + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 2.7,
+    "actualMin": 2.5,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.7
+        "minutes": 2.5
       }
     ]
   },
   {
     "id": "t3",
-    "title": "rules: blast shockwave shoves players; shoved into water credits bomber, chain +1 + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 20,
-    "actualMin": 2.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.7
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: water tiles, flashing sink warning, drowning splash",
+    "title": "assets: red ring on the leader, bounty/bonus popups, x2 marker",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 5.5,
+    "actualMin": 4,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 5.5
-      }
-    ]
-  },
-  {
-    "id": "t5",
-    "title": "assets: mark the next ring to sink for the whole countdown (blue wash + foam line)",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 4.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.4
+        "minutes": 4
       }
     ]
   }

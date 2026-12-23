@@ -1113,8 +1113,158 @@ describe("shockwave", () => {
   });
 });
 
+describe("chain leader", () => {
+  const { leaderBountyPoints, leaderHuntFactor, leaderHuntTicks, leaderUnhitTicks, leaderUnhitPoints }: Record<string, number> = config;
+  const data = (w: World, id: string) => pl(w, id).data;
+  const leaders = (w: World) => bodies<PlayerData>(w, "player").filter((p) => p.data.lead).map((p) => p.id);
+
+  /** Four players apart from each other, with the given chains; one tick later the leader is known. */
+  function field(chains: Record<string, number>): World {
+    const w = arena({ a: [3, 3], b: [11, 3], c: [3, 9], d: [11, 9] });
+    noSink(w);
+    for (const [id, n] of Object.entries(chains)) data(w, id).chain = n;
+    tick(w);
+    return w;
+  }
+
+  /** The victim, alive and unprotected at (7,7), burns in a one-cell blast of `owner` for one tick. */
+  function hit(w: World, victim: string, owner: string): void {
+    put(w, victim, 7, 7);
+    data(w, victim).dead = false;
+    const deaths = data(w, victim).deaths;
+    spawn<BlastData>(w, { kind: "blast", x: centre(7), y: centre(7), r: 1, data: { owner, ticksLeft: 2, cx: 7, cy: 7, up: 0, down: 0, left: 0, right: 0 } });
+    tick(w);
+    expect(data(w, victim).deaths).toBe(deaths + 1);
+  }
+
+  it("is the longest chain's holder alone; a tie does not steal the lead, a longer chain does", () => {
+    const w = field({});
+    expect(leaders(w)).toEqual([]); // no chain, no leader
+    data(w, "b").chain = 2;
+    data(w, "c").chain = 1;
+    tick(w, {}, 5);
+    expect(leaders(w)).toEqual(["b"]);
+    expect(data(w, "b").leadTicks).toBe(5);
+    data(w, "a").chain = 2; // comes before b in player order
+    tick(w);
+    expect(leaders(w)).toEqual(["b"]);
+    data(w, "c").chain = 3;
+    tick(w);
+    expect(leaders(w)).toEqual(["c"]);
+    expect([data(w, "b").leadTicks, data(w, "c").leadTicks]).toEqual([0, 1]);
+    data(w, "c").chain = 1; // a shorter new chain: the first of the tied players takes over
+    tick(w);
+    expect(leaders(w)).toEqual(["a"]);
+  });
+
+  it("a finished chain takes the lead in the tick it goes off", () => {
+    const w = field({});
+    tick(w, { a: bomb });
+    put(w, "a", 7, 7);
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    expect(leaders(w)).toEqual(["a"]);
+  });
+
+  it("knocking the leader out pays the bounty and starts the hunt; the lead passes on", () => {
+    const w = field({ a: 6, b: 2 });
+    Object.assign(data(w, "a"), { bonus: 30 });
+    Object.assign(data(w, "c"), { bonus: 20, mult: 50 });
+    hit(w, "a", "c");
+    const c = data(w, "c"), a = data(w, "a");
+    // Normal points with bonus and chain multiplier, not doubled by the hunt that just began.
+    expect(c.score).toBeCloseTo(1.2 * config.chainMultFactor + leaderBountyPoints, 9);
+    expect([c.ko, c.hunt, c.bountySeq]).toEqual([1, leaderHuntTicks, 1]);
+    expect([a.chain, a.bonus, a.lead, a.leadTicks]).toEqual([0, 0, false, 0]);
+    expect(leaders(w)).toEqual(["b"]);
+  });
+
+  it("shoving the leader into the sea pays the bounty too", () => {
+    const w = arena({ a: [5, 5], v: [8, 5] });
+    data(w, "v").chain = 4;
+    tick(w, { a: bomb });
+    put(w, "a", 9, 9);
+    setTile(w, 9, 5, WATER);
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    expect([data(w, "v").drowned, data(w, "v").chain]).toEqual([true, 0]);
+    expect([data(w, "a").score, data(w, "a").bountySeq, data(w, "a").lead]).toEqual([1 + leaderBountyPoints, 1, true]);
+  });
+
+  it("knockouts score double during the hunt, on top of the other multipliers, and 1x after it", () => {
+    const w = field({ a: 6 });
+    hit(w, "a", "c");
+    const c = data(w, "c");
+    const gain = (victim: string) => { const s = c.score; hit(w, victim, "c"); return c.score - s; };
+    expect(leaders(w)).toEqual([]);
+    expect(gain("b")).toBe(leaderHuntFactor);
+    expect([c.hunt, c.bountySeq]).toEqual([leaderHuntTicks - 1, 1]); // no second bounty
+    Object.assign(c, { bonus: 20, mult: 2 });
+    expect(gain("d")).toBeCloseTo(1.2 * config.chainMultFactor * leaderHuntFactor, 9);
+    Object.assign(c, { bonus: 0, mult: 0 });
+    tick(w, {}, leaderHuntTicks - 3);
+    expect(c.hunt).toBe(1);
+    tick(w);
+    expect(c.hunt).toBe(0);
+    expect(gain("b")).toBe(1);
+  });
+
+  it("the hunt runs down while its owner is a ghost", () => {
+    const w = field({ a: 6 });
+    hit(w, "a", "c");
+    hit(w, "c", "c");
+    tick(w, {}, 9);
+    expect([data(w, "c").dead, data(w, "c").hunt]).toEqual([true, leaderHuntTicks - 10]);
+  });
+
+  it("a leader who blows themselves up or drowns loses the chain; nobody gets the bounty", () => {
+    const own = field({ a: 6 });
+    hit(own, "a", "a");
+    const sea = field({ a: 6 });
+    put(sea, "a", 1, 5);
+    rd(sea).sinkIn = 1;
+    tick(sea);
+    expect(data(sea, "a").drowned).toBe(true);
+    for (const w of [own, sea]) {
+      const a = data(w, "a");
+      expect([a.dead, a.chain, a.bonus, a.lead, a.leadTicks]).toEqual([true, 0, 0, false, 0]);
+      for (const p of bodies<PlayerData>(w, "player")) expect([p.data.score, p.data.hunt, p.data.bountySeq]).toEqual([0, 0, 0]);
+    }
+  });
+
+  it("every 45 s without a knockout pay the leader; a knockout restarts the count", () => {
+    const w = field({ a: 6 }); // the first tick as leader
+    const a = data(w, "a");
+    tick(w, {}, leaderUnhitTicks - 2);
+    expect([a.score, a.unhitSeq, a.leadTicks]).toEqual([0, 0, leaderUnhitTicks - 1]);
+    tick(w);
+    expect([a.score, a.unhitSeq, a.leadTicks]).toEqual([leaderUnhitPoints, 1, 0]);
+    tick(w, {}, leaderUnhitTicks);
+    expect([a.score, a.unhitSeq, a.leadTicks]).toEqual([2 * leaderUnhitPoints, 2, 0]);
+    tick(w, {}, 600);
+    hit(w, "a", "a");
+    expect(a.leadTicks).toBe(0);
+    a.chain = 6; // leads again
+    tick(w, {}, leaderUnhitTicks - 1);
+    expect([a.lead, a.unhitSeq]).toEqual([true, 2]);
+    tick(w);
+    expect([a.score, a.unhitSeq]).toEqual([3 * leaderUnhitPoints, 3]);
+  });
+
+  it("a new round starts without leader or hunt", () => {
+    const w = field({ a: 6, b: 2 });
+    hit(w, "a", "c");
+    expect([data(w, "b").lead, data(w, "c").hunt]).toEqual([true, leaderHuntTicks]);
+    rd(w).ticksLeft = 1;
+    tick(w, {}, 1 + config.resultsSeconds * config.tickHz);
+    expect(rd(w).round).toBe(2);
+    expect(leaders(w)).toEqual([]);
+    expect([data(w, "b").leadTicks, data(w, "c").hunt]).toEqual([0, 0]);
+  });
+});
+
 describe("bots and determinism", () => {
-  function botRun(seed: number, ticks: number): World {
+  function botRun(seed: number, ticks: number, each: (w: World) => void = () => {}): World {
     const w = createWorld(seed);
     rules.init!(w);
     for (let i = 1; i <= 8; i++) joinPlayer(w, rules, `bot:${i}`, `bot${i}`);
@@ -1122,12 +1272,28 @@ describe("bots and determinism", () => {
       const inputs: Record<string, Input> = {};
       for (let i = 1; i <= 8; i++) inputs[`bot:${i}`] = rules.bot!(w, `bot:${i}`, i);
       runTick(w, rules, inputs);
+      each(w);
     }
     return w;
   }
 
   it("same seed and inputs give the same world", () => {
     expect(JSON.stringify(botRun(9, 600))).toBe(JSON.stringify(botRun(9, 600)));
+  });
+
+  it("at most one leader at any tick, always with the longest chain", () => {
+    let led = 0;
+    const holders = new Set<string>();
+    botRun(9, 1500, (w) => {
+      const all = bodies<PlayerData>(w, "player");
+      const max = Math.max(...all.map((p) => p.data.chain));
+      const leaders = all.filter((p) => p.data.lead);
+      expect({ tick: w.tick, leaders: leaders.length }).toEqual({ tick: w.tick, leaders: max >= 1 ? 1 : 0 });
+      for (const p of all) if (!p.data.lead) expect(p.data.leadTicks).toBe(0);
+      for (const p of leaders) { expect(p.data.chain).toBe(max); holders.add(p.id); led++; }
+    });
+    expect(led).toBeGreaterThan(100);
+    expect(holders.size).toBeGreaterThan(1); // the lead changes hands
   });
 
   it("every bot gets moving within 3 s of joining, whatever the seed", () => {

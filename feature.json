@@ -1,9 +1,9 @@
 {
-  "id": "34",
-  "spec": "Every 25s, after a 3s warning, the current outermost tile ring sinks permanently and drowns anyone standing on it. A player shoved in by a blast credits the bomber with the drowning and extends that bomber's chain count by 1.",
+  "id": "35",
+  "spec": "The player with the longest chain wears a red ring. Knocking out that leader gives the knocker +5 pts and 2x score for 10s and resets that chain. The leader earns +2 after 45s un-hit.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/34-bomber-20261101",
+  "branch": "f/35-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-23T22:03:24.479Z"
+  "updatedAt": "2026-12-23T22:41:07.031Z"
 }
