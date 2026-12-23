@@ -1,7 +1,7 @@
 import { clamp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { SPEED_PICKUP } from "./rules.js";
+import { ringOf, SHOVE_TICKS, SPEED_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -10,6 +10,12 @@ const SPEED_COLOR = "#35e0ff";
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
 const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
+const WATER_COLOR = "#1d5fa8";
+const WARN_COLOR = "#ff3d14";
+const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
+const DOOMED_FOAM = "#ffffff";
+const FOAM_W = 4; // px
+const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
   width: COLS * C,
@@ -28,6 +34,9 @@ const liveBombs = new Map<string, number>(); // bombs on the field by owner id, 
 let leader: string | null = null;
 let flashStart = -Infinity;
 const chainHits: Array<{ killer: string; t: number }> = [];
+let latestAt = 0; // fx.time of the last snapshot
+const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
+const splashStart = new Map<string, number>(); // fx.time each drowned player hit the water
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -107,15 +116,128 @@ function drawBrick(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   ctx.fillRect(x + 2, y + 2, C - 4, 2);
 }
 
+/** The sea: one flat colour, a slow swell per cell and two drifting wave strokes per cell. */
+function drawWater(ctx: CanvasRenderingContext2D, cells: ReadonlyArray<readonly [number, number]>, time: number): void {
+  ctx.fillStyle = WATER_COLOR;
+  for (const [cx, cy] of cells) ctx.fillRect(cx * C, cy * C, C + 1, C + 1); // overlap: no seams (the sand covers the rest)
+  ctx.save();
+  ctx.fillStyle = "#4a97dc";
+  for (const [cx, cy] of cells) {
+    ctx.globalAlpha = 0.13 + 0.13 * Math.sin(time * 1.3 + cx * 0.9 + cy * 1.4);
+    ctx.fillRect(cx * C, cy * C, C, C);
+  }
+  ctx.globalAlpha = 0.6;
+  ctx.strokeStyle = "#a9d8ff";
+  ctx.lineWidth = 2;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (const [cx, cy] of cells) {
+    for (let k = 0; k < 2; k++) {
+      const x = cx * C + 6 + k * 13 + Math.sin(time * 1.1 + cy * 1.7 + k * 2.4) * 4;
+      const y = cy * C + 12 + k * 17 + Math.sin(time * 1.7 + cx * 1.3 + k) * 2;
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + 3.5, y - 5, x + 7, y);
+      ctx.quadraticCurveTo(x + 10.5, y + 4, x + 14, y);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Outline of the island: sand on the rim of each land cell next to water, foam lapping at it from the sea. */
+function drawShore(ctx: CanvasRenderingContext2D, tiles: string, time: number): void {
+  const foam = 3 + Math.sin(time * 2.2);
+  const water = (cx: number, cy: number) => cx >= 0 && cy >= 0 && cx < COLS && cy < ROWS && tiles[cy * COLS + cx] === WATER;
+  for (const [color, from, to] of [["#f1dfa9", -4, 0], ["rgba(236,250,255,0.85)", 0, foam]] as const) {
+    ctx.fillStyle = color; // from..to: px from the coast line, negative = on land
+    const w = to - from;
+    for (let cy = 0; cy < ROWS; cy++) {
+      for (let cx = 0; cx < COLS; cx++) {
+        if (water(cx, cy)) continue;
+        const x = cx * C, y = cy * C;
+        if (water(cx, cy - 1)) ctx.fillRect(x, y - to, C, w);
+        if (water(cx, cy + 1)) ctx.fillRect(x, y + C + from, C, w);
+        if (water(cx - 1, cy)) ctx.fillRect(x - to, y, w, C);
+        if (water(cx + 1, cy)) ctx.fillRect(x + C + from, y, w, C);
+      }
+    }
+  }
+}
+
+/** The round as the rules see it, or null outside play (nothing sinks during results). */
+function playing(): RoundData | null {
+  const rd = dataOf(latest["round"]);
+  return rd.phase === "play" ? (rd as unknown as RoundData) : null;
+}
+
+/** The ring that sinks next, during the whole countdown, or -1 (all sunk, or no play). */
+function nextRing(): number {
+  const rd = playing();
+  return rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0 ? rd.sunk + 1 : -1;
+}
+
+/** Whether a cell goes under when `ring` sinks. The first sink takes the border along. */
+function sinksWith(cx: number, cy: number, ring: number): boolean {
+  const at = ringOf(cx, cy);
+  return at === ring || (ring === 1 && at === 0);
+}
+
+/** Water-blue wash with a slow swell over everything that sinks next. */
+function drawDoomedRing(ctx: CanvasRenderingContext2D, ring: number, time: number): void {
+  ctx.save();
+  ctx.fillStyle = DOOMED_COLOR;
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      if (!sinksWith(cx, cy, ring)) continue;
+      ctx.globalAlpha = 0.37 + 0.05 * Math.sin(time * 1.3 + (cx + cy) * 0.7);
+      ctx.fillRect(cx * C, cy * C, C, C);
+    }
+  }
+  ctx.restore();
+}
+
+/** White foam line on the doomed side of the border to the land that stays. */
+function drawDoomedFoam(ctx: CanvasRenderingContext2D, ring: number): void {
+  const x0 = (ring + 1) * C - FOAM_W, y0 = x0;
+  const w = COLS * C - 2 * x0, h = ROWS * C - 2 * y0;
+  ctx.fillStyle = DOOMED_FOAM;
+  ctx.fillRect(x0, y0, w, FOAM_W);
+  ctx.fillRect(x0, y0 + h - FOAM_W, w, FOAM_W);
+  ctx.fillRect(x0, y0 + FOAM_W, FOAM_W, h - 2 * FOAM_W);
+  ctx.fillRect(x0 + w - FOAM_W, y0 + FOAM_W, FOAM_W, h - 2 * FOAM_W);
+}
+
+/** Flashes the ring about to sink, 3 times a second and faster in the last one. */
+function drawSinkWarning(ctx: CanvasRenderingContext2D, time: number): void {
+  const rd = playing();
+  const ring = rd ? warnedRing(rd) : -1;
+  if (!rd || ring < 0) return;
+  // Seconds into the warning, smooth between snapshots.
+  const t = (config.sinkWarnTicks - rd.sinkIn) / config.tickHz + clamp(time - latestAt, 0, 1 / config.tickHz);
+  const calm = config.sinkWarnTicks / config.tickHz - 1;
+  const flashes = t < calm ? t * 3 : calm * 3 + (t - calm) * 4.5;
+  ctx.save();
+  ctx.globalAlpha = 0.425 - 0.175 * Math.cos(flashes * Math.PI * 2);
+  ctx.fillStyle = WARN_COLOR;
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      if (sinksWith(cx, cy, ring)) ctx.fillRect(cx * C, cy * C, C, C);
+    }
+  }
+  ctx.restore();
+}
+
 export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   // Fit the whole arena on screen, leaving room for the HUD at the top.
   fx.camera.zoom = clamp(Math.min(fx.camera.viewW / (scene.width + 24), (fx.camera.viewH - 90) / (scene.height + 24)), 0.4, 3);
   const tiles = tilesOf(latest["round"]);
+  const sea: Array<[number, number]> = [];
   for (let cy = 0; cy < ROWS; cy++) {
     for (let cx = 0; cx < COLS; cx++) {
       const x = cx * C, y = cy * C;
       const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0) ? "#" : ".";
-      if (t === "#") drawWall(ctx, x, y, cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1);
+      if (t === WATER) sea.push([cx, cy]);
+      else if (t === "#") drawWall(ctx, x, y, cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1);
       else {
         ctx.fillStyle = (cx + cy) % 2 === 0 ? "#2f6b3a" : "#2a6234";
         ctx.fillRect(x, y, C, C);
@@ -123,6 +245,15 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
       }
     }
   }
+  if (sea.length) {
+    drawWater(ctx, sea, fx.time);
+    drawShore(ctx, tiles, fx.time);
+  }
+  const doomed = nextRing();
+  if (doomed < 0) return;
+  drawDoomedRing(ctx, doomed, fx.time);
+  drawSinkWarning(ctx, fx.time);
+  drawDoomedFoam(ctx, doomed);
 }
 
 function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
@@ -260,12 +391,117 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
   ctx.restore();
 }
 
+/** A player in the sea: a splash for the first second, then bubbles until the respawn. */
+function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  // The rules count in ticks; the start is remembered so the splash runs smoothly at the frame rate.
+  const ticks = config.respawnTicks - num(d.respawn, config.respawnTicks);
+  let t0 = splashStart.get(e.id);
+  if (t0 === undefined || Math.abs(fx.time - t0 - ticks / config.tickHz) > 0.25) {
+    t0 = fx.time - ticks / config.tickHz;
+    splashStart.set(e.id, t0);
+  }
+  const age = Math.max(0, fx.time - t0);
+  ctx.save();
+  if (age < SPLASH_SECS) {
+    const t = age / SPLASH_SECS;
+    ctx.strokeStyle = "#c9ecff";
+    for (let k = 0; k < 3; k++) {
+      const grow = t * 1.3 - k * 0.18;
+      if (grow <= 0 || grow >= 1) continue;
+      ctx.globalAlpha = 1 - grow * grow;
+      ctx.lineWidth = 5 - 2.5 * grow;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, 6 + grow * 32, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Droplets thrown out and up, falling back into the water.
+    ctx.fillStyle = "#eaf8ff";
+    ctx.globalAlpha = 1 - t * t;
+    for (let k = 0; k < 9; k++) {
+      const a = (k / 9) * Math.PI * 2 + 0.3;
+      const out = t * (18 + (k % 3) * 7);
+      const up = Math.sin(Math.min(1, t * 1.2) * Math.PI) * (16 + (k % 2) * 10);
+      ctx.beginPath();
+      ctx.arc(e.x + Math.cos(a) * out, e.y + Math.sin(a) * out * 0.6 - up, 3.6 - t * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (str(d.killer, "")) {
+      ctx.globalAlpha = clamp((1 - t) * 3, 0, 1);
+      ctx.font = "bold 17px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#0b2c52";
+      ctx.strokeText("SPLASH!", e.x, e.y - 42);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText("SPLASH!", e.x, e.y - 42); // the name sits right below
+    }
+  } else {
+    ctx.strokeStyle = "#d8f2ff";
+    ctx.lineWidth = 1.8;
+    for (let k = 0; k < 4; k++) {
+      const rise = (age * 0.8 + k * 0.27) % 1;
+      ctx.globalAlpha = 0.9 * (1 - rise);
+      ctx.beginPath();
+      ctx.arc(e.x + (k - 1.5) * 6 + Math.sin(age * 5 + k * 2) * 2, e.y + 9 - rise * 22, 2 + (k % 2) * 1.2 + rise * 1.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/** Just pushed by a shockwave: white speed lines trail behind and a puff of dust stays where the push began. */
+function drawShove(ctx: CanvasRenderingContext2D, e: Entity, shoved: number): void {
+  const life = clamp(shoved / SHOVE_TICKS, 0, 1);
+  const dir = shoveDirs.get(e.id);
+  ctx.save();
+  ctx.strokeStyle = "#ffffff";
+  ctx.fillStyle = "#ffffff";
+  ctx.lineCap = "round";
+  ctx.lineWidth = 3.5;
+  ctx.globalAlpha = 0.35 + 0.65 * life;
+  ctx.beginPath();
+  if (dir) {
+    for (let i = -2; i <= 2; i++) {
+      const side = i * 6.5;
+      const from = e.r + 3 - Math.abs(i) * 2;
+      const to = from + (34 - Math.abs(i) * 7) * (0.4 + 0.6 * life);
+      ctx.moveTo(e.x - dir.dx * from - dir.dy * side, e.y - dir.dy * from + dir.dx * side);
+      ctx.lineTo(e.x - dir.dx * to - dir.dy * side, e.y - dir.dy * to + dir.dx * side);
+    }
+  } else {
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      const from = e.r + 4 + (1 - life) * 8;
+      ctx.moveTo(e.x + Math.cos(a) * from, e.y + Math.sin(a) * from);
+      ctx.lineTo(e.x + Math.cos(a) * (from + 9), e.y + Math.sin(a) * (from + 9));
+    }
+  }
+  ctx.stroke();
+  if (dir) {
+    ctx.globalAlpha = 0.35 * life;
+    for (let i = -1; i <= 1; i++) {
+      const side = i * (7 + 9 * (1 - life));
+      ctx.beginPath();
+      ctx.arc(e.x - dir.dx * C - dir.dy * side, e.y - dir.dy * C + dir.dx * side, 5 + 5 * (1 - life), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const color = playerColor(e.id);
   const r = e.r;
   const dead = d.dead === true;
   const protect = num(d.protect, 0);
+  if (dead && d.drowned === true) {
+    drawDrowned(ctx, e, d, fx);
+    return;
+  }
+  splashStart.delete(e.id);
   ctx.save();
   drawTrail(ctx, e, fx);
   if (dead) {
@@ -325,6 +561,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   }
   const boost = num(d.boost, 0);
   if (boost > 0) drawBoost(ctx, e, boost, fx);
+  const shoved = num(d.shoved, 0);
+  if (shoved > 0) drawShove(ctx, e, shoved);
   if (protect > 0) {
     ctx.globalAlpha = Math.sin(fx.time * 28) > 0 ? 1 : 0.35;
     drawGlow(ctx, e.x, e.y, r * 2.2, "#9be7ff", 0.5);
@@ -622,6 +860,8 @@ function scoreFountain(p: Entity, gain: number, fx: Fx): void {
 
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
+  latestAt = fx.time;
+  for (const m of [shoveDirs, splashStart]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
     if (e.kind !== "bomb") continue;
@@ -694,13 +934,22 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (!q) continue;
     const a = dataOf(q), b = dataOf(p);
     const mine = p.id === fx.me;
+    // `shoved` only counts down, so a value that did not drop is a new push.
+    const push = num(b.shoved, 0);
+    if (push > 0 && push >= num(a.shoved, 0)) {
+      const dx = p.x - q.x, dy = p.y - q.y;
+      if (dx === 0 && dy === 0) shoveDirs.delete(p.id);
+      else if (Math.abs(dx) >= Math.abs(dy)) shoveDirs.set(p.id, { dx: Math.sign(dx), dy: 0 });
+      else shoveDirs.set(p.id, { dx: 0, dy: Math.sign(dy) });
+    }
     if (num(b.deaths, 0) > num(a.deaths, 0)) {
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: playerColor(p.id), speed: 220, life: 0.9, size: 3, drag: 2 });
       fx.sfx.play(mine ? "die" : "hurt", { volume: mine ? 1 : 0.45 * nearMe(next, p.x, p.y, fx) });
       if (mine) fx.camera.shake(12, 0.5);
       const killer = str(b.killer, "");
+      const splash = b.drowned === true && killer !== ""; // "SPLASH!" is above the name: stack the popups over it
       if (killer) {
-        popup(p.x, p.y - 48, `+1 ${fx.names?.[killer] ?? "player"}`, playerColor(killer), fx, 1.5, 22, true);
+        popup(p.x, p.y - (splash ? 66 : 48), `+1 ${fx.names?.[killer] ?? "player"}`, playerColor(killer), fx, 1.5, 22, true);
       } else {
         popup(p.x, p.y - 18, "KO!", "#ff6b6b", fx);
       }
@@ -714,7 +963,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       if (killer && killerEnt && num(dataOf(killerEnt).chain, 0) >= 2) {
         fx.particles.emit({ x: p.x, y: p.y, count: 12, color: "#ffd54a", speed: 150, life: 0.6, size: 3, drag: 2 });
         fx.particles.emit({ x: p.x, y: p.y, count: 8, color: "#ffd54a", speed: 260, life: 0.6, size: 2, drag: 2 });
-        popup(p.x, p.y - 40, "CHAIN KO!", "#ffd54a", fx, 1, 18, true);
+        popup(p.x, p.y - (splash ? 90 : 40), "CHAIN KO!", "#ffd54a", fx, 1, 18, true);
         chainHits.push({ killer, t: fx.time });
         for (let i = chainHits.length - 1; i >= 0; i--) {
           if (fx.time - chainHits[i].t > 1) chainHits.splice(i, 1);
@@ -859,6 +1108,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.fillText(sub, W / 2, py + 44);
 
   // Top 3 scoreboard: top left.
+  let boardRight = 0, boardBottom = 0;
   const top = ranked.slice(0, 3);
   if (top.length && play) {
     ctx.textAlign = "left";
@@ -867,6 +1117,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const bw = Math.min(narrow ? W * 0.5 : 260, Math.max(130, ...rows.map((t) => ctx.measureText(t).width)) + 70);
     const bx = 8, by = narrow ? py + 66 : 44;
     panel(ctx, bx, by, bw, top.length * 24 + 30);
+    boardRight = bx + bw;
+    boardBottom = by + top.length * 24 + 30;
     ctx.fillStyle = "rgba(255,255,255,0.6)";
     ctx.font = "bold 12px system-ui, sans-serif";
     ctx.fillText("SCORE", bx + 12, by + 13);
@@ -884,6 +1136,38 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fillStyle = "#ffd54a";
       ctx.fillText(fmt(score(p)), bx + bw - 12, y);
     });
+  }
+
+  // When the next ring sinks: under the timer, on narrow screens under the scoreboard.
+  const live = playing();
+  if (live && live.sunk < config.sinkMaxRings && live.sinkIn > 0) {
+    const warn = warnedRing(live) >= 0;
+    const left = Math.ceil(live.sinkIn / config.tickHz);
+    const text = warn ? `RING SINKS ${left}` : `Ring sinks in ${left}s`;
+    ctx.textAlign = "center";
+    let size = narrow ? (warn ? 26 : 22) : warn ? 26 : 18;
+    const font = () => { ctx.font = `bold ${size}px system-ui, sans-serif`; };
+    font();
+    let w = ctx.measureText(text).width + 24;
+    let x = W / 2, y = py + 62 + (size + 10) / 2;
+    if (narrow && boardBottom > 0) {
+      // It may cover the border row but no playable one; without that much room it goes beside the scoreboard.
+      const under = boardBottom + 4 + (size + 10) / 2;
+      if (under + (size + 10) / 2 <= fx.camera.worldToScreen(0, C).y) y = under;
+      else {
+        const room = W - 4 - (boardRight + 6);
+        if (w > room) {
+          size = Math.max(12, Math.floor((size * (room - 24)) / (w - 24)));
+          font();
+          w = ctx.measureText(text).width + 24;
+        }
+        x = Math.min(Math.max(x, boardRight + 6 + w / 2), W - 4 - w / 2);
+      }
+    }
+    const h = size + 10;
+    panel(ctx, x - w / 2, y - h / 2, w, h, 0.75);
+    ctx.fillStyle = warn ? "#ff5a47" : "#ffffff";
+    ctx.fillText(text, x, y + 1);
   }
 
   // Knocked out: who did it and the respawn countdown.

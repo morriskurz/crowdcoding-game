@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { bombPips, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor } from "./assets.js";
+import { bombPips, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor } from "./assets.js";
 import { config } from "./config.js";
-import { SPEED_PICKUP } from "./rules.js";
+import { ringOf, SPEED_PICKUP, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -307,5 +307,193 @@ describe("bomb pips", () => {
     expect(texts({ round: roundEnt(), a: a(2) }, { round: roundEnt(), a: a(2) }, 1010)).not.toContain("+1 BOMB");
     expect(texts({ round: roundEnt() }, { round: roundEnt(), a: a(2) }, 1020)).not.toContain("+1 BOMB");
     expect(texts({ round: roundEnt(), a: a(1) }, { round: later, a: a(2) }, 1030)).not.toContain("+1 BOMB");
+  });
+});
+
+describe("sinking rings", () => {
+  const { cols, rows, cell } = config;
+  const SEA = "#1d5fa8";
+  const BRICK = "#b8612e";
+  const WARN = "#ff3d14";
+
+  /** Records rects, strokes, line starts and texts with the style they were drawn in. */
+  function recCtx() {
+    const rects: Array<{ style: string; alpha: number; x: number; y: number; w: number; h: number }> = [];
+    const strokes: string[] = [];
+    const fills: string[] = [];
+    const texts: string[] = [];
+    const moves: Array<{ style: string; x: number }> = [];
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { rects.push({ style: String(t.fillStyle), alpha: Number(t.globalAlpha), x, y, w, h }); };
+        if (prop === "stroke") return () => { strokes.push(String(t.strokeStyle)); };
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); };
+        if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "moveTo") return (x: number) => { moves.push({ style: String(t.strokeStyle), x }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, rects, strokes, fills, texts, moves };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** An arena whose outer `sunk` rings (and the border) are water, the rest floor. */
+  function island(sunk: number, sinkIn: number, phase = "play"): Entity {
+    let tiles = "";
+    for (let i = 0; i < cols * rows; i++) {
+      const ring = ringOf(i % cols, Math.floor(i / cols));
+      tiles += sunk > 0 && ring <= sunk ? WATER : ring === 0 ? "#" : ".";
+    }
+    return ent("round", "round", { phase, round: 1, ticksLeft: 900, tiles, sunk, sinkIn });
+  }
+
+  function background(round: Entity, time = 2000) {
+    onSnapshot(null, { round }, mockFx(time));
+    const c = recCtx();
+    drawBackground(c.ctx, mockFx(time));
+    return c;
+  }
+
+  it("draws sunk cells as sea, not as bricks or walls, with sand and foam along the coast", () => {
+    const { rects } = background(island(1, 300));
+    const sea = rects.filter((q) => q.style === SEA);
+    expect(sea).toHaveLength(cols * rows - (cols - 4) * (rows - 4));
+    for (const q of sea) expect(ringOf(q.x / cell, q.y / cell)).toBeLessThanOrEqual(1);
+    expect(rects.some((q) => q.style === BRICK || q.style === "#1e2540")).toBe(false);
+    const coast = 2 * (cols - 4 + rows - 4);
+    expect(rects.filter((q) => q.style === "#f1dfa9")).toHaveLength(coast);
+    expect(rects.filter((q) => q.style === "rgba(236,250,255,0.85)")).toHaveLength(coast);
+    expect(background(island(0, 300)).rects.some((q) => q.style === SEA)).toBe(false);
+  });
+
+  it("flashes only the warned ring, and only while it is warned", () => {
+    const flashed = (round: Entity) => background(round).rects.filter((q) => q.style === WARN);
+    expect(flashed(island(1, config.sinkWarnTicks + 1))).toHaveLength(0);
+    expect(flashed(island(config.sinkMaxRings, 0))).toHaveLength(0);
+    expect(flashed(island(1, 20, "results"))).toHaveLength(0);
+    const second = flashed(island(1, 20));
+    expect(new Set(second.map((q) => ringOf(q.x / cell, q.y / cell)))).toEqual(new Set([2]));
+    // The first sink takes the border wall along.
+    const first = flashed(island(0, 20));
+    expect(new Set(first.map((q) => ringOf(q.x / cell, q.y / cell)))).toEqual(new Set([0, 1]));
+    const alphas = Array.from({ length: config.sinkWarnTicks }, (_, i) => flashed(island(0, i + 1))[0].alpha);
+    expect(Math.min(...alphas)).toBeGreaterThanOrEqual(0.25);
+    expect(Math.max(...alphas)).toBeLessThanOrEqual(0.6);
+    expect(Math.max(...alphas) - Math.min(...alphas)).toBeGreaterThan(0.25);
+  });
+
+  it("marks the next ring in blue with a foam line for the whole countdown", () => {
+    const WASH = "#2f8fea", FOAM = "#ffffff";
+    const marks = (round: Entity, time?: number) => {
+      const { rects } = background(round, time);
+      return { wash: rects.filter((q) => q.style === WASH), foam: rects.filter((q) => q.style === FOAM) };
+    };
+    const count = (rings: number[]) => Array.from({ length: cols * rows }, (_, i) => ringOf(i % cols, Math.floor(i / cols))).filter((r) => rings.includes(r)).length;
+    for (const [sunk, rings] of [[0, [0, 1]], [1, [2]], [2, [3]]] as Array<[number, number[]]>) {
+      for (const sinkIn of [config.sinkEveryTicks, 200, 20]) {
+        const { wash, foam } = marks(island(sunk, sinkIn));
+        expect(wash).toHaveLength(count(rings)); // every cell once, and no inner ring
+        expect(new Set(wash.map((q) => ringOf(q.x / cell, q.y / cell)))).toEqual(new Set(rings));
+        // Four 4 px strips that end exactly where the land that stays begins.
+        expect(foam).toHaveLength(4);
+        for (const q of foam) expect(Math.min(q.w, q.h)).toBe(4);
+        const edge = (sunk + 2) * cell;
+        expect(Math.min(...foam.map((q) => q.x))).toBe(edge - 4);
+        expect(Math.min(...foam.map((q) => q.y))).toBe(edge - 4);
+        expect(Math.max(...foam.map((q) => q.x + q.w))).toBe(cols * cell - edge + 4);
+        expect(Math.max(...foam.map((q) => q.y + q.h))).toBe(rows * cell - edge + 4);
+      }
+    }
+    // Steady: a gentle shimmer, never a flash.
+    const alphas = Array.from({ length: 40 }, (_, i) => marks(island(0, 300), 2000 + i * 0.2).wash.map((q) => q.alpha)).flat();
+    expect(Math.min(...alphas)).toBeGreaterThanOrEqual(0.3);
+    expect(Math.max(...alphas)).toBeLessThanOrEqual(0.45);
+    for (const round of [island(config.sinkMaxRings, 0), island(0, 300, "results"), island(1, 20, "results")]) {
+      expect(marks(round)).toEqual({ wash: [], foam: [] });
+    }
+  });
+
+  it("shows the countdown large and clear of the scoreboard on a phone", () => {
+    for (const [viewH, top] of [[844, 285], [664, 195]]) {
+      for (const sinkIn of [300, 45]) {
+        const fx = mockFx(2150);
+        Object.assign(fx.camera, { viewW: 390, viewH, worldToScreen: (x: number) => ({ x, y: top }) });
+        onSnapshot(null, { round: island(0, sinkIn), a: ent("a", "player", {}), b: ent("b", "player", {}), c: ent("c", "player", {}) }, fx);
+        let font = 0;
+        let pill = { size: 0, x: 0, y: 0, w: 0 };
+        const ctx: any = new Proxy({}, {
+          get(_t, prop) {
+            if (prop === "measureText") return (s: string) => ({ width: s.length * font * 0.55 });
+            if (prop === "fillText") return (s: string, x: number, y: number) => { if (/ring sinks/i.test(s)) pill = { size: font, x, y, w: s.length * font * 0.55 }; };
+            return () => undefined;
+          },
+          set(_t, prop, v) { if (prop === "font") font = Number(/(\d+)px/.exec(v)?.[1]); return true; },
+        });
+        drawOverlay(ctx, fx);
+        expect(pill.size).toBeGreaterThanOrEqual(viewH === 844 ? 22 : 16);
+        expect(pill.x - pill.w / 2).toBeGreaterThan(0);
+        expect(pill.x + pill.w / 2).toBeLessThan(390);
+        // Board: x 8..203 at most, y 128..230. Timer: y 62..120.
+        expect(pill.y - pill.size / 2).toBeGreaterThan(120);
+        expect(pill.y - pill.size / 2 > 230 || pill.x - pill.w / 2 > 203).toBe(true);
+      }
+    }
+  });
+
+  it("counts down to the next sink in the HUD until the last ring is gone", () => {
+    const hud = (round: Entity) => {
+      onSnapshot(null, { round }, mockFx(2100));
+      const c = recCtx();
+      drawOverlay(c.ctx, mockFx(2100));
+      return c.texts.filter((t) => /ring sinks/i.test(t));
+    };
+    expect(hud(island(0, 12 * config.tickHz))).toEqual(["Ring sinks in 12s"]);
+    expect(hud(island(1, 45))).toEqual(["RING SINKS 3"]);
+    expect(hud(island(1, 1))).toEqual(["RING SINKS 1"]);
+    expect(hud(island(config.sinkMaxRings, 0))).toEqual([]);
+    expect(hud(island(1, 45, "results"))).toEqual([]);
+  });
+
+  it("shows a drowned player as a splash, then bubbles, and never as a ghost", () => {
+    const draw = (data: Record<string, unknown>, time: number) => {
+      const c = recCtx();
+      drawEntity(c.ctx, ent("a", "player", { dead: true, killer: "", ...data }), mockFx(time));
+      return c;
+    };
+    const RING = "#c9ecff", BUBBLE = "#d8f2ff", GHOST = playerColor("a");
+    const start = config.respawnTicks;
+    const wet = draw({ drowned: true, respawn: start - 5 }, 2200);
+    expect(wet.strokes).toContain(RING);
+    expect(wet.fills).not.toContain(GHOST);
+    expect(wet.texts).toEqual([]);
+    expect(draw({ drowned: true, respawn: start - 5, killer: "k" }, 2200).texts).toEqual(["SPLASH!"]);
+    const later = draw({ drowned: true, respawn: start - 25, killer: "k" }, 2202);
+    expect(new Set(later.strokes)).toEqual(new Set([BUBBLE]));
+    expect(later.texts).toEqual([]);
+    const ghost = draw({ drowned: false, respawn: start - 5 }, 2210);
+    expect(ghost.fills).toContain(GHOST);
+    expect(ghost.strokes).not.toContain(RING);
+  });
+
+  it("trails speed lines behind a shoved player, opposite to the push", () => {
+    const at = (x: number, shoved: number) => ent("a", "player", { shoved }, x, 100);
+    onSnapshot({ round: island(0, 300), a: at(100, 0) }, { round: island(0, 300), a: at(140, 5) }, mockFx(2300));
+    const lines = (shoved: number) => {
+      const c = recCtx();
+      drawEntity(c.ctx, at(140, shoved), mockFx(2300));
+      return { n: c.strokes.filter((s) => s === "#ffffff").length, moves: c.moves.filter((m) => m.style === "#ffffff") };
+    };
+    const pushed = lines(5);
+    expect(pushed.n).toBe(1);
+    expect(pushed.moves.length).toBeGreaterThanOrEqual(5);
+    for (const { x } of pushed.moves) expect(x).toBeLessThan(140);
+    expect(lines(0).n).toBe(0);
   });
 });

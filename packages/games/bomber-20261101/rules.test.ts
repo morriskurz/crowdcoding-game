@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SPEED_PICKUP,
+  SHOVE_TICKS, WATER, crossCells, dangerCells, ringOf, warnedRing,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -43,6 +44,11 @@ function arena(players: Record<string, [number, number]>, seed = 7): World {
     put(w, id, cx, cy);
   }
   return w;
+}
+
+/** Holds back the sinking rings, for long tests about something else. */
+function noSink(w: World): void {
+  rd(w).sinkIn = 1e9;
 }
 
 function put(w: World, id: string, cx: number, cy: number): void {
@@ -648,6 +654,7 @@ describe("speed pickup", () => {
     for (let seed = 1; seed <= 20; seed++) {
       const w = createWorld(seed); // real arena with bricks, nobody there to collect
       rules.init!(w);
+      noSink(w); // a sinking ring would take pickups along
       tick(w, {}, config.speedPickupFirstTicks - 1);
       expect(speeds(w).length).toBe(0);
       tick(w);
@@ -730,6 +737,7 @@ describe("speed pickup", () => {
   it("boosted players never enter a closed cell, whatever they press", () => {
     const w = createWorld(4);
     rules.init!(w);
+    noSink(w);
     joinPlayer(w, rules, "a", "a");
     const a = pl(w, "a");
     put(w, "a", 1, 1);
@@ -859,6 +867,249 @@ describe("round loop", () => {
     expect(pl(w, "a").data.ko).toBe(0);
     expect(rd(w).tiles).not.toBe(before);
     expect(rd(w).ticksLeft).toBe(180 * config.tickHz);
+  });
+});
+
+describe("sinking rings", () => {
+  const { sinkEveryTicks, sinkWarnTicks, sinkMaxRings }: Record<string, number> = config;
+  /** The rings that are all water, and a check that no other ring has any. */
+  function sunkRings(w: World): number[] {
+    const water = new Map<number, Set<boolean>>();
+    [...rd(w).tiles].forEach((t, i) => {
+      const ring = ringOf(i % config.cols, Math.floor(i / config.cols));
+      water.set(ring, (water.get(ring) ?? new Set()).add(t === WATER));
+    });
+    for (const [ring, kinds] of water) expect({ ring, kinds: kinds.size }).toEqual({ ring, kinds: 1 });
+    return [...water].filter(([, kinds]) => kinds.has(true)).map(([ring]) => ring);
+  }
+
+  it("the border and ring 1 sink after sinkEveryTicks and stay water until the next round", () => {
+    const w = createWorld(3); // real arena: bricks and pillars sink too
+    rules.init!(w);
+    const ring2 = () => [...rd(w).tiles].filter((_, i) => ringOf(i % config.cols, Math.floor(i / config.cols)) >= 2).join("");
+    const before = ring2();
+    tick(w, {}, sinkEveryTicks - 1);
+    expect([rd(w).sunk, sunkRings(w)]).toEqual([0, []]);
+    tick(w);
+    expect([rd(w).sunk, sunkRings(w)]).toEqual([1, [0, 1]]);
+    expect(ring2()).toBe(before);
+    rd(w).ticksLeft = 10;
+    tick(w, {}, 10);
+    expect(rd(w).phase).toBe("results");
+    tick(w, {}, config.resultsSeconds * config.tickHz - 1);
+    expect(sunkRings(w)).toEqual([0, 1]);
+    tick(w);
+    expect(rd(w).round).toBe(2);
+    expect([rd(w).sunk, rd(w).sinkIn, sunkRings(w)]).toEqual([0, sinkEveryTicks, []]);
+  });
+
+  it("drowns players on the ring, even protected ones, and nobody scores", () => {
+    const w = arena({ a: [1, 1], b: [3, 2], c: [13, 5], d: [7, 7] });
+    rd(w).sinkIn = 1;
+    pl(w, "c").data.protect = 20;
+    tick(w);
+    const state = (id: string) => { const d = pl(w, id).data; return [d.dead, d.drowned, d.deaths, d.ko, d.score, d.killer]; };
+    expect(state("a")).toEqual([true, true, 1, 0, 0, ""]);
+    expect(state("c")).toEqual([true, true, 1, 0, 0, ""]);
+    expect(state("b")).toEqual([false, false, 0, 0, 0, ""]);
+    expect(state("d")).toEqual([false, false, 0, 0, 0, ""]);
+    tick(w, {}, config.respawnTicks);
+    for (const id of ["a", "c"]) {
+      const p = pl(w, id);
+      expect([p.data.dead, p.data.drowned]).toEqual([false, false]);
+      expect(tileAt(rd(w), cellOf(p.x), cellOf(p.y))).toBe(".");
+    }
+  });
+
+  it("a blast knockout is not a drowning", () => {
+    const w = arena({ a: [5, 5] });
+    pl(w, "a").data.drowned = true;
+    tick(w, { a: bomb });
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    expect([pl(w, "a").data.dead, pl(w, "a").data.drowned]).toEqual([true, false]);
+  });
+
+  it("takes bombs and pickups on the ring along, not those further in", () => {
+    const w = arena({ a: [1, 1], b: [5, 5] });
+    tick(w, { a: bomb, b: bomb });
+    for (const [cx, cy] of [[1, 7], [5, 7]]) spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: 12, data: { type: "blast+1", cx, cy } });
+    rd(w).sinkIn = 1;
+    tick(w);
+    expect(bombs(w).map((b) => b.data.cx)).toEqual([5]);
+    expect(bodies<PickupData>(w, "pickup").map((k) => k.data.cx)).toEqual([5]);
+  });
+
+  it("warns for the last sinkWarnTicks before each sink, and the warned ring is danger", () => {
+    const w = arena({});
+    for (let ring = 1; ring <= sinkMaxRings; ring++) {
+      for (let left: number = sinkEveryTicks; left > 0; left--) {
+        expect({ left, ring: warnedRing(rd(w)) }).toEqual({ left, ring: left <= sinkWarnTicks ? ring : -1 });
+        if (left === sinkWarnTicks + 1) expect(dangerCells(w, rd(w)).size).toBe(0);
+        if (left === sinkWarnTicks) {
+          const danger = dangerCells(w, rd(w));
+          expect([danger.has(idx(ring, 7)), danger.has(idx(ring + 1, 7))]).toEqual([true, false]);
+          for (let i = 0; i < 40; i++) expect(ringOf(...freeCell(w, rd(w)))).toBeGreaterThan(ring);
+        }
+        tick(w);
+      }
+    }
+    expect(warnedRing(rd(w))).toBe(-1);
+  });
+
+  it("no more than sinkMaxRings rings sink in a round", () => {
+    const w = arena({ a: [7, 7] });
+    let most = 0;
+    for (let t = 0; t < config.roundSeconds * config.tickHz; t++) {
+      tick(w);
+      most = Math.max(most, rd(w).sunk);
+    }
+    expect(rd(w).phase).toBe("results");
+    expect([most, rd(w).sinkIn, sunkRings(w)]).toEqual([sinkMaxRings, 0, [0, 1, 2, 3]]);
+    expect([pl(w, "a").data.dead, pl(w, "a").data.deaths]).toEqual([false, 0]); // the core is dry
+  });
+
+  it("stops blasts and walkers like a wall", () => {
+    const w = arena({ a: [3, 3] });
+    rd(w).sinkIn = 1;
+    tick(w);
+    tick(w, { a: bomb });
+    expect(crossCells(rd(w), 3, 3, 6)).not.toContain(idx(1, 3));
+    bombs(w)[0].data.range = 6;
+    bombs(w)[0].data.fuse = 1;
+    const sea = rd(w).tiles;
+    put(w, "a", 3, 5);
+    pl(w, "a").data.protect = 99;
+    tick(w);
+    expect([blasts(w)[0].data.left, blasts(w)[0].data.up]).toEqual([1, 1]);
+    expect(rd(w).tiles).toBe(sea); // no water "broke"
+    tick(w, { a: { dx: -1, dy: 0, action: false } }, 40);
+    expect(pl(w, "a").x).toBe(centre(2));
+  });
+
+  it("a bot on the warned ring walks inward in time and stays off it", () => {
+    for (const [cx, cy] of [[1, 1], [1, 7], [13, 11], [7, 1], [6, 11]] as [number, number][]) {
+      const w = arena({ bot: [cx, cy] });
+      rd(w).sinkIn = sinkWarnTicks;
+      let turns = 0, on = true;
+      for (let t = 0; t < sinkWarnTicks; t++) {
+        tick(w, { bot: rules.bot!(w, "bot", 1) });
+        const now = ringOf(cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)) === 1;
+        if (now !== on) turns++;
+        on = now;
+      }
+      expect({ cx, cy, turns, deaths: pl(w, "bot").data.deaths }).toEqual({ cx, cy, turns: 1, deaths: 0 });
+    }
+  });
+});
+
+describe("shockwave", () => {
+  /** a's bomb at (5,5), range 2, goes off with a at (9,9) and v at (8,5), just beyond the right arm's tip. */
+  function shock(prepare: (w: World) => void = () => {}): World {
+    const w = arena({ a: [5, 5], v: [8, 5] });
+    tick(w, { a: bomb });
+    put(w, "a", 9, 9);
+    prepare(w);
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    expect(blasts(w).length).toBeGreaterThan(0);
+    return w;
+  }
+  const at = (w: World, id: string) => [pl(w, id).x, pl(w, id).y];
+  const cell = (cx: number, cy: number) => [centre(cx), centre(cy)];
+
+  it("shoves a player just beyond a full-range arm one cell away, then the effect runs out", () => {
+    const w = shock((w) => { pl(w, "v").x += 7; }); // off centre: ends on the centre
+    const v = pl(w, "v");
+    expect(at(w, "v")).toEqual(cell(9, 5));
+    expect([v.data.dead, v.data.shoved]).toEqual([false, SHOVE_TICKS - 1]); // counted down once already
+    tick(w, {}, SHOVE_TICKS);
+    expect(v.data.shoved).toBe(0);
+    expect(at(w, "v")).toEqual(cell(9, 5)); // one push per blast
+  });
+
+  it("works in all four directions and not for players further out", () => {
+    for (const [from, to] of [[[2, 5], [1, 5]], [[5, 2], [5, 1]], [[5, 8], [5, 9]], [[9, 5], [9, 5]]] as [number, number][][]) {
+      const w = shock((w) => put(w, "v", ...from));
+      expect({ from, at: at(w, "v") }).toEqual({ from, at: cell(...to) });
+    }
+  });
+
+  it("into water: drowned, credited to the bomber, and the chain grows by one", () => {
+    const w = shock((w) => setTile(w, 9, 5, WATER));
+    const v = pl(w, "v").data, a = pl(w, "a").data;
+    expect([v.dead, v.drowned, v.deaths, v.killer, v.shoved]).toEqual([true, true, 1, "a", 0]);
+    expect([a.ko, a.score, a.chain, a.chainSeq]).toEqual([1, 1, 2, 2]); // one for the blast, one for the drowning
+    expect(a.crown).toBe(config.crownTicks - 1);
+  });
+
+  it("a drowning lifts a chain of 2 to 3: multiplier and crown follow, all for the chain's starter", () => {
+    const w = arena({ a: [3, 5], b: [5, 5], c: [11, 11], v: [8, 5] });
+    tick(w, { a: bomb, b: bomb });
+    put(w, "a", 9, 9);
+    put(w, "b", 11, 9);
+    setTile(w, 9, 5, WATER);
+    pl(w, "c").data.chain = 3;
+    pl(w, "c").data.crown = 50;
+    bombs(w).find((x) => x.data.owner === "a")!.data.fuse = 1;
+    tick(w); // b's bomb does the shoving
+    const a = pl(w, "a").data;
+    expect(pl(w, "v").data.drowned).toBe(true);
+    expect([a.ko, a.chain, a.mult, a.crown]).toEqual([1, 3, config.chainMultTicks - 1, config.crownTicks - 1]);
+    expect(pl(w, "c").data.crown).toBe(0);
+    expect([pl(w, "b").data.ko, pl(w, "b").data.chainSeq]).toEqual([0, 0]);
+  });
+
+  it("an arm cut short has no shockwave", () => {
+    const cut: [string, (w: World) => void][] = [
+      ["brick at the tip", (w) => setTile(w, 7, 5, "b")],
+      ["brick before the tip", (w) => setTile(w, 6, 5, "b")],
+      ["pillar", (w) => setTile(w, 7, 5, "#")],
+      ["water", (w) => setTile(w, 7, 5, WATER)],
+    ];
+    for (const [name, prepare] of cut) {
+      const w = shock(prepare);
+      expect({ name, at: at(w, "v"), shoved: pl(w, "v").data.shoved }).toEqual({ name, at: cell(8, 5), shoved: 0 });
+    }
+  });
+
+  it("a wall, brick or bomb behind the player holds them in place", () => {
+    const block: [string, (w: World) => void][] = [
+      ["wall", (w) => setTile(w, 9, 5, "#")],
+      ["brick", (w) => setTile(w, 9, 5, "b")],
+      ["bomb", (w) => { put(w, "v", 9, 5); tick(w, { v: bomb }); put(w, "v", 8, 5); }],
+    ];
+    for (const [name, prepare] of block) {
+      const w = shock(prepare);
+      const v = pl(w, "v");
+      expect({ name, at: at(w, "v"), shoved: v.data.shoved, dead: v.data.dead }).toEqual({ name, at: cell(8, 5), shoved: 0, dead: false });
+    }
+  });
+
+  it("shoved into water by the own bomb: drowned without credit or chain bonus", () => {
+    const w = shock((w) => { put(w, "v", 11, 11); put(w, "a", 8, 5); setTile(w, 9, 5, WATER); });
+    const a = pl(w, "a").data;
+    expect([a.dead, a.drowned, a.killer]).toEqual([true, true, ""]);
+    expect([a.ko, a.score, a.chain, a.chainSeq]).toEqual([0, 0, 1, 1]);
+  });
+
+  it("spawn-protected players are shoved over land but not into water", () => {
+    const land = shock((w) => { pl(w, "v").data.protect = 20; });
+    expect(at(land, "v")).toEqual(cell(9, 5));
+    const sea = shock((w) => { pl(w, "v").data.protect = 20; setTile(w, 9, 5, WATER); });
+    expect(at(sea, "v")).toEqual(cell(8, 5));
+    expect([pl(sea, "v").data.dead, pl(sea, "v").data.shoved, pl(sea, "a").data.ko]).toEqual([false, 0, 0]);
+  });
+
+  it("a player inside another blast of the chain burns there instead of being shoved", () => {
+    const w = arena({ a: [5, 5], b: [7, 5], v: [8, 5] });
+    tick(w, { a: bomb, b: bomb });
+    put(w, "a", 9, 9);
+    put(w, "b", 11, 9);
+    bombs(w).find((x) => x.data.owner === "b")!.data.fuse = 1; // b's first, so a's arm then runs its full range
+    setTile(w, 9, 5, WATER);
+    tick(w);
+    expect([pl(w, "v").data.dead, pl(w, "v").data.drowned, pl(w, "b").data.chain]).toEqual([true, false, 2]);
   });
 });
 
