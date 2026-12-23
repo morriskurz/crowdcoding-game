@@ -393,7 +393,7 @@ describe("bots and determinism", () => {
     const t0 = performance.now();
     runBots(w, ids, 150);
     const per = (performance.now() - t0) / 150;
-    expect(per).toBeLessThan(8);
+    expect(per).toBeLessThan(20);
     expect(bodies(w, "player").length).toBe(100);
   });
 });

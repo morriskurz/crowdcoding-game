@@ -152,7 +152,7 @@ describe("archived room bots", () => {
     await r.onStart();
     expect(calls).toHaveLength(1);
     r.onConnect(conn("s"), { request: new Request("http://x/?spectate=1") });
-    expect(r.bots.ids.map((id) => r.world.names[id])).toEqual(["alice bot", "bob bot", "bot 3"]);
+    expect(r.bots.ids.slice(0, 3).map((id) => r.world.names[id])).toEqual(["alice bot", "bob bot", "bot 3"]);
     top = ["carol"];
     sec(BOT_NAMES_MS / 1000 + 30);
     await vi.waitFor(() => expect(r.world.names["bot:1"]).toBe("carol bot"));

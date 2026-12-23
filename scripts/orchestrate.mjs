@@ -1,15 +1,15 @@
 // Orchestrator state machine. The Opus orchestrator (CLAUDE.md) drives a feature through these
-// commands instead of hand-editing feature.json / tasks.json, so the formats and the escalation
-// ladder stay exact. Every command prints one JSON line on stdout. Protocol: docs/ORCHESTRATOR.md.
+// commands instead of hand-editing feature.json / tasks.json, so the formats and the retry
+// rules stay exact. Every command prints one JSON line on stdout. Protocol: docs/ORCHESTRATOR.md.
 //
 //   start --payload <file>       validate payload, create/continue f/<featureId>-<slug>, write feature.json
 //   bootstrap                    (bootstrap payloads only) copy packages/games/template -> packages/games/<slug>
 //   plan --tasks <file> --accept <file> [--append]  validate + write tasks.json (array order = dependency
 //                                order) and review.json (intent + acceptance criteria), commit
 //   next                         next runnable task + the tier to use
-//   begin <id> --tier <t> [--reest <min>]   start an attempt (records the start time locally)
-//   verify <id> [--error <msg>] [--skip smoke]  run gates, record the attempt, done/retry/escalate/fail, commit
-//   reset <id>                   restore the task's files to HEAD (before escalating to a new tier)
+//   begin <id> [--reest <min>]   start an attempt (records the start time locally)
+//   verify <id> [--error <msg>] [--skip smoke]  run gates, record the attempt, done/retry/fail, commit
+//   reset <id>                   restore the task's files to HEAD (to retry from a clean file)
 //   resplit <id> --tasks <file>  replace a failed task by smaller subtasks (ids <id>.1, <id>.2, ...)
 //   review --verdict <file>      record the feature-reviewer's verdict on the current code (needs a fresh preview)
 //   finish                       final gates; status ready only when all tasks done, the review passed and gates green
@@ -27,10 +27,12 @@ import { currentSlug, isGameSlug, listGames } from "./registry.mjs";
 import { codeTree, DEFAULT_OUT as PREVIEW_OUT } from "./preview.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+/** Tier names a tasks.json may hold. muse and sonnet only appear on tasks built before 2026-12-23. */
 export const TIERS = ["muse", "sonnet", "opus"];
+/** Every task is built by Opus 5.6 (owner decision 2026-12-23; .claude/agents/opus-builder.md pins the model). */
+export const BUILD_TIER = "opus";
 export const STATUSES = ["planning", "building", "gates", "ready", "failed"];
-export const TRIES_PER_TIER = 2; // first try + 1 retry
-const MUSE_FILES = /^(config|assets)\.ts$/;
+export const MAX_TRIES = 3; // first try + 2 retries
 /**
  * Engine files an `engine` task may change when a feature needs more than the game files can do
  * (owner decision 2026-10-24: the engine may be rebuilt). The network and security core stays frozen
@@ -40,7 +42,6 @@ export const ENGINE_FILES = [/^packages\/kit\/src\/[\w-]+(\.test)?\.ts$/, /^pack
 export const isEngineFile = (f) => ENGINE_FILES.some((re) => re.test(f));
 const FEATURE = "feature.json";
 const TASKS = "tasks.json";
-const USAGE = "usage-opencode.json";
 const REVIEW = "review.json";
 /**
  * Review rounds that may send the feature back for fixes. After that it is finished anyway (fail forward:
@@ -112,7 +113,7 @@ const TASK_KEYS = ["id", "title", "tier", "files", "estMin", "agentReEst", "actu
 /**
  * Validate tasks.json. gameDir = "packages/games/<slug>/". Rules on top of the format:
  * ids unique; files under gameDir (or engine files, see ENGINE_FILES); a directory entry only on the bootstrap task;
- * other tasks touch one source file (+ its .test.ts); muse tasks only config.ts / assets.ts.
+ * other tasks touch one source file (+ its .test.ts).
  */
 export function validateTasks(tasks, gameDir) {
   const errs = [];
@@ -139,12 +140,11 @@ export function validateTasks(tasks, gameDir) {
     }
     if (!Array.isArray(t.files) || !t.files.length || t.files.some((f) => typeof f !== "string")) { errs.push(`${at}: files must be a non-empty string array`); continue; }
     if (t.files.some(isEngineFile)) {
-      // Engine task: one engine source file (+ its .test.ts), sonnet or opus, never mixed with game files.
+      // Engine task: one engine source file (+ its .test.ts), never mixed with game files.
       if (t.files.some((f) => !isEngineFile(f) || f.includes(".."))) errs.push(`${at}: an engine task lists engine files only: ${t.files.join(",")}`);
       const src = t.files.filter((f) => !f.endsWith(".test.ts"));
       const tests = t.files.filter((f) => f.endsWith(".test.ts"));
       if (src.length !== 1 || tests.length > 1) errs.push(`${at}: one engine source file (+ a .test.ts) per task; split it`);
-      if (t.tier === "muse") errs.push(`${at}: engine tasks need tier sonnet or opus`);
       continue;
     }
     const bad = t.files.filter((f) => !f.startsWith(gameDir) || f.includes("..") || f === gameDir && t.id !== "bootstrap");
@@ -161,7 +161,6 @@ export function validateTasks(tasks, gameDir) {
     if (src.length > 1 || tests.length > 1 || (src.length === 1 && tests.length === 1 && tests[0] !== src[0].replace(/\.ts$/, ".test.ts"))) {
       errs.push(`${at}: one source file (+ its .test.ts) per task; split it`);
     }
-    if (t.tier === "muse" && !names.every((n) => MUSE_FILES.test(n))) errs.push(`${at}: muse tasks only edit config.ts / assets.ts`);
   }
   return errs;
 }
@@ -215,16 +214,11 @@ export function reviewGate(review, tree) {
 /** Superseded = failed and replaced by subtasks via resplit. */
 export const superseded = (t) => t.failed === true && typeof t.error === "string" && t.error.startsWith("re-split into ");
 
-/** Tier for the next attempt, "done", or "exhausted" (opus already failed its retry). */
+/** Tier for the next attempt, "done", or "exhausted" (opus already failed its last retry). */
 export function nextTier(t) {
   if (t.done) return "done";
-  const atts = t.attempts ?? [];
-  if (!atts.length) return t.tier;
-  const last = atts[atts.length - 1];
-  const fails = atts.filter((a) => a.tier === last.tier && !a.ok).length;
-  if (fails < TRIES_PER_TIER) return last.tier;
-  const i = TIERS.indexOf(last.tier) + 1;
-  return i < TIERS.length ? TIERS[i] : "exhausted";
+  const fails = (t.attempts ?? []).filter((a) => a.tier === BUILD_TIER && !a.ok).length;
+  return fails < MAX_TRIES ? BUILD_TIER : "exhausted";
 }
 
 export function nextTask(tasks) {
@@ -242,13 +236,12 @@ export function recordAttempt(t, { tier, ok, minutes, error }) {
     return { task: t, next: "done" };
   }
   if (error) t.error = String(error).slice(0, 500);
-  const n = nextTier(t);
-  if (n === "exhausted") {
+  if (nextTier(t) === "exhausted") {
     t.failed = true;
     t.actualMin = Math.round(t.attempts.reduce((s, a) => s + a.minutes, 0) * 10) / 10;
     return { task: t, next: t.id.includes(".") ? "feature-failed" : "resplit" };
   }
-  return { task: t, next: n === tier ? "retry" : "escalate", tier: n };
+  return { task: t, next: "retry", tier: BUILD_TIER };
 }
 
 /** Replace failed task `id` by subtasks <id>.1.. inserted right after it. */
@@ -259,7 +252,7 @@ export function resplit(tasks, id, subs) {
   if (!t.failed) throw new Error(`task ${id} has not failed; only failed tasks are re-split`);
   if (id.includes(".")) throw new Error(`task ${id} is already a re-split subtask; the feature fails instead`);
   if (!Array.isArray(subs) || !subs.length) throw new Error("resplit needs at least one subtask");
-  const fresh = subs.map((s, k) => ({ id: `${id}.${k + 1}`, title: s.title, tier: s.tier, files: s.files, estMin: s.estMin, done: false }));
+  const fresh = subs.map((s, k) => ({ id: `${id}.${k + 1}`, title: s.title, tier: BUILD_TIER, files: s.files, estMin: s.estMin, done: false }));
   t.error = `re-split into ${fresh.map((s) => s.id).join(",")}${t.error ? `; last error: ${t.error}` : ""}`.slice(0, 500);
   return [...tasks.slice(0, i + 1), ...fresh, ...tasks.slice(i + 1)];
 }
@@ -360,7 +353,6 @@ function push(branch) {
 function commit(message, files = []) {
   const paths = [FEATURE, TASKS, ...files];
   if (fs.existsSync(REVIEW)) paths.push(REVIEW);
-  if (fs.existsSync(USAGE)) paths.push(USAGE);
   if (files.some((f) => f.endsWith("/"))) paths.push("pnpm-lock.yaml");
   git("add", "-A", "--", ...paths.filter((p) => fs.existsSync(p) || gitOk("ls-files", "--error-unmatch", p)));
   const staged = git("diff", "--cached", "--name-only");
@@ -440,7 +432,7 @@ export const commands = {
   plan(args) {
     const incoming = JSON.parse(readInput(args.tasks ?? "-"));
     const feature = loadFeature();
-    const fresh = incoming.map((t) => ({ ...t, done: t.done ?? false }));
+    const fresh = incoming.map((t) => ({ ...t, tier: BUILD_TIER, done: t.done ?? false }));
     const tasks = args.append ? [...loadTasks(), ...fresh] : fresh;
     // A new plan says what it is for and how to tell it works; fix rounds (--append) keep the criteria.
     let review = loadReview();
@@ -463,12 +455,14 @@ export const commands = {
 
   begin(args) {
     const [id] = args._;
-    const tier = args.tier;
-    if (!TIERS.includes(tier)) throw new Error("--tier muse|sonnet|opus required");
+    const tier = args.tier ?? BUILD_TIER;
+    if (tier !== BUILD_TIER) throw new Error(`every task is built at tier ${BUILD_TIER} (opus-builder)`);
     const tasks = loadTasks();
     const t = tasks.find((x) => x.id === id);
     if (!t) throw new Error(`no task ${id}`);
-    if (args.reest != null) { t.agentReEst = Number(args.reest); saveTasks(tasks); }
+    if (args.reest != null) t.agentReEst = Number(args.reest);
+    t.tier = tier; // a task planned before the switch: the overlay names the model that builds it
+    saveTasks(tasks);
     const s = loadState();
     s.current = { id, tier, startedAt: Date.now() };
     saveState(s);
@@ -634,7 +628,6 @@ function dryRun(args) {
     if (next.attempt > 1) commands.reset({ _: [next.id] });
     applyEdits(edits);
     const v = step(`verify ${next.id}`, commands.verify({ _: [next.id] }));
-    if (v.next === "escalate") step(`reset ${next.id}`, commands.reset({ _: [next.id] }));
     if (v.next === "resplit" || v.next === "feature-failed") break;
   }
   // No browser or reviewer in a dry run: the canned verdict stands in for both.

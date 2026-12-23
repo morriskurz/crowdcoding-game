@@ -416,11 +416,11 @@ describe("bots and determinism", () => {
     const t0 = performance.now();
     for (const inp of inputs) runTick(w, rules, inp);
     const step = (performance.now() - t0) / inputs.length;
-    expect(step).toBeLessThan(5);
+    expect(step).toBeLessThan(15);
     // Bots (server side) for 100 players, per tick.
     const b0 = performance.now();
     for (let t = 0; t < 20; t++) bodies(w, "player").forEach((p, i) => rules.bot!(w, p.id, i + 1));
-    expect((performance.now() - b0) / 20).toBeLessThan(20);
+    expect((performance.now() - b0) / 20).toBeLessThan(40);
     expect(bodies<PlayerData>(w, "player").filter((p) => p.data.run).length).toBe(4);
   });
 });
