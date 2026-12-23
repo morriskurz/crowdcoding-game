@@ -6,5 +6,40 @@
     "The speed pickup looks clearly different from the blast pickup: a pulsing cyan glow that stands out on the floor",
     "A boosted player is recognisable while the boost lasts (cyan aura or speed streaks), and the after clip shows the pickup on the field or a boosted player"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A glowing speed pickup appears on a random free floor cell shortly after a round starts and then every 20 seconds (300 ticks)",
+          "met": true,
+          "evidence": "after/video.mp4 about 3 s: bolt pickup appears on the free cell above bot11. rules.ts tickSpeedPickup with speedPickupFirstTicks 45 and speedPickupEveryTicks 300 (cap of 3 uncollected); rules.test.ts 'appears after 3 s on a free floor cell, then every 20 s' over 20 seeds."
+        },
+        {
+          "text": "A player who touches it collects it and moves 30% faster for 6 seconds (90 ticks), then returns to normal speed; this works the same for every player and bot",
+          "met": true,
+          "evidence": "rules.ts speedOf() is used by movePlayer for every player, speedBoostFactor 1.3, speedBoostTicks 90; rules.test.ts 'makes the player 30% faster for 90 ticks, then normal again'. In after/video.mp4 bot11 collects it and is boosted."
+        },
+        {
+          "text": "The speed pickup looks clearly different from the blast pickup: a pulsing cyan glow that stands out on the floor",
+          "met": true,
+          "evidence": "after/video.mp4 frames at about 3.0 s: cyan halo, rotating ring and white lightning bolt with a particle burst, against the purple/orange '+1' blast pickup in after/shot-2. assets.ts drawSpeedPickup pulses with pulse(fx.time, 1)."
+        },
+        {
+          "text": "A boosted player is recognisable while the boost lasts (cyan aura or speed streaks), and the after clip shows the pickup on the field or a boosted player",
+          "met": true,
+          "evidence": "after/shot-2: bot11 has a bright cyan ring that before/shot-2 does not have; video frames from 3 s show the ring and speed streaks behind it while it moves."
+        }
+      ],
+      "findings": [
+        "Optional polish: the cyan aura on a cyan-hued player (bot11 in the preview) reads mostly as a ring of the same colour; in assets.ts drawBoost add a white outer ring so it stands out on every player colour.",
+        "Optional polish: the pickup was on the floor for only about 0.3 s before a neighbouring bot took it; in rules.ts tickSpeedPickup prefer cells a few steps away from every player so viewers see it and there is a race for it."
+      ],
+      "packagesTree": "7a3d017efbb9598a7eb4fffdb37d0d7556946003+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-23T20:16:14.918Z"
+    }
+  ]
 }
