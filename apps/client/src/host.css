@@ -16,3 +16,27 @@ html, body { margin: 0; height: 100%; background: #0b0e14; overflow: hidden; ove
   #archived { top: 12px; bottom: auto; left: 8px; right: 122px; padding: 7px 10px; font-size: 12px; }
   #archived-vote, #archived a { display: none; }
 }
+
+/* First-minute bar (host.ts showIntro): only for a person who opened the game directly. */
+#intro {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 2; height: 32px; box-sizing: border-box;
+  display: flex; align-items: center; gap: 14px; padding: 0 12px;
+  background: #14161b; border-bottom: 1px solid #262a35; color: #c9cbd3; font: 13px Geist, system-ui, sans-serif;
+  white-space: nowrap; overflow: hidden;
+}
+#intro[hidden] { display: none; }
+#intro a { color: inherit; text-decoration: none; }
+.intro-brand { font-weight: 700; color: #fff !important; }
+.intro-what { overflow: hidden; text-overflow: ellipsis; min-width: 0; color: #9a9db0; }
+.intro-me-wrap { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+#intro-me { color: #fff; }
+#intro-reroll { font: inherit; font-size: 11px; color: #9a9db0; background: none; border: 1px solid #343846; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+#intro-reroll[hidden] { display: none; }
+.intro-cta { background: #8b8cff; color: #0d0e12 !important; font-weight: 600; border-radius: 5px; padding: 4px 10px; }
+body.with-intro #game { margin-top: 32px; height: calc(100vh - 32px); height: calc(100dvh - 32px); }
+@media (max-width: 700px) {
+  #intro { gap: 8px; padding: 0 8px; font-size: 12px; }
+  .intro-what, .intro-me-wrap { display: none; }
+  .intro-cta { margin-left: auto; padding: 3px 8px; }
+  body.with-intro #archived { top: 44px; }
+}

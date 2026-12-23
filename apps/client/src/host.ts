@@ -4,6 +4,7 @@
 import "./host.css";
 import { connect, sendInput } from "./net.js";
 import { SendBudget, parseGameMessage, type HostMessage } from "./bridge.js";
+import { isPlayerName, randomPlayerName } from "@tcg/shared";
 
 const frame = document.getElementById("game") as HTMLIFrameElement;
 const banner = document.getElementById("banner")!;
@@ -25,8 +26,43 @@ const roomName = slug ?? ((q.get("room") ?? "main").replace(/[^a-z0-9-_]/gi, "")
 frame.src = slug ? `/${slug}/game` : "/game";
 let archived = false;
 const env = q.get("env") === "live" ? "live" : "preview";
-const name = (q.get("name") ?? "anon").slice(0, 16);
 const spectate = q.has("spectate") && q.get("spectate") !== "0" && q.get("spectate") !== "false";
+const NAME_KEY = "tcg-name";
+const name = pickName();
+const touch = matchMedia?.("(pointer: coarse)").matches ?? false;
+
+// A generated name (the server accepts nothing else, see @tcg/shared names.ts), kept per browser.
+function pickName(): string {
+  const asked = q.get("name");
+  if (isPlayerName(asked)) return asked;
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(NAME_KEY); } catch { /* storage blocked */ }
+  if (isPlayerName(saved)) return saved;
+  const fresh = randomPlayerName();
+  try { localStorage.setItem(NAME_KEY, fresh); } catch { /* storage blocked */ }
+  return fresh;
+}
+
+// The first-minute bar: what this is, who you are, where the stream is. Not in the stream overlay's
+// embed (it is framed), not for recorders (?bare=1 or a webdriver browser): the clips stay clean.
+function showIntro(): boolean {
+  const bar = document.getElementById("intro");
+  if (!bar || window.top !== window || q.get("bare") === "1" || navigator.webdriver) return false;
+  bar.hidden = false;
+  document.body.classList.add("with-intro");
+  const me = document.getElementById("intro-me")!;
+  me.textContent = spectate ? "watching" : `you are ${name}`;
+  const reroll = document.getElementById("intro-reroll") as HTMLButtonElement;
+  reroll.hidden = spectate;
+  reroll.addEventListener("click", () => {
+    try { localStorage.setItem(NAME_KEY, randomPlayerName()); } catch { /* storage blocked */ }
+    q.delete("name");
+    const qs = q.toString();
+    location.replace(`${location.pathname}${qs ? `?${qs}` : ""}`);
+  });
+  return true;
+}
+const intro = showIntro();
 
 // The sandboxed frame has an opaque origin, so "*" is the only possible target. Nothing we send
 // is secret: snapshots are what every player receives anyway.
@@ -34,9 +70,10 @@ function post(m: HostMessage): void {
   if (ready) frame.contentWindow?.postMessage(m, "*");
 }
 
-function setStatus(text: string): void {
+// `text` goes to #banner for scripts (version, env, room); players see `shown` on the canvas.
+function setStatus(text: string, shown = text): void {
   banner.textContent = text;
-  status = { t: "status", text, me: spectate ? null : ws.id ?? null, draining, spectator: spectate };
+  status = { t: "status", text: shown, me: spectate ? null : ws.id ?? null, draining, spectator: spectate };
   post(status);
 }
 
@@ -69,7 +106,8 @@ const ws = connect(roomName, (snap) => {
   } else {
     draining = false;
     if (hello.archived === true) showArchived(String(hello.title ?? hello.game ?? ""), hello.prototype === true);
-    setStatus(`${hello.prototype === true ? "prototype" : archived ? "archived" : "live"} ${hello.version ?? "?"} [${env}:${roomName}] — ${spectate ? "spectating · V play" : "WASD play · V watch"}`);
+    const controls = spectate ? (touch ? "" : "V: play") : touch ? `you are ${name}` : `${intro ? "" : `you are ${name} · `}WASD/arrows: move · Space: action · V: watch`;
+    setStatus(`${hello.prototype === true ? "prototype" : archived ? "archived" : "live"} ${hello.version ?? "?"} [${env}:${roomName}] — ${spectate ? "spectating · V play" : "WASD play · V watch"}`, controls);
     seenVersion = hello.version ?? seenVersion;
   }
 }, { env, name, spectate });
