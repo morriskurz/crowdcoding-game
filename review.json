@@ -6,5 +6,42 @@
     "Above every living player's head there are bomb pips: one filled pip per bomb they can drop right now, a hollow pip for a slot whose bomb is out on the field",
     "In the after clip, players are seen with two pips, and a pip empties when that player drops a bomb and refills when it blasts"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A player starts with 1 bomb held; 20 s (300 ticks) after one of their bombs blasts they hold one more, and can then have two live bombs at once",
+          "met": true,
+          "evidence": "rules.ts startExtraBomb/tickExtraBombs and dropBomb (liveBombs >= data.bombs); rules.test.ts 'is earned exactly extraBombTicks after the player's bomb blasts' and 'lets the player have two live bombs at once, not three'; 72/72 game tests pass"
+        },
+        {
+          "text": "A player never holds more than 2 bombs, however many of their bombs blast",
+          "met": true,
+          "evidence": "rules.ts clamps to config.maxBombsHeld = 2; rules.test.ts 'never goes above maxBombsHeld and starts no countdown there'"
+        },
+        {
+          "text": "Above every living player's head there are bomb pips: one filled pip per bomb they can drop right now, a hollow pip for a slot whose bomb is out on the field",
+          "met": true,
+          "evidence": "after/shot-1: a filled pip above idle players; after/shot-2: hollow pips on bot8, bot0, bot11, bot5, bot6 while bombs are on the field; assets.test.ts covers no pips on a ghost"
+        },
+        {
+          "text": "In the after clip, players are seen with two pips, and a pip empties when that player drops a bomb and refills when it blasts",
+          "met": true,
+          "evidence": "after/shot-2 shows emptied pips, after/shot-3 shows refilled pip plus charging ring (bot0, bot11) as the second pip; an actually earned second bomb never appears in the 12 s clip"
+        }
+      ],
+      "findings": [
+        "Pips are small (PIP_R 4.2, about 10 px in the 1280 px clip, a few px on a phone): optionally raise PIP_R to about 6 and PIP_GAP to about 17 in packages/games/bomber-20261101/assets.ts (assets.test.ts matches radius 4.2, so update it too).",
+        "The 12 s clip cannot show the payoff: the second bomb arrives at least about 23 s into a round (config.extraBombTicks = 300), so viewers see only the charging ring and never '+1 BOMB' or two live bombs.",
+        "'1 chain' popups cover pips and names (after/shot-3, bot8); this comes from the existing popups, minor.",
+        "The preview ocr gate failure is not caused by this feature: tesseract is not installed here ('tesseract failed ... undefined' is a spawn failure in scripts/gates/ocr.mjs), so the offensive-text check did not run at all."
+      ],
+      "packagesTree": "d623e87dce52cee040318466f8bbbd73caa9ec34+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-23T21:04:43.438Z"
+    }
+  ]
 }
