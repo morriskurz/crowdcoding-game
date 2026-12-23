@@ -41,7 +41,6 @@ test("validateTasks: engine tasks (owner decision: the engine may be rebuilt)", 
   const ok = task({ id: "t1", tier: "sonnet", files: ["packages/kit/src/fx.ts", "packages/kit/src/fx.test.ts"] });
   assert.deepEqual(validateTasks([ok, task({ id: "t2", tier: "opus", files: ["apps/client/src/game/main.ts"] })], G), []);
   const errs = (t) => validateTasks([t], G).join("\n");
-  assert.match(errs(task({ tier: "muse", files: ["packages/kit/src/fx.ts"] })), /sonnet or opus/);
   assert.match(errs(task({ tier: "sonnet", files: ["packages/kit/src/fx.ts", G + "assets.ts"] })), /engine files only/);
   assert.match(errs(task({ tier: "sonnet", files: ["packages/kit/src/fx.ts", "packages/kit/src/camera.ts"] })), /one engine source/);
   for (const f of ["apps/server/src/room.ts", "apps/client/src/net.ts", "packages/kit/package.json", "scripts/guard.mjs"]) {
@@ -54,7 +53,6 @@ test("validateTasks: format and plan rules", () => {
   const errs = (t) => validateTasks([t], G).join("\n");
   assert.match(errs(task({ files: ["apps/server/src/x.ts"] })), /outside/);
   assert.match(errs(task({ files: [G + "../h/config.ts"] })), /outside/);
-  assert.match(errs(task({ tier: "muse", files: [G + "rules.ts"] })), /muse tasks only/);
   assert.match(errs(task({ tier: "sonnet", files: [G + "rules.ts", G + "config.ts"] })), /one source file/);
   assert.match(errs(task({ tier: "sonnet", files: [G + "rules.ts", G + "assets.test.ts"] })), /one source file/);
   assert.match(errs(task({ files: [G] })), /dir entry|directory/);
@@ -67,29 +65,30 @@ test("validateTasks: format and plan rules", () => {
   assert.deepEqual(validateTasks([task({ id: "t3.1" })], G), []);
 });
 
-test("escalation ladder: muse x2 -> sonnet x2 -> opus x2 -> failed + resplit", () => {
+test("every attempt is opus: three tries -> failed + resplit", () => {
   const t = task();
   const seen = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 3; i++) {
     const tier = nextTier(t);
     const r = recordAttempt(t, { tier, ok: false, minutes: 1, error: `red ${i}` });
     seen.push(`${tier}:${r.next}`);
   }
-  assert.deepEqual(seen, ["muse:retry", "muse:escalate", "sonnet:retry", "sonnet:escalate", "opus:retry", "opus:resplit"]);
+  assert.deepEqual(seen, ["opus:retry", "opus:retry", "opus:resplit"]);
   assert.equal(t.failed, true);
   assert.equal(t.done, false);
-  assert.equal(t.actualMin, 6);
-  assert.equal(t.error, "red 5");
+  assert.equal(t.actualMin, 3);
+  assert.equal(t.error, "red 2");
   assert.equal(nextTier(t), "exhausted");
 });
 
-test("escalation starts at the task's own tier; success marks done", () => {
+test("a task from before the switch continues at opus, old attempts do not count; success marks done", () => {
   const t = task({ tier: "sonnet", files: [G + "rules.ts"] });
-  assert.equal(nextTier(t), "sonnet");
-  recordAttempt(t, { tier: "sonnet", ok: false, minutes: 2.04 });
-  const r = recordAttempt(t, { tier: "sonnet", ok: true, minutes: 3 });
+  assert.equal(nextTier(t), "opus");
+  t.attempts = [{ tier: "sonnet", ok: false, minutes: 2 }];
+  assert.equal(nextTier(t), "opus");
+  const r = recordAttempt(t, { tier: "opus", ok: true, minutes: 3 });
   assert.equal(r.next, "done");
-  assert.deepEqual(t.attempts, [{ tier: "sonnet", ok: false, minutes: 2 }, { tier: "sonnet", ok: true, minutes: 3 }]);
+  assert.deepEqual(t.attempts, [{ tier: "sonnet", ok: false, minutes: 2 }, { tier: "opus", ok: true, minutes: 3 }]);
   assert.equal(t.actualMin, 5);
   assert.equal(t.done, true);
   assert.equal(nextTier(t), "done");
@@ -101,6 +100,7 @@ test("resplit: failed task superseded by <id>.n subtasks in place; subtasks cann
   assert.deepEqual(out.map((t) => t.id), ["t1", "t2", "t2.1", "t2.2", "t3"]);
   assert.match(out[1].error, /^re-split into t2\.1,t2\.2; last error: red/);
   assert.equal(nextTask(out).id, "t2.1");
+  assert.deepEqual([out[2].tier, out[3].tier], ["opus", "opus"], "whatever tier the split asked for");
   assert.deepEqual(validateTasks(out, G), []);
   assert.throws(() => resplit(out, "t3", [{}]), /not failed/);
   const failedSub = recordAttempt(out[2], { tier: "opus", ok: false, minutes: 1 });

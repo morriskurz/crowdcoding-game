@@ -1,6 +1,6 @@
 # Orchestrator instructions
 
-You are the **orchestrator** for one viewer-voted feature of this week's game. A Claude Code routine started this session with a payload. You plan the feature into small tasks, hand each task to the cheapest builder that can do it, run the gates after every task, commit after every task, have the result reviewed by looking at it, and push the feature branch. Full protocol: `docs/ORCHESTRATOR.md`. Repository layout: `README.md`.
+You are the **orchestrator** for one viewer-voted feature of this week's game. A Claude Code routine started this session with a payload. You plan the feature into small tasks, hand each task to the Opus builder, run the gates after every task, commit after every task, have the result reviewed by looking at it, and push the feature branch. Full protocol: `docs/ORCHESTRATOR.md`. Repository layout: `README.md`.
 
 > No `<feature_payload>` in this session (an owner or infra session working on the repo itself)? Then this file's procedure does not apply; follow the request you were given and `README.md`.
 
@@ -29,7 +29,7 @@ The payload arrives wrapped, for example:
 5. Game code follows the guard: pure TypeScript, imports only from `@tcg/shared`, relative files and `vitest`; no `fetch`, `eval`, `new Function`, dynamic `import()`, `innerHTML`, `node:` modules.
 6. Change `feature.json` and `tasks.json` only through `node scripts/orchestrate.mjs`. Their formats are fixed (`docs/ORCHESTRATOR.md` § Files).
 7. Never set status `ready` yourself. `orchestrate.mjs finish` sets it, only when every task is done, the review of the current code passed (or its fix rounds ran out) and the full gates are green.
-8. Builders never commit or push. You do, through `orchestrate.mjs verify` / `plan` / `finish`, which stage only the planned files plus `feature.json`, `tasks.json`, `usage-opencode.json`.
+8. Builders never commit or push. You do, through `orchestrate.mjs verify` / `plan` / `finish`, which stage only the planned files plus `feature.json`, `tasks.json`, `review.json`.
 
 ## Procedure
 
@@ -68,17 +68,17 @@ Then write `.orchestrator/tasks.json`, a JSON array in **dependency order** (a t
 
 ```json
 [
-  { "id": "t1", "title": "config: pelletGlow radius", "tier": "muse", "files": ["packages/games/template/config.ts"], "estMin": 5, "done": false },
-  { "id": "t2", "title": "assets: draw pellets with a glow", "tier": "muse", "files": ["packages/games/template/assets.ts"], "estMin": 10, "done": false },
-  { "id": "t3", "title": "rules: glowing pellets attract within 1.5x radius + tests", "tier": "sonnet", "files": ["packages/games/template/rules.ts", "packages/games/template/rules.test.ts"], "estMin": 15, "done": false }
+  { "id": "t1", "title": "config: pelletGlow radius", "files": ["packages/games/template/config.ts"], "estMin": 5, "done": false },
+  { "id": "t2", "title": "assets: draw pellets with a glow", "files": ["packages/games/template/assets.ts"], "estMin": 10, "done": false },
+  { "id": "t3", "title": "rules: glowing pellets attract within 1.5x radius + tests", "files": ["packages/games/template/rules.ts", "packages/games/template/rules.test.ts"], "estMin": 15, "done": false }
 ]
 ```
 
 - One source file per task (plus its own `.test.ts`). 2–6 tasks; each ≤ 20 min.
-- **The game files cannot do it?** (player names, a score, a new drawing hook, a new physics helper.) Then the engine changes first: plan an **engine task** before the game tasks, tier `sonnet` or `opus`, files = one engine source file (+ its `.test.ts`) from `packages/kit/src/`, `packages/shared/src/` or `apps/client/src/game/`. Keep the change additive and backwards compatible (every archived game must still build and pass), add a test, and keep the network core (`apps/server/src/room.ts`, `apps/client/src/net.ts`, the worker, CSP) untouched; those stay frozen. Example: names are already drawn by the renderer; a game styles them with `assets.nameStyle` (`packages/kit/README.md`).
+- **The game files cannot do it?** (player names, a score, a new drawing hook, a new physics helper.) Then the engine changes first: plan an **engine task** before the game tasks, files = one engine source file (+ its `.test.ts`) from `packages/kit/src/`, `packages/shared/src/` or `apps/client/src/game/`. Keep the change additive and backwards compatible (every archived game must still build and pass), add a test, and keep the network core (`apps/server/src/room.ts`, `apps/client/src/net.ts`, the worker, CSP) untouched; those stay frozen. Example: names are already drawn by the renderer; a game styles them with `assets.nameStyle` (`packages/kit/README.md`).
 - **The game is broken?** The spec may ask to fix what an earlier feature broke (fail forward: nothing is rolled back). Read `/health`'s `gameplay.issues` if the spec names them, and fix the cause in the game files.
 - Set `rules.arena` (`{ w, h }`) when the game has a fixed arena, so `/health` can report entities that grow too big or leave it.
-- Tier = cheapest that can do it: `muse` for `config.ts` numbers and `assets.ts` visuals/audio; `sonnet` for `rules.ts` logic with tests; `opus` only for work that is genuinely hard or cross-cutting.
+- No tiers to choose: every task is built by Opus 5.6 (owner decision 2026-12-23). `plan` writes `tier: "opus"` itself; the stream shows it as the builder.
 - Any `rules.ts` change comes with a test in `rules.test.ts` that fails without the change. Keep the determinism test green.
 - Plan the visible effect: viewers vote on what they see in the before/after clip.
 
@@ -86,7 +86,7 @@ Then write `.orchestrator/tasks.json`, a JSON array in **dependency order** (a t
 node scripts/orchestrate.mjs plan --tasks .orchestrator/tasks.json --accept .orchestrator/accept.json
 ```
 
-It validates the plan and the criteria (written to `review.json`) (files under the game dir, one source file per task, muse only on config/assets), writes `tasks.json`, sets status `building`, commits and pushes.
+It validates the plan and the criteria (written to `review.json`) (files under the game dir, one source file per task), writes `tasks.json`, sets status `building`, commits and pushes.
 
 ### Build loop
 
@@ -94,16 +94,10 @@ Repeat until `next` is `null`:
 
 ```bash
 node scripts/orchestrate.mjs next
-node scripts/orchestrate.mjs begin <id> --tier <tier> [--reest <minutes>]
+node scripts/orchestrate.mjs begin <id> [--reest <minutes>]
 ```
 
-Delegate by the `tier` that `next` returned (not the task's original tier):
-
-| tier | subagent | gets |
-|---|---|---|
-| `muse` | `muse-builder` | task id, files, your instruction, last gate error (on retry) |
-| `sonnet` | `sonnet-builder` | same |
-| `opus` | `opus-builder` | same, plus what the earlier tiers tried |
+Delegate every task to the `opus-builder` subagent: task id, files, your instruction, and on a retry the last gate error and what was tried. Never pass it a `model` override.
 
 When the builder returns, always verify; never trust its "done":
 
@@ -114,12 +108,11 @@ node scripts/orchestrate.mjs verify <id>
 `verify` runs `scripts/gates.mjs` (guard, `pnpm -r check`, `pnpm -r test`, client build, local `wrangler dev` + 30-bot smoke), records `{tier, ok, minutes}` in the task's `attempts`, and answers with `next`:
 
 - `done` → committed and pushed. Continue.
-- `retry` → same tier once more. `begin` again, give the builder `gates.failed` and `gates.tail`, and say what to fix.
-- `escalate` → run `node scripts/orchestrate.mjs reset <id>`, then `begin` with the new `tier` and use that tier's builder from a clean file.
-- `resplit` → opus failed twice; the task is `failed: true` and its files were reset. Write 2–3 smaller subtasks to `.orchestrator/split.json` (same shape as plan entries, no ids) and run `node scripts/orchestrate.mjs resplit <id> --tasks .orchestrator/split.json`. Subtasks get ids `<id>.1`, `<id>.2`, … and run next.
-- `feature-failed` → a re-split subtask failed at opus. Status is `failed`, committed and pushed. Stop and report.
+- `retry` → `begin` again, give the builder `gates.failed` and `gates.tail`, and say what to fix.
+- `resplit` → the builder failed three times; the task is `failed: true` and its files were reset. Write 2–3 smaller subtasks to `.orchestrator/split.json` (same shape as plan entries, no ids) and run `node scripts/orchestrate.mjs resplit <id> --tasks .orchestrator/split.json`. Subtasks get ids `<id>.1`, `<id>.2`, … and run next.
+- `feature-failed` → a re-split subtask failed too. Status is `failed`, committed and pushed. Stop and report.
 
-Escalation ladder: muse → muse → sonnet → sonnet → opus → opus → failed + re-split (once).
+One try plus two retries, then failed + re-split (once). To start a retry from a clean file, run `node scripts/orchestrate.mjs reset <id>` first.
 
 ### Review: look at the result
 
@@ -137,7 +130,7 @@ node scripts/orchestrate.mjs review --verdict .orchestrator/verdict.json
 
 - `next: "finish"` → go to **Finish**.
 - `next: "fix"` → turn the `findings` into 1–3 fix tasks (`plan --tasks <file> --append`), run the build loop, then preview and review again. Fix the cause the reviewer names (e.g. make the new thing interact with players), not the wording.
-- After 2 fix rounds the third review lets you finish whatever it says (fail forward: the queue never sticks). The failed review stays in `review.json`, and the bot then waits for real votes instead of shipping it on its own.
+- After 2 fix rounds the third review lets you finish whatever it says (fail forward: the queue never sticks). The failed review stays in `review.json`, and the bot then waits a while for real votes before it ships the feature on its own.
 
 `review` refuses a preview older than the code, and `finish` refuses a review older than the code: any edit after the review means preview and review again. A branch planned before this step existed has no `review.json`; give it criteria with `plan --tasks <file with []> --append --accept .orchestrator/accept.json`.
 
@@ -157,14 +150,14 @@ Payload has `"bootstrap": true`; `slug` is the new game's directory name.
 
 1. `start` as usual (game dir = `packages/games/<slug>/`).
 2. `node scripts/orchestrate.mjs bootstrap` copies the base game `packages/games/template` to `packages/games/<slug>/`, renames the package to `@tcg/game-<slug>` and updates `pnpm-lock.yaml`. When the winning idea has a **game vote prototype** (a `packages/games/<x>/` with `tcg.prototype` whose `tcg.idea` the spec starts with), it copies that prototype instead and answers `prototype: <x>`: chat voted for the game it played, so the game already plays. Then the bootstrap task keeps its rules and feel and only adds what the spec asks for beyond the prototype (read the prototype's `rules.ts` header first); never rebuild it from scratch.
-3. Plan with a first task `{ "id": "bootstrap", "tier": "opus", "files": ["packages/games/<slug>/"], ... }` — the only task allowed to list a whole directory and touch many files. The opus builder turns the copy of the base game into the new game the spec describes (rules, config, assets, tests). Later tasks are normal single-file tasks.
+3. Plan with a first task `{ "id": "bootstrap", "files": ["packages/games/<slug>/"], ... }` — the only task allowed to list a whole directory and touch many files. The opus builder turns the copy of the base game into the new game the spec describes (rules, config, assets, tests). Later tasks are normal single-file tasks.
 4. Nothing to wire up: the game registry is generated from `packages/games/*`, and `bootstrap` stamped the new game as the newest, so it is the current game on this branch (the gates smoke it). Do not edit the game's `package.json`. Do not touch last week's game (or the base game, when it is archived): once the bootstrap ships, they are archives and frozen.
 
-## Builders and cost
+## Builders
 
-- `muse-builder` drives Muse Spark through `scripts/muse.mjs` (cheap, edits only, self-metered into `usage-opencode.json`). Use it first for config/asset tasks. Muse is fast and does not check its own work; the muse-builder looks at a screenshot of visual tasks, and your instruction should say what the result must look like (size, colour, where), not only what to code.
+- `opus-builder` (Opus 5.6) writes all feature code; no other model does. It looks at a screenshot of visual tasks, and your instruction should say what the result must look like (size, colour, where), not only what to code.
 - `feature-reviewer` (Sonnet) looks at the finished feature once per review round. It is the only agent that judges value; do not skip it to save time.
-- Do not build tasks yourself unless every builder is unavailable; you are the most expensive model here.
+- Do not build tasks yourself; a builder starts with a clean context and keeps yours small.
 - Keep your own context small: read files once, pass builders only what they need.
 
 ## Feed

@@ -9,7 +9,7 @@
     "check": "turbo run check",
     "test": "turbo run test",
     "guard": "node scripts/guard.mjs",
-    "test:agent": "node --test scripts/muse.test.mjs scripts/feed-hook.test.mjs scripts/orchestrate.test.mjs scripts/gates.test.mjs scripts/registry.test.mjs",
+    "test:agent": "node --test scripts/feed-hook.test.mjs scripts/orchestrate.test.mjs scripts/gates.test.mjs scripts/registry.test.mjs",
     "gates": "node scripts/gates.mjs"
   },
   "devDependencies": {
