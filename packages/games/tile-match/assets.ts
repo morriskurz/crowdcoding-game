@@ -653,7 +653,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.textAlign = "center";
     if (age < 6) {
       ctx.globalAlpha = clamp(Math.min(age / 0.3, (6 - age) / 0.6), 0, 1);
-      const y = narrow ? H / 2 + 80 : H * 0.3; // phone: between my tile (centre) and my panel
+      const y = narrow ? Math.min(H / 2 + 80, H - 270) : H * 0.3; // phone: between my tile (centre) and my panel
       const l1 = "Touch 2 other tiles of YOUR colour to POP them!";
       const l2 = "Whoever completes the trio scores 3 · Shove others away";
       ctx.font = `900 ${narrow ? 18 : 30}px system-ui, sans-serif`;
