@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { bombPips, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor } from "./assets.js";
+import { bombPips, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, torchTimer } from "./assets.js";
 import { config } from "./config.js";
-import { ringOf, SPEED_PICKUP, WATER } from "./rules.js";
+import { ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -221,6 +221,200 @@ describe("speed pickup", () => {
     const reset = collect(SPEED_PICKUP, 0, 800);
     expect(reset.fx.particles.emit).not.toHaveBeenCalled();
     expect(reset.texts).not.toContain("SPEED +30%");
+  });
+});
+
+describe("chain torch on the floor", () => {
+  const GOLD = "#ffd54a", RED = "#ff3d14", CYAN = "#35e0ff";
+  const torch = (ttl: number) => ent("t1", "pickup", { type: TORCH_PICKUP, cx: 2, cy: 2, ttl });
+
+  /** Records stroked arcs, fill colours, texts and the alphas things were filled with. */
+  function recCtx() {
+    const arcs: { r: number; from: number; to: number; style: string }[] = [];
+    const fills: string[] = [];
+    const texts: string[] = [];
+    const alphas: number[] = [];
+    let cur = { r: 0, from: 0, to: 0 };
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "arc") return (_x: number, _y: number, r: number, from: number, to: number) => { cur = { r, from, to }; };
+        if (prop === "stroke") return () => { arcs.push({ ...cur, style: String(t.strokeStyle) }); };
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); alphas.push(Number(t.globalAlpha)); };
+        if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, arcs, fills, texts, alphas };
+  }
+  function draw(e: Entity, time = 1) {
+    const c = recCtx();
+    drawEntity(c.ctx, e, mockFx(time));
+    return c;
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("counts the time left from 1 to 0 and flags the last ticks", () => {
+    expect(torchTimer(config.torchTicks)).toEqual({ share: 1, ending: false });
+    expect(torchTimer(config.torchTicks / 2)).toEqual({ share: 0.5, ending: false });
+    expect(torchTimer(config.torchEndingTicks + 1).ending).toBe(false);
+    expect(torchTimer(config.torchEndingTicks).ending).toBe(true);
+    expect(torchTimer(0)).toEqual({ share: 0, ending: true });
+  });
+
+  it("draws a flame in a gold ring, not the speed or the blast pickup", () => {
+    const t = draw(torch(config.torchTicks));
+    expect(t.fills).toEqual(expect.arrayContaining(["#ff5a1f", "#ff9a2e", "#fff6c2"]));
+    expect(t.arcs.map((a) => a.style)).toContain(GOLD);
+    expect(t.arcs.map((a) => a.style)).not.toContain(CYAN);
+    expect(t.texts).toEqual([]);
+    const speed = draw(ent("k1", "pickup", { type: SPEED_PICKUP, cx: 2, cy: 2 }));
+    expect(speed.arcs.map((a) => a.style)).toContain(CYAN);
+    expect(speed.fills).not.toContain("#ff5a1f");
+  });
+
+  it("opens the ring clockwise from the top as the time runs out, red at the end", () => {
+    const ring = (ttl: number, color: string) => draw(torch(ttl)).arcs.find((a) => a.style === color);
+    const full = ring(config.torchTicks, GOLD)!;
+    expect(full.to - full.from).toBeCloseTo(Math.PI * 2);
+    const half = ring(config.torchTicks / 2, GOLD)!;
+    expect(half.from).toBeCloseTo(Math.PI / 2); // the right half is gone, the left one is left
+    expect(half.to).toBeCloseTo(Math.PI * 1.5);
+    expect(ring(config.torchEndingTicks, GOLD)).toBeUndefined();
+    expect(ring(config.torchEndingTicks, RED)).toBeDefined();
+    expect(ring(0, RED)).toBeUndefined();
+  });
+
+  it("blinks only while it is ending", () => {
+    const alpha = (ttl: number, time: number) => Math.max(...draw(torch(ttl), time).alphas);
+    const on = Math.PI / 48, off = Math.PI / 16;
+    expect(alpha(config.torchEndingTicks, on)).toBe(1);
+    expect(alpha(config.torchEndingTicks, off)).toBeLessThan(0.5);
+    expect(alpha(config.torchEndingTicks + 1, off)).toBe(1);
+  });
+
+  it("throws orange sparks once, where a torch appears", () => {
+    const fx = mockFx(850);
+    const next = { round: roundEnt(), t1: torch(config.torchTicks) };
+    onSnapshot({ round: roundEnt() }, next, fx);
+    expect(fx.particles.emit).toHaveBeenCalledTimes(1);
+    expect(fx.particles.emit.mock.calls[0][0]).toMatchObject({ x: 100, y: 100, color: "#ff9a2e" });
+    onSnapshot(next, next, fx);
+    expect(fx.particles.emit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("chain torch on the players", () => {
+  const FLAME = "#ff5a1f", ORANGE = "#ff9a2e", GOLD = "#ffd54a";
+
+  /** Records fill colours and texts with their height and colour. */
+  function recCtx() {
+    const fills: string[] = [];
+    const texts: { s: string; y: number; style: string }[] = [];
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); };
+        if (prop === "fillText") return (s: string, _x: number, y: number) => { texts.push({ s, y, style: String(t.fillStyle) }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, fills, texts };
+  }
+  const player = (data: Record<string, unknown>) => ent("a", "player", data);
+  const floor = () => ent("t1", "pickup", { type: TORCH_PICKUP, cx: 2, cy: 2, ttl: 40 });
+  function draw(data: Record<string, unknown>) {
+    const c = recCtx();
+    drawEntity(c.ctx, player(data), mockFx(1));
+    return c;
+  }
+  function change(prev: Ents, next: Ents, time: number, me = "a") {
+    const fx = mockFx(time);
+    fx.me = me;
+    onSnapshot({ round: roundEnt(), ...prev }, { round: roundEnt(), ...next }, fx);
+    const c = recCtx();
+    drawOverlay(c.ctx, fx);
+    const emits: any[] = fx.particles.emit.mock.calls.map(([o]: any[]) => o);
+    const count = (color: string) => emits.filter((o) => o.color === color).reduce((n, o) => n + o.count, 0);
+    return { texts: c.texts, all: c.texts.map((t) => t.s).join("|"), emits, count, sounds: fx.sfx.play.mock.calls.map(([n]: any[]) => n) };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("draws a flame and a gold x2 on a living holder only", () => {
+    const lit = draw({ torch: true });
+    expect(lit.fills).toEqual(expect.arrayContaining([FLAME, ORANGE, "#fff6c2"]));
+    expect(lit.texts.find((t) => t.s === "x2")?.style).toBe(GOLD);
+    for (const off of [{ torch: false }, { torch: true, dead: true }, { torch: true, dead: true, drowned: true }]) {
+      expect(draw(off).fills).not.toContain(FLAME);
+      expect(draw(off).texts.map((t) => t.s)).not.toContain("x2");
+    }
+  });
+
+  it("tells the local taker TORCH! BOMB READY, not BLAST +1", () => {
+    const take = (time: number, me: string) =>
+      change({ a: player({ torchSeq: 0, bombs: 1 }), t1: floor() }, { a: player({ torchSeq: 1, bombs: 2 }) }, time, me);
+    const mine = take(1100, "a");
+    expect(mine.texts.find((t) => t.s === "TORCH! BOMB READY")?.style).toBe(ORANGE);
+    expect(mine.all).not.toContain("BLAST +1");
+    expect(mine.all).not.toContain("+1 BOMB");
+    expect(mine.sounds).toEqual(["pickup"]);
+    expect(mine.count(ORANGE) + mine.count(GOLD)).toBe(30);
+    const other = take(1110, "z");
+    expect(other.all).not.toContain("TORCH!");
+    expect(other.sounds).toEqual([]);
+    expect(other.count(ORANGE)).toBeGreaterThan(0);
+  });
+
+  it("only smokes when a torch goes out, also with a player on its cell; a round reset is silent", () => {
+    const out = change({ a: player({ torchSeq: 1 }), t1: floor() }, { a: player({ torchSeq: 1 }) }, 1120);
+    expect(out.all).not.toMatch(/TORCH|BLAST/);
+    expect(out.sounds).toEqual([]);
+    expect(out.emits).toHaveLength(1);
+    expect(out.emits[0]).toMatchObject({ color: "#8b8f98", additive: false });
+    const later = ent("round", "round", { phase: "play", round: 2 });
+    expect(change({ t1: floor() }, { round: later }, 1130).emits).toHaveLength(0);
+  });
+
+  it("pops up the torch knockout for everyone, clear of the popups of the same moment", () => {
+    const from = { torchKoSeq: 0, ko: 0, chainSeq: 0, bountySeq: 0, bombs: 1 };
+    const to = { torchKoSeq: 1, ko: 1, chainSeq: 1, chain: 6, bombs: 1 };
+    const ko = (more: Record<string, unknown>, time: number, me: string) => change({ a: player(from) }, { a: player({ ...to, ...more }) }, time, me);
+    const y = (r: { texts: { s: string; y: number }[] }, part: string) => r.texts.find((t) => t.s.includes(part))!.y;
+    const plain = ko({}, 1140, "z");
+    expect(plain.all).toContain("TORCH x2 · CHAIN 6");
+    expect([plain.count(ORANGE), plain.count(GOLD)]).toEqual([40, 15]);
+    expect(plain.sounds).toEqual([]);
+    expect(y(plain, "6 chain") - y(plain, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    const bounty = ko({ bountySeq: 1 }, 1150, "a");
+    expect(y(bounty, "LEADER KO") - y(bounty, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    expect(bounty.sounds).toContain("powerup");
+    const bomb = ko({ bombs: 2 }, 1160, "a");
+    expect(y(bomb, "+1 BOMB") - y(bomb, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    expect(change({ a: player(to) }, { a: player(to) }, 1170).all).not.toContain("TORCH x2");
+  });
+
+  it("drops an ember from a holder now and then, not every snapshot", () => {
+    const lit = { a: player({ torch: true }) };
+    expect(change(lit, lit, 1180).count(ORANGE)).toBe(2);
+    expect(change(lit, lit, 1180.1).emits).toHaveLength(0);
+    expect(change(lit, lit, 1181).count(ORANGE)).toBe(2);
+    expect(change({ a: player({ torch: true, dead: true }) }, { a: player({ torch: true, dead: true }) }, 1182).emits).toHaveLength(0);
+  });
+
+  it("lists the lit torch in the local player's status panel", () => {
+    const all = (torch: boolean, time: number) => change({ a: player({ torch }) }, { a: player({ torch }) }, time).all;
+    expect(all(true, 1190)).toContain("next KO x2");
+    expect(all(false, 1200)).not.toContain("next KO x2");
   });
 });
 
