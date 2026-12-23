@@ -8,10 +8,11 @@ export const config = {
   arena: 1600, // px, width = height
   // Platform radius at round start = platformBase + platformPerPlayer * sqrt(players), capped.
   platformBase: 130,
-  platformPerPlayer: 58,
+  platformPerPlayer: 64,
   platformMax: 640,
   shrinkSeconds: 30, // the platform shrinks steadily during the last this many seconds
   shrinkTo: 0.4, // ... down to this share of its start radius
+  duelLeadSeconds: 3, // final duel (two left): the clock jumps to shrinkSeconds + this
   lavaRing: 150, // px of lava beyond the edge that ghosts may swim in
 
   // Players (everyone is the same size: speed decides hits, not size)

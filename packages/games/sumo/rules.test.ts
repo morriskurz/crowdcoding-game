@@ -279,6 +279,16 @@ describe("round loop", () => {
     for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) expect(Math.hypot(ps[i].x - ps[j].x, ps[i].y - ps[j].y)).toBeGreaterThan(40);
   });
 
+  it("final duel: when two of four or more are left, the clock jumps to just before the shrink", () => {
+    const w = arena({ a: [0, 0], b: [0, 0], c: [0, 0], d: [0, 0] });
+    const R = rd(w).R;
+    put(w, "a", -40, 0); put(w, "b", 40, 0); put(w, "c", R + 5, 0); put(w, "d", -R - 5, 0);
+    rd(w).start = 4;
+    tick(w);
+    expect(rd(w).phase).toBe("play");
+    expect(rd(w).ticksLeft).toBe((config.shrinkSeconds + config.duelLeadSeconds) * HZ);
+  });
+
   it("time-out: most knockouts among the living wins; a tie goes to the survivor nearest the centre", () => {
     const w = arena({ a: [0, 0], b: [0, 0], c: [0, 0] });
     put(w, "a", 40, 0); put(w, "b", 10, 0); put(w, "c", -40, 0);

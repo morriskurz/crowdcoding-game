@@ -19,6 +19,7 @@ let latest: Ents = {};
 let roundStartAt = -10; // fx.time when the current round's play phase began
 let resultsAt = -10;
 let shrinkAt = -10;
+let duelAt = -10;
 const popups: { x: number; y: number; text: string; color: string; t0: number; life: number; size: number }[] = [];
 const flashes = new Map<string, { t: number; pow: number }>();
 const trails = new Map<string, Trail>();
@@ -506,6 +507,10 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     fx.sfx.play(fx.me && wid === fx.me ? "win" : fx.me && next[fx.me] ? "lose" : "win", { volume: 0.7 });
   }
   const shrinkTicks = config.shrinkSeconds * HZ;
+  if (nr.phase === "play" && pr.round === nr.round && num(pr.ticksLeft, 0) - num(nr.ticksLeft, 0) > HZ) {
+    duelAt = fx.time;
+    fx.sfx.play("powerup", { volume: 0.6, pitch: 0.7 });
+  }
   if (nr.phase === "play" && num(pr.ticksLeft, 0) >= shrinkTicks && num(nr.ticksLeft, 0) < shrinkTicks) {
     shrinkAt = fx.time;
     fx.sfx.play("explode", { volume: 0.4, pitch: 0.5 });
@@ -698,6 +703,16 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.font = `bold ${narrow ? 14 : 17}px system-ui, sans-serif`;
       outlined(ctx, narrow ? "Hold the button to charge, let go to ram" : "Move: WASD / arrows · Hold SPACE to charge, release to ram", W / 2, y + (narrow ? 54 : 36), "#ffe0b8", 4, maxW);
     }
+    ctx.globalAlpha = 1;
+  }
+  if (play && fx.time - duelAt < 2.6) {
+    ctx.font = `bold ${narrow ? 26 : 40}px system-ui, sans-serif`;
+    ctx.globalAlpha = clamp(2.6 - (fx.time - duelAt), 0, 1);
+    const s = 1 + Math.max(0, 0.3 - (fx.time - duelAt)) * 2;
+    ctx.font = `bold ${Math.round((narrow ? 26 : 40) * s)}px system-ui, sans-serif`;
+    outlined(ctx, "FINAL DUEL!", W / 2, H * 0.22, "#ffe14a", 7, W - 24);
+    ctx.font = `bold ${narrow ? 15 : 19}px system-ui, sans-serif`;
+    outlined(ctx, "The platform starts shrinking", W / 2, H * 0.22 + (narrow ? 28 : 38), "#ffffff", 4, W - 24);
     ctx.globalAlpha = 1;
   }
   if (play && fx.time - shrinkAt < 2.5) {

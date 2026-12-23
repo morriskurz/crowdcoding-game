@@ -18,7 +18,7 @@
 //
 // ROUND: platform radius scales with the player count at round start. A round ends when one living
 // player is left (if it started with two or more) or after 90 s; the platform shrinks steadily in the
-// last 30 s. On time-out the living player with the most knockouts wins (tie: the most knockouts overall
+// last 30 s. Final duel: when only two are left (of 4+), the clock jumps to 33 s so the shrink starts soon. On time-out the living player with the most knockouts wins (tie: the most knockouts overall
 // if that player is strictly ahead, else the tied survivor closest to the centre). 5 s of results, then
 // everyone is back on the platform at evenly spaced spawn points with 1.5 s of spawn protection
 // (no collisions, ghosts cannot pull; dashing ends it early).
@@ -711,6 +711,9 @@ export function step(w: World, inputs: Readonly<Record<string, Input>>): void {
   for (const p of all) quantize(p);
   r.ticksLeft--;
   const left = all.filter((p) => p.data.s === ALIVE).length;
+  // Final duel: with two left the clock jumps to just before the shrink, so it never drags on.
+  const duelTicks = (config.shrinkSeconds + config.duelLeadSeconds) * HZ;
+  if (left === 2 && r.start >= 4 && r.ticksLeft > duelTicks) r.ticksLeft = duelTicks;
   if ((r.start >= 2 && left <= 1) || r.ticksLeft <= 0) endRound(w, re);
 }
 
