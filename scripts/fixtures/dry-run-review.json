@@ -8,7 +8,7 @@
     {
       "id": "t1",
       "title": "config: faster bots",
-      "tier": "muse",
+      "tier": "opus",
       "files": [
         "packages/games/template/config.ts"
       ],

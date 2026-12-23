@@ -56,9 +56,9 @@ Both live at the repo root on the feature branch. Their formats are fixed; `orch
 `tasks.json`: a JSON array, **in dependency order** (the format has no dependency field; a task may only rely on tasks before it).
 
 ```json
-[{ "id": "t2", "title": "assets: draw pellets with a glow", "tier": "muse", "files": ["packages/games/template/assets.ts"],
+[{ "id": "t2", "title": "assets: draw pellets with a glow", "tier": "opus", "files": ["packages/games/template/assets.ts"],
    "estMin": 10, "agentReEst": 8, "actualMin": 0.5, "done": true, "failed": false, "error": "…",
-   "attempts": [{ "tier": "muse", "ok": false, "minutes": 0.1 }, { "tier": "sonnet", "ok": true, "minutes": 0.3 }] }]
+   "attempts": [{ "tier": "opus", "ok": false, "minutes": 0.1 }, { "tier": "opus", "ok": true, "minutes": 0.3 }] }]
 ```
 
 `agentReEst`, `actualMin`, `failed`, `error`, `attempts` are optional. `actualMin` is the sum of attempt minutes.
@@ -69,28 +69,27 @@ Both live at the repo root on the feature branch. Their formats are fixed; `orch
 - every file is under `packages/games/<game>/`;
 - one source file per task, optionally with its own `.test.ts`;
 - a directory entry (`packages/games/<slug>/`) only on the `bootstrap` task;
-- no task lists a game's `package.json` (registry metadata; the guard rejects any change to it not covered by a bootstrap directory entry);
-- `muse` tasks only on `config.ts` / `assets.ts`.
+- no task lists a game's `package.json` (registry metadata; the guard rejects any change to it not covered by a bootstrap directory entry).
 
-`usage-opencode.json` (repo root): one entry per Muse call, `{at, model, tokensIn, tokensOut, costUsd, ok}`. It is committed with the task that made the calls.
+`usage-opencode.json` (repo root): usage log of the former Muse builder, no longer written.
 
 `.orchestrator/` (git-ignored): the payload copy, plan drafts and the attempt timer.
 
 ## Engine tasks
 
-Owner decision 2026-10-24: when a feature needs more than the game files can do, the engine changes too. An engine task lists one file from `packages/kit/src/`, `packages/shared/src/` or `apps/client/src/game/` (+ its `.test.ts`), tier `sonnet` or `opus`, and comes before the game tasks that use it. The guard accepts these files on `f/*` only when the plan lists them. Frozen as before: the network and security core (`apps/server/src/room.ts`, `apps/client/src/net.ts`, the worker, CSP), the registry, `.github/`, `scripts/`. Engine changes stay additive: every archived game must still pass the gates.
+Owner decision 2026-10-24: when a feature needs more than the game files can do, the engine changes too. An engine task lists one file from `packages/kit/src/`, `packages/shared/src/` or `apps/client/src/game/` (+ its `.test.ts`), and comes before the game tasks that use it. The guard accepts these files on `f/*` only when the plan lists them. Frozen as before: the network and security core (`apps/server/src/room.ts`, `apps/client/src/net.ts`, the worker, CSP), the registry, `.github/`, `scripts/`. Engine changes stay additive: every archived game must still pass the gates.
 
 ## Review: someone looks at the result
 
 Gates prove the code compiles, tests pass, the server survives 30 bots and nothing flashes. They do not prove the feature is worth anything. Feature #8 ("large moving circles absorb smaller static circles on contact") was planned as purple "drifters" eating teal "motes", built in four minutes, green everywhere, and no player ever met either. Three steps close that gap:
 
 1. **Acceptance criteria up front.** `plan --accept <file>` requires `{intent, accept}`: what a player experiences differently, and 2–5 criteria anyone can check by watching or by a test. Written by the orchestrator, never the raw spec. Stored in `review.json` at the repo root, committed with the plan.
-2. **Preview.** `node scripts/preview.mjs` records before (`origin/main`, a reused worktree at `.orchestrator/preview-base`) and after (the working tree) with `scripts/present/run.mjs`, the same recorder, seed and scenario CI uses for the ship-vote clip (~45 s). `--after-only` records just the working tree (~15 s); the muse-builder uses it to look at its visual tasks before reporting done.
+2. **Preview.** `node scripts/preview.mjs` records before (`origin/main`, a reused worktree at `.orchestrator/preview-base`) and after (the working tree) with `scripts/present/run.mjs`, the same recorder, seed and scenario CI uses for the ship-vote clip (~45 s). `--after-only` records just the working tree (~15 s); the opus-builder uses it to look at its visual tasks before reporting done.
 3. **Reviewer gate.** The `feature-reviewer` subagent (Sonnet, fresh context) gets the criteria and the six screenshots, reads the diff, and writes a verdict: per criterion `met` + evidence, `playerImpact`, `visible`, a 1–5 score and concrete findings. `orchestrate.mjs review --verdict <file>` records it as a round in `review.json`; a `pass` with an unmet criterion, no player impact, nothing visible or a score below 3 is turned into `fix`.
 
 `review` refuses a preview whose code hash (`packages/` + `apps/` trees of the working tree) differs from the current code, and `finish` refuses a review whose code hash differs. So any change after the review means preview and review again.
 
-On `fix` the orchestrator plans 1–3 fix tasks from the findings (`plan --append`, which keeps the criteria), builds them, and reviews again. After `MAX_FIX_ROUNDS` (2) fix rounds the next review lets `finish` proceed whatever it says: fail forward, the queue never sticks. The failed review stays in `review.json`; the bot reads it and does not ship such a feature without real votes.
+On `fix` the orchestrator plans 1–3 fix tasks from the findings (`plan --append`, which keeps the criteria), builds them, and reviews again. After `MAX_FIX_ROUNDS` (2) fix rounds the next review lets `finish` proceed whatever it says: fail forward, the queue never sticks. The failed review stays in `review.json`; the bot reads it and gives such a feature extra time for real votes before it ships unattended.
 
 `review.json`:
 
@@ -109,12 +108,8 @@ A feature ends `ready` (`finish`) or `failed` (`fail --reason <text>`, for a spe
 
 | tier | subagent | model | does |
 |---|---|---|---|
-| `muse` | `muse-builder` | Haiku, driving Muse Spark via `scripts/muse.mjs` | `config.ts` numbers, `assets.ts` visuals/audio |
-| `sonnet` | `sonnet-builder` | Sonnet | `rules.ts` logic + vitest tests; muse escalations |
-| `opus` | `opus-builder` | Opus | hard tasks, sonnet escalations, the bootstrap task |
+| `opus` | `opus-builder` | Opus 5.6 (`claude-opus-5-6`) | every task: config, visuals/audio, rules + tests, engine, bootstrap |
 | — | `feature-reviewer` | Sonnet | judges the finished feature against its criteria from screenshots + diff |
-
-`scripts/muse.mjs` runs `opencode run -m opencode-go/muse-spark-1.3-contributor --format json --auto "<prompt>"` with only the task prompt and the target file list, Bash and web access denied by config, secrets stripped from its environment, and a timeout (default 300 s). It parses the JSON event stream (tokens, cost, edited files, errors), reverts edits outside the target files, and appends the usage entry. The OpenCode key comes from the cloud environment's network secret; `OPENCODE_API_KEY` is only a placeholder.
 
 ## Gates
 
@@ -130,23 +125,23 @@ It prints one JSON line (`ok`, `complete`, `green`, `skipped`, `failed`, `tail`,
 
 The orchestrator runs the gates after **every** task (`orchestrate.mjs verify`), and once more at the end (`finish`). A full run takes about 20 s.
 
-## Escalation
+## Retries
 
-Each tier gets one try plus one retry. `verify` records the attempt and tells the orchestrator what comes next:
+A task gets one try plus two retries, all by the `opus-builder` (owner decision 2026-12-23: only Opus 5.6 writes feature code). `verify` records the attempt and says what comes next:
 
 ```
-muse → muse(retry) → sonnet → sonnet(retry) → opus → opus(retry) → failed: true → re-split
+opus → retry → retry → failed: true → re-split
 ```
 
-- A task starts at its own tier (a sonnet task never goes to muse).
-- On a retry the builder fixes in place with the gate error. On an escalation the task's files are reset to `HEAD` first, so the next tier starts clean.
-- When opus fails its retry, the task gets `failed: true`, its files are reset, and the orchestrator re-splits it into 2–3 smaller subtasks `<id>.1, <id>.2, …` inserted right after it. The failed task's `error` becomes `re-split into …` and it counts as superseded.
-- A re-split subtask that fails at opus fails the feature (`status: failed`). There is no second re-split.
+- On a retry the builder fixes in place with the gate error; `reset <id>` first gives it a clean file.
+- Branches planned before the switch may hold `muse` / `sonnet` attempts. They stay valid as history, do not count towards the three tries, and `begin` moves the task to `opus`.
+- When the last retry fails, the task gets `failed: true`, its files are reset, and the orchestrator re-splits it into 2–3 smaller subtasks `<id>.1, <id>.2, …` inserted right after it. The failed task's `error` becomes `re-split into …` and it counts as superseded.
+- A re-split subtask that fails too fails the feature (`status: failed`). There is no second re-split.
 
 ## Commit cadence
 
 - `plan` commits `tasks.json` + `feature.json` and pushes.
-- Every task that finishes, done or failed, is one commit with its files, `tasks.json`, `feature.json` and `usage-opencode.json`, then a push (retried with backoff 2/4/8/16 s).
+- Every task that finishes, done or failed, is one commit with its files, `tasks.json`, `feature.json` and `review.json`, then a push (retried with backoff 2/4/8/16 s).
 - Failed attempts that will be retried are not committed; their record is in the next commit's `attempts`.
 - Commits stage only those paths. Anything else dirty is reported as `uncommitted` and left out.
 - `review` commits `review.json` with the new round.
@@ -178,7 +173,7 @@ node scripts/orchestrate.mjs start --payload <file>
 node scripts/orchestrate.mjs bootstrap
 node scripts/orchestrate.mjs plan --tasks <file> --accept <file> [--append]
 node scripts/orchestrate.mjs next
-node scripts/orchestrate.mjs begin <id> --tier muse|sonnet|opus [--reest <min>]
+node scripts/orchestrate.mjs begin <id> [--reest <min>]
 node scripts/orchestrate.mjs verify <id>
 node scripts/orchestrate.mjs reset <id>
 node scripts/orchestrate.mjs resplit <id> --tasks <file>
@@ -198,13 +193,13 @@ node scripts/orchestrate.mjs dry-run [--scenario <file>] [--worktree <dir>]
 pnpm test:agent
 ```
 
-Unit tests for `muse.mjs` (recorded Muse event stream in `scripts/fixtures/`), `feed-hook.mjs`, `gates.mjs` helpers and the `orchestrate.mjs` state machine.
+Unit tests for `feed-hook.mjs`, `gates.mjs` helpers and the `orchestrate.mjs` state machine.
 
 ```bash
 node scripts/orchestrate.mjs dry-run --worktree /tmp/orch-dry
 ```
 
-Runs the whole protocol on the toy spec "pellets glow for all players" (`scripts/fixtures/dry-run-glow.json`) in a separate worktree, with canned edits in place of the LLM builders: branch `f/dry1-pellets-glow`, plan of three tasks, full gates after each, one task escalated muse → muse → sonnet on a real typecheck failure, final status `ready`, guard green. Nothing is pushed. (That fixture predates the shipped glow feature, so its edits no longer apply to the current game.)
+Runs the whole protocol on the toy spec "pellets glow for all players" (`scripts/fixtures/dry-run-glow.json`) in a separate worktree, with canned edits in place of the LLM builders: branch `f/dry1-pellets-glow`, plan of three tasks, full gates after each, one task retried twice on a real typecheck failure, final status `ready`, guard green. Nothing is pushed. (That fixture predates the shipped glow feature, so its edits no longer apply to the current game.)
 
 ```bash
 node scripts/orchestrate.mjs dry-run --scenario scripts/fixtures/dry-run-review.json --worktree /tmp/orch-dry

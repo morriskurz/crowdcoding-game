@@ -8,7 +8,7 @@
     {
       "id": "t1",
       "title": "config: pelletGlow radius",
-      "tier": "muse",
+      "tier": "opus",
       "files": [
         "packages/games/template/config.ts"
       ],
@@ -17,7 +17,7 @@
     {
       "id": "t2",
       "title": "assets: draw pellets with a glow",
-      "tier": "muse",
+      "tier": "opus",
       "files": [
         "packages/games/template/assets.ts"
       ],
@@ -26,7 +26,7 @@
     {
       "id": "t3",
       "title": "test: glow is applied to every pellet draw",
-      "tier": "sonnet",
+      "tier": "opus",
       "files": [
         "packages/games/template/assets.test.ts"
       ],
