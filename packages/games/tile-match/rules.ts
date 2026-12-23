@@ -48,7 +48,7 @@ export interface TileKind {
   name: string;
   weight: number; // relative chance at a respawn (the plain tile has weight 1)
   minPlayers: number; // only handed out in rooms at least this big
-  maxShare: number; // at most this share of the room holds this kind at once (0..1)
+  maxShare: number; // at most this share of the room (but at least 1 tile) holds this kind at once (0..1)
   wild: boolean; // matches every colour: links with any tile and completes any group
   points: number; // extra points when this tile is the completer of a pop
 }
@@ -291,7 +291,7 @@ function pickKind(w: World, me: string): number {
     if (i === 0) return { weight: k.weight };
     if (n < k.minPlayers || k.weight <= 0) return { weight: 0 };
     const have = all.filter((p) => p.id !== me && p.data.k === i).length;
-    return { weight: have + 1 > Math.floor(n * k.maxShare) ? 0 : k.weight };
+    return { weight: have + 1 > Math.max(1, Math.floor(n * k.maxShare)) ? 0 : k.weight };
   });
   return pickWeighted(w, avail);
 }

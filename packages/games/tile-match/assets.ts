@@ -135,10 +135,17 @@ function setCamera(fx: Fx, r: RoundData): void {
     // Stream: the whole arena when it fits at a readable size, else a close follow of the action.
     const fit = arenaFit(fx, r);
     zoom = fit >= 0.72 ? Math.min(fit, 1.5) : clamp(Math.min(W / 1100, H / 680), 0.6, 1.2);
+  } else if (W < 700) {
+    // Phone portrait: tiles big enough to read and touch; the arena scrolls, arrows point to tiles off screen.
+    zoom = clamp(W / 480, 0.7, 0.9);
   } else zoom = clamp(Math.min(W / 900, H / 600), 0.6, 1.3);
   fx.camera.zoom = zoom;
-  const pad = 60;
-  fx.camera.bounds = { x: r.x - pad, y: r.y - pad, w: r.w + pad * 2, h: r.h + pad * 2 };
+  // Let the camera scroll far enough that the arena edges clear the HUD (top bar, bottom panel / touch controls).
+  const pad = 40 / zoom;
+  const narrow = W < 700;
+  const top = (narrow ? 190 : 70) / zoom;
+  const bottom = (spectating(fx) ? 60 : narrow ? 250 : 120) / zoom;
+  fx.camera.bounds = { x: r.x - pad, y: r.y - top, w: r.w + pad * 2, h: r.h + top + bottom };
 }
 
 // --- world ----------------------------------------------------------------------------------------------
@@ -266,6 +273,17 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
       shapePath(ctx, "star", e.x + Math.cos(a) * r * 0.9, e.y - r - 4 + Math.sin(a) * 4, 4);
       ctx.fill();
     }
+  }
+  // Rainbow (wild) tiles say what they are.
+  if (wild && !prot) {
+    ctx.font = "900 10px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(0,0,0,0.8)";
+    ctx.strokeText("MATCHES ANY", e.x, e.y + r + (g >= 2 ? 20 : 9));
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("MATCHES ANY", e.x, e.y + r + (g >= 2 ? 20 : 9));
   }
   // Group pips under the tile: ●●○ = two of three, one more pops it.
   if (g >= 2 && !prot) {
@@ -468,11 +486,16 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
     if (w) return { x: w.x, y: w.y, focus: w.id };
     return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
   }
-  // The whole arena is on screen: keep it centred (the action is always in view).
-  if (arenaFit(fx, r) >= 0.72) return { x: r.x + r.w / 2, y: r.y + r.h / 2, focus: specFocus?.ids[0] };
+  const t = actionTarget(tiles, r, fx);
+  // The whole arena fits on screen: keep it all in view (every pop is visible), name who is in the action.
+  if (arenaFit(fx, r) >= 0.72) return { x: r.x + r.w / 2, y: r.y + r.h / 2, focus: t?.focus };
+  return t;
+}
+
+/** Where the action is: a fresh pop, else (kept for 2.5 s) the biggest pair with a third of its colour closest. */
+function actionTarget(tiles: Entity[], r: RoundData, fx: Fx): { x: number; y: number; focus?: string } | null {
   if (lastPop && fx.time - lastPop.t < 1.2) return { x: lastPop.x, y: lastPop.y, focus: lastPop.members[0] };
   const byId = new Map(tiles.map((e) => [e.id, e]));
-  // Keep the current focus for a while if it still exists.
   if (specFocus && fx.time - specFocus.since < 2.5) {
     const ms = specFocus.ids.map((id) => byId.get(id)).filter((e): e is Entity => !!e);
     if (ms.length) return centreOf(ms, specFocus.ids[0]);
@@ -699,7 +722,7 @@ function drawMePanel(ctx: CanvasRenderingContext2D, fx: Fx, me: Entity, ranked: 
   const bw = Math.min(W - 16, narrow ? W - 16 : 520);
   const bh = narrow ? 62 : 74;
   const bx = W / 2 - bw / 2;
-  const by = narrow ? H - 250 - bh : H - bh - 12;
+  const by = narrow ? H - 162 - bh : H - bh - 12;
   panel(ctx, bx, by, bw, bh, 0.7);
   ctx.strokeStyle = hex;
   ctx.globalAlpha = 0.6 + 0.4 * flash;
@@ -730,9 +753,9 @@ function drawMePanel(ctx: CanvasRenderingContext2D, fx: Fx, me: Entity, ranked: 
   // Shove cooldown bar.
   const cd = num(d.cd, 0);
   const ready = cd <= 0 && !out && num(d.pr, 0) <= 0;
-  const sw = narrow ? 150 : 170;
+  const sw = narrow ? 124 : 170;
   const sx = W / 2 - sw / 2;
-  const sy = by + bh + 8 - (narrow ? 0 : bh + 38);
+  const sy = narrow ? H - 88 : by - 30;
   panel(ctx, sx, sy, sw, 22, 0.6);
   ctx.fillStyle = ready ? "#7dffb0" : "rgba(255,255,255,0.35)";
   roundRectPath(ctx, sx + 3, sy + 3, (sw - 6) * (1 - cd / config.shoveCooldownTicks), 16, 6);
@@ -740,7 +763,7 @@ function drawMePanel(ctx: CanvasRenderingContext2D, fx: Fx, me: Entity, ranked: 
   ctx.textAlign = "center";
   ctx.font = "bold 12px system-ui, sans-serif";
   ctx.fillStyle = ready ? "#06210f" : "#ffffff";
-  ctx.fillText(ready ? (narrow ? "SHOVE READY (button)" : "SHOVE READY (Space)") : "shove recharging…", W / 2, sy + 11.5);
+  ctx.fillText(ready ? (narrow ? "SHOVE READY" : "SHOVE READY (Space)") : "recharging…", W / 2, sy + 11.5);
   if (narrow) {
     ctx.textAlign = "right";
     ctx.font = "900 20px system-ui, sans-serif";
