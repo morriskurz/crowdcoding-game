@@ -12,6 +12,9 @@ const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
 const WATER_COLOR = "#1d5fa8";
 const WARN_COLOR = "#ff3d14";
+const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
+const DOOMED_FOAM = "#ffffff";
+const FOAM_W = 4; // px
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -167,7 +170,44 @@ function playing(): RoundData | null {
   return rd.phase === "play" ? (rd as unknown as RoundData) : null;
 }
 
-/** Flashes the ring about to sink, 3 times a second and faster in the last one. The first sink takes the border along. */
+/** The ring that sinks next, during the whole countdown, or -1 (all sunk, or no play). */
+function nextRing(): number {
+  const rd = playing();
+  return rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0 ? rd.sunk + 1 : -1;
+}
+
+/** Whether a cell goes under when `ring` sinks. The first sink takes the border along. */
+function sinksWith(cx: number, cy: number, ring: number): boolean {
+  const at = ringOf(cx, cy);
+  return at === ring || (ring === 1 && at === 0);
+}
+
+/** Water-blue wash with a slow swell over everything that sinks next. */
+function drawDoomedRing(ctx: CanvasRenderingContext2D, ring: number, time: number): void {
+  ctx.save();
+  ctx.fillStyle = DOOMED_COLOR;
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      if (!sinksWith(cx, cy, ring)) continue;
+      ctx.globalAlpha = 0.37 + 0.05 * Math.sin(time * 1.3 + (cx + cy) * 0.7);
+      ctx.fillRect(cx * C, cy * C, C, C);
+    }
+  }
+  ctx.restore();
+}
+
+/** White foam line on the doomed side of the border to the land that stays. */
+function drawDoomedFoam(ctx: CanvasRenderingContext2D, ring: number): void {
+  const x0 = (ring + 1) * C - FOAM_W, y0 = x0;
+  const w = COLS * C - 2 * x0, h = ROWS * C - 2 * y0;
+  ctx.fillStyle = DOOMED_FOAM;
+  ctx.fillRect(x0, y0, w, FOAM_W);
+  ctx.fillRect(x0, y0 + h - FOAM_W, w, FOAM_W);
+  ctx.fillRect(x0, y0 + FOAM_W, FOAM_W, h - 2 * FOAM_W);
+  ctx.fillRect(x0 + w - FOAM_W, y0 + FOAM_W, FOAM_W, h - 2 * FOAM_W);
+}
+
+/** Flashes the ring about to sink, 3 times a second and faster in the last one. */
 function drawSinkWarning(ctx: CanvasRenderingContext2D, time: number): void {
   const rd = playing();
   const ring = rd ? warnedRing(rd) : -1;
@@ -181,8 +221,7 @@ function drawSinkWarning(ctx: CanvasRenderingContext2D, time: number): void {
   ctx.fillStyle = WARN_COLOR;
   for (let cy = 0; cy < ROWS; cy++) {
     for (let cx = 0; cx < COLS; cx++) {
-      const at = ringOf(cx, cy);
-      if (at === ring || (ring === 1 && at === 0)) ctx.fillRect(cx * C, cy * C, C, C);
+      if (sinksWith(cx, cy, ring)) ctx.fillRect(cx * C, cy * C, C, C);
     }
   }
   ctx.restore();
@@ -210,7 +249,11 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawWater(ctx, sea, fx.time);
     drawShore(ctx, tiles, fx.time);
   }
+  const doomed = nextRing();
+  if (doomed < 0) return;
+  drawDoomedRing(ctx, doomed, fx.time);
   drawSinkWarning(ctx, fx.time);
+  drawDoomedFoam(ctx, doomed);
 }
 
 function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
@@ -1102,16 +1145,27 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const left = Math.ceil(live.sinkIn / config.tickHz);
     const text = warn ? `RING SINKS ${left}` : `Ring sinks in ${left}s`;
     ctx.textAlign = "center";
-    ctx.font = warn ? `bold ${narrow ? 22 : 26}px system-ui, sans-serif` : "bold 15px system-ui, sans-serif";
-    const w = ctx.measureText(text).width + 24, h = warn ? 34 : 24;
-    let x = W / 2, y = py + 62 + h / 2;
+    let size = narrow ? (warn ? 26 : 22) : warn ? 26 : 18;
+    const font = () => { ctx.font = `bold ${size}px system-ui, sans-serif`; };
+    font();
+    let w = ctx.measureText(text).width + 24;
+    let x = W / 2, y = py + 62 + (size + 10) / 2;
     if (narrow && boardBottom > 0) {
       // It may cover the border row but no playable one; without that much room it goes beside the scoreboard.
-      const under = boardBottom + 4 + h / 2;
-      if (under + h / 2 <= fx.camera.worldToScreen(0, C).y) y = under;
-      else x = Math.min(Math.max(x, boardRight + 6 + w / 2), W - 4 - w / 2);
+      const under = boardBottom + 4 + (size + 10) / 2;
+      if (under + (size + 10) / 2 <= fx.camera.worldToScreen(0, C).y) y = under;
+      else {
+        const room = W - 4 - (boardRight + 6);
+        if (w > room) {
+          size = Math.max(12, Math.floor((size * (room - 24)) / (w - 24)));
+          font();
+          w = ctx.measureText(text).width + 24;
+        }
+        x = Math.min(Math.max(x, boardRight + 6 + w / 2), W - 4 - w / 2);
+      }
     }
-    panel(ctx, x - w / 2, y - h / 2, w, h, warn ? 0.75 : 0.6);
+    const h = size + 10;
+    panel(ctx, x - w / 2, y - h / 2, w, h, 0.75);
     ctx.fillStyle = warn ? "#ff5a47" : "#ffffff";
     ctx.fillText(text, x, y + 1);
   }

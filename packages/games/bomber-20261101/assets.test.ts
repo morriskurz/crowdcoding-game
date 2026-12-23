@@ -389,6 +389,64 @@ describe("sinking rings", () => {
     expect(Math.max(...alphas) - Math.min(...alphas)).toBeGreaterThan(0.25);
   });
 
+  it("marks the next ring in blue with a foam line for the whole countdown", () => {
+    const WASH = "#2f8fea", FOAM = "#ffffff";
+    const marks = (round: Entity, time?: number) => {
+      const { rects } = background(round, time);
+      return { wash: rects.filter((q) => q.style === WASH), foam: rects.filter((q) => q.style === FOAM) };
+    };
+    const count = (rings: number[]) => Array.from({ length: cols * rows }, (_, i) => ringOf(i % cols, Math.floor(i / cols))).filter((r) => rings.includes(r)).length;
+    for (const [sunk, rings] of [[0, [0, 1]], [1, [2]], [2, [3]]] as Array<[number, number[]]>) {
+      for (const sinkIn of [config.sinkEveryTicks, 200, 20]) {
+        const { wash, foam } = marks(island(sunk, sinkIn));
+        expect(wash).toHaveLength(count(rings)); // every cell once, and no inner ring
+        expect(new Set(wash.map((q) => ringOf(q.x / cell, q.y / cell)))).toEqual(new Set(rings));
+        // Four 4 px strips that end exactly where the land that stays begins.
+        expect(foam).toHaveLength(4);
+        for (const q of foam) expect(Math.min(q.w, q.h)).toBe(4);
+        const edge = (sunk + 2) * cell;
+        expect(Math.min(...foam.map((q) => q.x))).toBe(edge - 4);
+        expect(Math.min(...foam.map((q) => q.y))).toBe(edge - 4);
+        expect(Math.max(...foam.map((q) => q.x + q.w))).toBe(cols * cell - edge + 4);
+        expect(Math.max(...foam.map((q) => q.y + q.h))).toBe(rows * cell - edge + 4);
+      }
+    }
+    // Steady: a gentle shimmer, never a flash.
+    const alphas = Array.from({ length: 40 }, (_, i) => marks(island(0, 300), 2000 + i * 0.2).wash.map((q) => q.alpha)).flat();
+    expect(Math.min(...alphas)).toBeGreaterThanOrEqual(0.3);
+    expect(Math.max(...alphas)).toBeLessThanOrEqual(0.45);
+    for (const round of [island(config.sinkMaxRings, 0), island(0, 300, "results"), island(1, 20, "results")]) {
+      expect(marks(round)).toEqual({ wash: [], foam: [] });
+    }
+  });
+
+  it("shows the countdown large and clear of the scoreboard on a phone", () => {
+    for (const [viewH, top] of [[844, 285], [664, 195]]) {
+      for (const sinkIn of [300, 45]) {
+        const fx = mockFx(2150);
+        Object.assign(fx.camera, { viewW: 390, viewH, worldToScreen: (x: number) => ({ x, y: top }) });
+        onSnapshot(null, { round: island(0, sinkIn), a: ent("a", "player", {}), b: ent("b", "player", {}), c: ent("c", "player", {}) }, fx);
+        let font = 0;
+        let pill = { size: 0, x: 0, y: 0, w: 0 };
+        const ctx: any = new Proxy({}, {
+          get(_t, prop) {
+            if (prop === "measureText") return (s: string) => ({ width: s.length * font * 0.55 });
+            if (prop === "fillText") return (s: string, x: number, y: number) => { if (/ring sinks/i.test(s)) pill = { size: font, x, y, w: s.length * font * 0.55 }; };
+            return () => undefined;
+          },
+          set(_t, prop, v) { if (prop === "font") font = Number(/(\d+)px/.exec(v)?.[1]); return true; },
+        });
+        drawOverlay(ctx, fx);
+        expect(pill.size).toBeGreaterThanOrEqual(viewH === 844 ? 22 : 16);
+        expect(pill.x - pill.w / 2).toBeGreaterThan(0);
+        expect(pill.x + pill.w / 2).toBeLessThan(390);
+        // Board: x 8..203 at most, y 128..230. Timer: y 62..120.
+        expect(pill.y - pill.size / 2).toBeGreaterThan(120);
+        expect(pill.y - pill.size / 2 > 230 || pill.x - pill.w / 2 > 203).toBe(true);
+      }
+    }
+  });
+
   it("counts down to the next sink in the HUD until the last ring is gone", () => {
     const hud = (round: Entity) => {
       onSnapshot(null, { round }, mockFx(2100));
