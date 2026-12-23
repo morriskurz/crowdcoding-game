@@ -1,39 +1,56 @@
 // Agent-editable. Numbers only. No imports outside @tcg/shared.
-// Units: px and ticks (15 ticks = 1 s). The arena is a grid of cols x rows cells of `cell` px.
+// Units: px and ticks (15 ticks = 1 s). The maze is a grid of `cell` px cells; speeds are px per tick
+// and should stay whole numbers so positions stay on whole pixels (exact grid alignment).
 export const config = {
   tickHz: 15,
   drainSeconds: 60, // per-game drain window, Q19
 
-  // Grid arena. The outer ring is wall; pillars stand on every cell with even column and even row.
-  cols: 15,
-  rows: 13,
-  cell: 40, // px; arena = 600 x 520
-  brickChance: 0.55, // share of free interior cells that start as breakable bricks
+  // Maze. Size grows with the players in the room when a round starts:
+  // cells ≈ mazeBaseCells + mazeCellsPerPlayer * players, cols ≈ rows * mazeAspect.
+  // cols is always 3 mod 4 (so the mirror axis is a corridor column), rows always odd.
+  cell: 32,
+  mazeBaseCells: 200,
+  mazeCellsPerPlayer: 20,
+  mazeAspect: 1.45,
+  minCols: 23,
+  maxCols: 63,
+  minRows: 15,
+  maxRows: 45,
+  loopChance: 0.3, // share of inner walls knocked out after the maze is carved (more = more open)
+  tunnelRows: 1, // wrap-around tunnels per maze (+1 per 20 rows)
 
   // Players
-  playerR: 15,
-  moveSpeed: 5, // px per tick (8 ticks per cell)
+  playerR: 11,
   stickDeadZone: 0.3,
+  hunterSpeed: 6, // px/tick (~2.8 cells/s)
+  runnerSpeed: 8, // px/tick
+  scaredSpeed: 4, // hunters while scared by a power orb
 
-  // Bombs
-  fuseTicks: 45, // 3 s
-  blastRange: 2, // cells per arm at round start
-  maxBlastRange: 6, // pickups never push the range past this
-  bombsPerPlayer: 1, // live bombs per player at a time
-  blastTicks: 8, // how long a blast burns (and kills) after it goes off
+  // Action button. One field (cd) per player: action sets cd to the cooldown; the boost runs while
+  // cd > cooldown - boostTicks.
+  dashSpeed: 16, // runner dash
+  dashTicks: 5,
+  dashCooldown: 45, // 3 s
+  sprintSpeed: 9, // hunter sprint (as fast as the runner)
+  sprintTicks: 15, // 1 s
+  sprintCooldown: 105, // 7 s
 
-  // Pickups dropped by broken bricks
-  pickupChance: 0.12,
+  // Roles
+  playersPerRunner: 25, // one runner per this many players (at least 1)
+  catchDist: 20, // px between centres for a catch / an eat
+  protectTicks: 45, // 3 s of protection for a new runner (hunters pass through)
+  hunterSpawnDist: 7, // cells: a hunter (old runner) respawns at least this far from every runner
 
-  // Knockouts
-  respawnTicks: 45, // 3 s as a ghost before respawning
-  protectTicks: 30, // 2 s of blinking protection after a (re)spawn
-
-  // Crown
-  crownTicks: 75, // ticks the leader's gold crown lasts (5 s)
-  chainMultMinChain: 3, // bombs in a chain needed to earn the score multiplier
-  chainMultTicks: 150, // multiplier lasts 10 s
-  chainMultFactor: 1.5, // score factor on knockouts while active
+  // Pellets and power-ups
+  pelletScore: 1,
+  eatScore: 10, // runner eats a scared hunter
+  regrowEvery: 8, // ticks between two pellets growing back (per runner)
+  regrowAway: 4, // cells: pellets never grow back this close to a runner
+  orbPairs: 1, // pairs of power-up spots per maze (mirrored left/right) ...
+  playersPerOrbPair: 20, // ... plus one pair per this many players
+  orbRegrowTicks: 300, // 20 s until an eaten power-up grows back at its spot
+  frightTicks: 75, // 5 s of scared hunters
+  eatenTicks: 45, // 3 s an eaten hunter waits in the pen
 
   // Round loop
   roundSeconds: 180,

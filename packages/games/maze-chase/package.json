@@ -5,10 +5,10 @@
   "main": "./index.ts",
   "types": "./index.ts",
   "tcg": {
-    "title": "Maze chase",
+    "title": "Runner Hunt",
     "created": "2026-12-23T16:00:00.000Z",
     "prototype": true,
-    "idea": "massive multiplayer maze chase \u2014 1 Pac-Man vs 99 ghosts \u2014 whoever catches Pac-Man becomes Pac-Man"
+    "idea": "massive multiplayer maze chase — 1 runner vs 99 hunters — whoever catches the runner becomes the runner"
   },
   "dependencies": {
     "@tcg/shared": "workspace:^",
