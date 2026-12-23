@@ -510,23 +510,26 @@ describe("bots and determinism", () => {
     expect(max).toBeLessThan(10_000);
   });
 
-  it("100 players: a tick (bots + step) takes well under 20 ms", () => {
+  it("100 players: a step takes well under 20 ms, and so do all 100 bot inputs", () => {
     const w = botWorld(100, 6);
     for (let t = 0; t < 300; t++) botTick(w); // warm up, trails out
-    let stepMs = 0, worst = 0;
+    let stepMs = 0, worst = 0, botMs = 0;
     const N = 300;
     for (let t = 0; t < N; t++) {
       const inputs: Record<string, Input> = {};
       let n = 0;
+      const b0 = performance.now();
       for (const p of bodies<PlayerData>(w, "player")) inputs[p.id] = rules.bot!(w, p.id, ++n);
+      botMs += performance.now() - b0;
       const t0 = performance.now();
       runTick(w, rules, inputs);
       const ms = performance.now() - t0;
       stepMs += ms;
       worst = Math.max(worst, ms);
     }
-    console.log(`100 players: step avg ${(stepMs / N).toFixed(2)} ms, worst ${worst.toFixed(1)} ms`);
+    console.log(`100 players: step avg ${(stepMs / N).toFixed(2)} ms, worst ${worst.toFixed(1)} ms; 100 bots avg ${(botMs / N).toFixed(2)} ms`);
     expect(stepMs / N).toBeLessThan(5);
+    expect(botMs / N).toBeLessThan(10);
   });
 
   it("the kill feed keeps the last few kills", () => {
