@@ -219,18 +219,22 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const fresh = h && fx.time - h.time < 0.25;
     const t = fresh ? h!.t : d.t;
     if (!Array.isArray(t) || !t.length) continue;
-    drawTrail(ctx, r, t, fresh ? h!.x : p.x, fresh ? h!.y : p.y, colorOf(d.s), fx, p.id === fx.me);
+    drawTrail(ctx, r, t, fresh ? h!.c : d.c, fresh ? h!.x : p.x, fresh ? h!.y : p.y, colorOf(d.s), fx, p.id === fx.me);
   }
 }
 
-function drawTrail(ctx: CanvasRenderingContext2D, r: RoundData, t: readonly number[], hx: number, hy: number, col: Colors, fx: Fx, mine: boolean): void {
+/** Trail polyline: exit cell, turn cells, the head's cell, then the head itself (it may be between cells). */
+function drawTrail(ctx: CanvasRenderingContext2D, r: RoundData, t: readonly number[], head: number, hx: number, hy: number, col: Colors, fx: Fx, mine: boolean): void {
   ctx.save();
   ctx.lineCap = "square";
   ctx.lineJoin = "miter";
   ctx.beginPath();
   ctx.moveTo(cx(r, t[0]), cy(r, t[0]));
   for (let i = 1; i < t.length; i++) ctx.lineTo(cx(r, t[i]), cy(r, t[i]));
-  ctx.lineTo(hx, hy);
+  const hcx = cx(r, head), hcy = cy(r, head);
+  ctx.lineTo(hcx, hcy);
+  // The head is on the line from its cell along its heading; snap tiny interpolation drift onto it.
+  if (Math.abs(hx - hcx) < 0.5 || Math.abs(hy - hcy) < 0.5) ctx.lineTo(hx, hy);
   ctx.strokeStyle = col.dark;
   ctx.lineWidth = C * 0.62;
   ctx.stroke();
@@ -410,6 +414,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   }
   if (r0.round !== r1.round) {
     roundStartTime = fx.time;
+    fx.sfx.play("whoosh", { volume: 0.6 });
     flashes.length = 0;
     popups.length = 0;
     feed.length = 0;
@@ -417,6 +422,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     return;
   }
   if (r1.phase !== "play") return;
+  // Last seconds: a tick per second.
+  const s0 = Math.ceil(num(r0.ticksLeft) / config.tickHz), s1 = Math.ceil(num(r1.ticksLeft) / config.tickHz);
+  if (s1 < s0 && s1 <= 5 && s1 > 0) fx.sfx.play("blip", { volume: 0.5, pitch: 1 + (5 - s1) * 0.08 });
   const g0 = decodeLand(r0.land, r0.side * r0.side, r0.side);
   const g1 = decodeFor(r1);
   if (g0.length !== g1.length) return;
