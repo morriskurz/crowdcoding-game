@@ -25,6 +25,13 @@ export const config = {
   // Pickups dropped by broken bricks
   pickupChance: 0.12,
 
+  // Speed pickup (appears on a timer, not from bricks)
+  speedPickupEveryTicks: 300, // a new one appears every 20 s
+  speedPickupFirstTicks: 45, // the first one of a round appears after 3 s
+  speedPickupMax: 3, // uncollected speed pickups on the field at once
+  speedBoostFactor: 1.3, // move speed multiplier while boosted
+  speedBoostTicks: 90, // boost lasts 6 s
+
   // Knockouts
   respawnTicks: 45, // 3 s as a ghost before respawning
   protectTicks: 30, // 2 s of blinking protection after a (re)spawn
