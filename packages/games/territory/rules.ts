@@ -29,6 +29,11 @@
 // - Each player's trail is its own `t`: [exit cell, turn cells...]; the trail runs from the exit
 //   cell (the last own cell, itself not part of the trail) through the turn cells to the head `c`.
 //
+// BOTS (rules.bot, pure function of the world): at home they head out where there is free room and
+// no enemy close; outside they draw rectangles (out, sideways, shortest way home) sized by how empty
+// the area is, go home early when an enemy head could reach their trail first, and hunt enemy trails
+// that come close (boosting for the last cells).
+//
 // EXTENSIBLE LISTS (chat features add entries here): MAP_LAYOUTS (rocks / map shapes),
 // PICKUP_TYPES (spawned on neutral cells, collected by heads), TRAIL_RULES (when a touch cuts).
 import { bodies, despawn, get, random, spawn, type Entity, type GameRules, type Input, type World } from "@tcg/shared";
