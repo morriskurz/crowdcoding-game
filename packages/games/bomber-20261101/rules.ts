@@ -11,6 +11,9 @@
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
 // one cell further away. Shoved into the sea they drown: a knockout for the chain's owner, whose chain grows by 1.
+// Chain leader: the player with the longest chain (at least 1; a tie never steals the lead). Whoever knocks the
+// leader out gets 5 flat points and doubled knockout points for 10 s. Any knockout costs the leader their chain,
+// and so the lead. Every 45 s as leader without a knockout is worth 2 points.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -46,6 +49,11 @@ export interface PlayerData {
   crown: number; // ticks of gold crown left (0 = none)
   mult: number; // ticks of chain score multiplier left (0 = none)
   chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
+  lead: boolean; // the current chain leader (at most one player)
+  leadTicks: number; // ticks as leader since taking the lead or since the last un-hit bonus (0 = not leading)
+  hunt: number; // ticks of the leader-hunt score multiplier left (0 = none)
+  bountySeq: number; // increments each time this player collects the leader bounty (client popup trigger)
+  unhitSeq: number; // increments each time this player earns the un-hit bonus (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
   drowned: boolean; // the last knockout was the sea (sinking ring or shove), not a blast (cleared on respawn)
   shoved: number; // ticks left of the push effect after a shockwave moved this player (0 = none)
@@ -358,6 +366,9 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.chain = 0;
     d.crown = 0;
     d.mult = 0;
+    d.lead = false;
+    d.leadTicks = 0;
+    d.hunt = 0;
     d.boost = 0;
     placePlayer(w, r.data, p);
   }
@@ -499,6 +510,26 @@ function awardCrown(w: World, owners: Iterable<string>): void {
   }
 }
 
+/**
+ * Hands the lead to the longest chain (at least 1 bomb). The holder keeps it on a tie; otherwise the first
+ * player with the max gets it. Then counts the leader's time and pays the un-hit bonus.
+ */
+function tickLeader(w: World): void {
+  const all = bodies<PlayerData>(w, "player");
+  let max = 0;
+  for (const p of all) if (p.data.chain > max) max = p.data.chain;
+  const leader = max < 1 ? undefined : all.find((p) => p.data.lead && p.data.chain === max) ?? all.find((p) => p.data.chain === max);
+  for (const p of all) {
+    if (p.data.lead === (p === leader)) continue;
+    p.data.lead = p === leader;
+    p.data.leadTicks = 0;
+  }
+  if (!leader || ++leader.data.leadTicks < config.leaderUnhitTicks) return;
+  leader.data.leadTicks = 0;
+  leader.data.score += config.leaderUnhitPoints;
+  leader.data.unhitSeq++;
+}
+
 /** The push of one full-range blast arm: hits players on the cell just beyond the arm's tip. */
 interface Shockwave {
   cx: number;
@@ -634,7 +665,19 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   const k = killer !== p.id ? get<PlayerData>(w, killer) : undefined;
   if (k && k.kind === "player") {
     k.data.ko++;
-    k.data.score += (1 + k.data.bonus / 100) * (k.data.mult > 0 ? config.chainMultFactor : 1);
+    k.data.score += (1 + k.data.bonus / 100) * (k.data.mult > 0 ? config.chainMultFactor : 1) * (k.data.hunt > 0 ? config.leaderHuntFactor : 1);
+    // After the line above: a fresh hunt does not double the knockout that started it.
+    if (d.lead) {
+      k.data.score += config.leaderBountyPoints;
+      k.data.hunt = config.leaderHuntTicks;
+      k.data.bountySeq++;
+    }
+  }
+  if (d.lead) {
+    d.chain = 0;
+    d.bonus = 0;
+    d.lead = false;
+    d.leadTicks = 0;
   }
 }
 
@@ -816,7 +859,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0 };
 }
 
 export const rules: GameRules = {
@@ -849,6 +892,7 @@ export const rules: GameRules = {
       const inp = inputs[p.id];
       if (d.crown > 0) d.crown--;
       if (d.mult > 0) d.mult--;
+      if (d.hunt > 0) d.hunt--;
       if (d.shoved > 0) d.shoved--;
       if (d.dead) {
         p.vx = 0;
@@ -876,6 +920,7 @@ export const rules: GameRules = {
       const b = blastAt(w, cellOf(p.x), cellOf(p.y));
       if (b) knockOut(w, p, b.data.owner);
     }
+    tickLeader(w); // after every knockout of this tick
     tickSpeedPickup(w, r);
     if (--r.ticksLeft <= 0) endRound(w, re);
   },
