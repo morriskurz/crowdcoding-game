@@ -125,6 +125,11 @@ export const DASH_TYPES: DashType[] = [
   { name: "ram", min: config.dashMin, max: config.dashMax, ticks: config.dashTicks, cooldown: config.dashCooldown },
 ];
 
+const dashOf = (d: PlayerData) => DASH_TYPES[d.dt ?? 0] ?? DASH_TYPES[0];
+/** True while the player's ram is still on (the first ticks of its cooldown). */
+export const dashing = (d: PlayerData) => d.cd > dashOf(d).cooldown;
+function endDash(d: PlayerData): void { d.cd = Math.min(d.cd, dashOf(d).cooldown); }
+
 // --- entity data -------------------------------------------------------------------------------------------
 
 export const ALIVE = 0;
@@ -134,8 +139,7 @@ export const GHOST = 2;
 export interface PlayerData {
   s: number; // ALIVE, FALLING or GHOST
   c: number; // charge ticks while action is held (0 = not charging)
-  d: number; // dash ticks left (> 0 = dashing)
-  cd: number; // dash cooldown ticks
+  cd: number; // ticks until the next charge; above the dash type's cooldown = still dashing (see dashing())
   fx: number; // facing (unit vector): dash direction when the stick is idle
   fy: number;
   k: number; // knockouts this round
@@ -146,6 +150,7 @@ export interface PlayerData {
   w?: number; // round wins this session (absent = 0)
   o?: number; // tick I was knocked out this round (absent = still in)
   dt?: number; // dash type index into DASH_TYPES (absent = 0)
+  cl: number; // colour index (0..config.colors-1), the least used one at join
 }
 // Optional fields stay absent while at their default: the world goes to every client every tick.
 
@@ -185,7 +190,7 @@ export function outwardOf(r: RoundData, x: number, y: number): [number, number] 
 }
 
 export function newPlayerData(): PlayerData {
-  return { s: ALIVE, c: 0, d: 0, cd: 0, fx: 1, fy: 0, k: 0, n: 0, t: 0 };
+  return { s: ALIVE, c: 0, cd: 0, fx: 1, fy: 0, k: 0, n: 0, t: 0, cl: 0 };
 }
 
 const players = (w: World) => bodies<PlayerData>(w, "player");
@@ -211,7 +216,7 @@ export function round(w: World): Entity<RoundData> {
 
 function resetPlayer(p: Entity<PlayerData>): void {
   const d = p.data;
-  d.c = 0; d.d = 0; d.cd = 0;
+  d.c = 0; d.cd = 0;
   delete d.h; delete d.ht; delete d.o;
   p.vx = 0; p.vy = 0;
 }
@@ -303,7 +308,7 @@ function endRound(w: World, re: Entity<RoundData>): void {
   if (win) win.data.w = (win.data.w ?? 0) + 1;
   r.phase = "results";
   r.ticksLeft = config.resultsSeconds * HZ;
-  for (const p of players(w)) { p.vx = 0; p.vy = 0; p.data.c = 0; p.data.d = 0; }
+  for (const p of players(w)) { p.vx = 0; p.vy = 0; p.data.c = 0; p.data.cd = 0; }
 }
 
 // --- movement ------------------------------------------------------------------------------------------------
@@ -322,7 +327,7 @@ function dashInput(p: Entity<PlayerData>, inp: Input | undefined, sx: number, sy
   const d = p.data;
   const action = inp?.action === true;
   if (action) {
-    if (d.cd <= 0 && d.d <= 0) d.c = Math.min(config.chargeMax, d.c + 1);
+    if (d.cd <= 0) d.c = Math.min(config.chargeMax, d.c + 1);
     return;
   }
   if (d.c <= 0) return;
@@ -339,7 +344,6 @@ function dashInput(p: Entity<PlayerData>, inp: Input | undefined, sx: number, sy
   p.vx = dx * speed;
   p.vy = dy * speed;
   d.c = 0;
-  d.d = type.ticks;
   d.cd = type.cooldown + type.ticks;
   if (d.s === ALIVE) d.t = 0; // dashing ends spawn protection
 }
@@ -348,8 +352,9 @@ function dashInput(p: Entity<PlayerData>, inp: Input | undefined, sx: number, sy
 function walk(p: Entity<PlayerData>, sx: number, sy: number, top: number, accel: number, friction: number): void {
   const d = p.data;
   const speed = len(p.vx, p.vy);
-  if (d.d > 0 || speed > top + 0.5) {
-    const drag = d.d > 0 ? config.dashDrag : config.knockDrag;
+  const dash = dashing(d);
+  if (dash || speed > top + 0.5) {
+    const drag = dash ? config.dashDrag : config.knockDrag;
     p.vx = p.vx * (1 - drag) + sx * config.airControl;
     p.vy = p.vy * (1 - drag) + sy * config.airControl;
     return;
@@ -415,7 +420,7 @@ function collide(w: World, a: Entity<PlayerData>, b: Entity<PlayerData>): void {
   const aTo = van, bTo = -vbn;
   if (aTo >= bTo * 0.7) hitPlayer(w, b, a.id);
   if (bTo >= aTo * 0.7) hitPlayer(w, a, b.id);
-  a.data.d = 0; b.data.d = 0; // a ram ends on impact
+  endDash(a.data); endDash(b.data); // a ram ends on impact
 }
 
 function ghostPull(w: World, r: RoundData, g: Entity<PlayerData>, p: Entity<PlayerData>): void {
@@ -442,7 +447,7 @@ function fall(w: World, p: Entity<PlayerData>): void {
   const d = p.data;
   d.s = FALLING;
   d.t = config.fallTicks;
-  d.c = 0; d.d = 0;
+  d.c = 0; endDash(d);
   d.o = w.tick;
   const by = d.h && w.tick - (d.ht ?? 0) <= config.creditTicks ? d.h : "";
   if (by) d.h = by;
@@ -456,7 +461,11 @@ function fall(w: World, p: Entity<PlayerData>): void {
 function join(w: World, playerId: string): void {
   const re = round(w);
   const r = re.data;
-  const p = spawn<PlayerData>(w, { id: playerId, kind: "player", x: CX, y: CY, r: config.playerR, data: newPlayerData() });
+  const used = new Array<number>(config.colors).fill(0);
+  for (const o of players(w)) used[o.data.cl % config.colors]++;
+  let cl = 0;
+  for (let i = 1; i < config.colors; i++) if (used[i] < used[cl]) cl = i;
+  const p = spawn<PlayerData>(w, { id: playerId, kind: "player", x: CX, y: CY, r: config.playerR, data: { ...newPlayerData(), cl } });
   if (r.phase === "results") {
     placeGhost(w, r, p); // on the platform with everyone at the next round
     return;
@@ -656,7 +665,6 @@ export function step(w: World, inputs: Readonly<Record<string, Input>>): void {
       if (d.t > 0) d.t--;
       dashInput(p, inp, sx, sy);
       walk(p, sx, sy, config.ghostSpeed, config.ghostAccel, config.ghostAccel);
-      if (d.d > 0) d.d--;
       p.x += p.vx; p.y += p.vy;
       clampGhost(r, p);
       continue;
@@ -666,7 +674,6 @@ export function step(w: World, inputs: Readonly<Record<string, Input>>): void {
     dashInput(p, inp, sx, sy);
     const top = config.walkSpeed * (d.c > 0 ? config.chargeWalk : 1);
     walk(p, sx, sy, top, config.walkAccel, config.walkFriction);
-    if (d.d > 0) d.d--;
   }
 
   // Move the living in substeps so fast rams never tunnel through anyone, colliding living,

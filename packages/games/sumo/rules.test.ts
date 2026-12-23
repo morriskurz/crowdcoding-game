@@ -32,7 +32,7 @@ function arena(players: Record<string, [number, number]>, seed = 7): World {
 function put(w: World, id: string, x: number, y: number): void {
   const p = pl(w, id);
   p.x = CX + x; p.y = CY + y; p.vx = 0; p.vy = 0;
-  p.data.s = ALIVE; p.data.t = 0; p.data.c = 0; p.data.d = 0; p.data.cd = 0;
+  p.data.s = ALIVE; p.data.t = 0; p.data.c = 0; p.data.cd = 0;
 }
 
 /** Hold action for `ticks` ticks with a stick direction, then release (one tick). */
@@ -237,6 +237,12 @@ describe("falling and knockouts", () => {
     for (let i = 0; i < 20; i++) tick(w);
     expect(pl(w, "a").data.s).not.toBe(ALIVE);
     expect(pl(w, "g").data.k).toBe(1);
+  });
+
+  it("every joiner gets the least used colour: 12 players, 12 different colours", () => {
+    const { w } = botWorld(12, 2);
+    const cols = new Set(bodies<PlayerData>(w, "player").map((p) => p.data.cl));
+    expect(cols.size).toBe(config.colors);
   });
 
   it("a player joining mid-round starts as a ghost", () => {

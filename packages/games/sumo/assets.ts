@@ -39,8 +39,10 @@ const stateOf = (e: Entity) => num(dataOf(e).s, ALIVE);
 const isPlayer = (e: Entity) => e.kind === "player";
 
 // Player colours: bright, never lava orange/red (those mean lava and ghosts).
-const PALETTE = ["#4cc9f0", "#a78bfa", "#f472b6", "#a3e635", "#34d399", "#60a5fa", "#e879f9", "#2dd4bf", "#c4b5fd", "#facc15", "#93c5fd", "#86efac", "#f0abfc", "#67e8f9", "#bef264", "#fde68a"];
+const PALETTE = ["#22d3ee", "#3b82f6", "#a3e635", "#d946ef", "#f8fafc", "#22c55e", "#8b5cf6", "#facc15", "#f472b6", "#14b8a6", "#6366f1", "#94a3b8"];
 export function playerColor(id: string): string {
+  const cl = dataOf(latest[id]).cl;
+  if (typeof cl === "number" && cl >= 0) return PALETTE[Math.floor(cl) % PALETTE.length];
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
   return PALETTE[(h >>> 0) % PALETTE.length];
@@ -97,7 +99,7 @@ function spectating(fx: Fx): boolean {
 
 /** Zoom that shows the whole platform (and a bit of lava) below the HUD. */
 function fitAllZoom(fx: Fx): number {
-  return Math.min(fx.camera.viewW, fx.camera.viewH - 70) / (2 * (radiusStart() + 50));
+  return Math.min(fx.camera.viewW, fx.camera.viewH - 70) / (2 * (radiusStart() + 30));
 }
 
 function updateZoom(fx: Fx): void {
@@ -235,7 +237,7 @@ function drawAlive(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const r = e.r;
   const speed = Math.hypot(e.vx, e.vy);
   const charge = num(d.c, 0);
-  const dashing = num(d.d, 0) > 0;
+  const dashing = num(d.cd, 0) > config.dashCooldown;
   const protect = num(d.t, 0);
   const fl = flashes.get(e.id);
   const flashK = fl ? clamp(1 - (fx.time - fl.t) / 0.18, 0, 1) : 0;
@@ -324,7 +326,13 @@ function drawAlive(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.globalAlpha = 1;
   }
   ctx.restore();
-  drawFace(ctx, e.x, e.y, r, num(d.fx, 1), num(d.fy, 0), charge > 0 || dashing);
+  // Knocked flying (not ramming): spin comically.
+  let fxv = num(d.fx, 1), fyv = num(d.fy, 0);
+  if (!dashing && speed > config.walkSpeed + 3) {
+    const a = fx.time * (8 + speed * 0.6) + e.x * 0.01;
+    fxv = Math.cos(a); fyv = Math.sin(a);
+  }
+  drawFace(ctx, e.x, e.y, r, fxv, fyv, charge > 0 || dashing);
 
   // Spawn protection: a blinking bubble.
   if (protect > 0) {
@@ -478,7 +486,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   const nr = dataOf(next["round"]);
   if (!prev) {
-    if (nr.phase === "play") roundStartAt = fx.time - (config.roundSeconds * HZ - num(nr.ticksLeft, 0)) / HZ;
+    if (nr.phase === "play") roundStartAt = fx.time; // just arrived: show the goal once
     return;
   }
   const pr = dataOf(prev["round"]);
@@ -529,7 +537,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       }
     }
     // Dash start
-    if (num(b.d, 0) > 0 && num(a.d, 0) <= 0) {
+    if (num(b.cd, 0) > config.dashCooldown && num(a.cd, 0) <= config.dashCooldown) {
       fx.sfx.play("whoosh", { volume: 0.6 * vol, pitch: stateOf(p) === GHOST ? 0.7 : 1 });
       fx.particles.emit({ x: p.x, y: p.y + 6, count: 8, color: stateOf(p) === GHOST ? "#ff9a1f" : "#e8cfa0", speed: 70, life: 0.4, size: 3, drag: 3, additive: stateOf(p) === GHOST });
     }

@@ -16,6 +16,7 @@ export const config = {
 
   // Players (everyone is the same size: speed decides hits, not size)
   playerR: 16,
+  colors: 12, // distinct player colours (assets.ts PALETTE); each joiner gets the least used one
   walkSpeed: 5.2, // px/tick top walking speed
   walkAccel: 1.5, // px/tick² toward the stick direction (reversing is snappy)
   walkFriction: 0.6, // px/tick² slow-down with the stick released (a little slide)
