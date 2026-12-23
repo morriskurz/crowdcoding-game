@@ -184,7 +184,9 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const t = FEATURE_TYPES[r.feats[i]];
     const x = r.x + (r.feats[i + 1] / 1000) * r.w, y = r.y + (r.feats[i + 2] / 1000) * r.h, fr = r.feats[i + 3];
     if (!t) continue;
-    drawGlow(ctx, x, y, fr * 2, "#ff7ad9", 0.35 + 0.15 * pulse(fx.time, 1.2));
+    const hit = clamp(1 - (fx.time - (bumperHit.get(i) ?? -10)) / 0.3, 0, 1);
+    drawGlow(ctx, x, y, fr * (2 + hit), "#ff7ad9", 0.35 + 0.15 * pulse(fx.time, 1.2) + hit * 0.5);
+    if (hit > 0) { ctx.save(); ctx.translate(x, y); ctx.scale(1 + hit * 0.15, 1 + hit * 0.15); ctx.translate(-x, -y); }
     const g = ctx.createRadialGradient(x - fr * 0.3, y - fr * 0.3, fr * 0.1, x, y, fr);
     g.addColorStop(0, "#ffd6f4");
     g.addColorStop(0.5, "#ff5cc8");
@@ -198,6 +200,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.beginPath();
     ctx.arc(x, y, fr * 0.62, 0, Math.PI * 2);
     ctx.stroke();
+    if (hit > 0) ctx.restore();
   }
 }
 
@@ -367,6 +370,7 @@ export function nameStyle(e: Entity, _name: string, fx: Fx): NameStyle {
 // --- snapshot effects -----------------------------------------------------------------------------------
 
 let leaderId = "";
+const bumperHit = new Map<number, number>(); // feature index -> fx.time of the last kick
 
 function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.3, size = 22): void {
   popups.push({ x, y, text, color, t0: fx.time, life, size });
@@ -388,7 +392,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   // Leader: most points, the current holder keeps it on a tie.
   let lead = leaderId && next[leaderId] ? next[leaderId] : undefined;
   for (const p of list) if (!lead || num(dataOf(p).score, 0) > num(dataOf(lead).score, 0)) lead = p;
-  leaderId = lead ? lead.id : "";
+  leaderId = r.phase === "results" ? r.winner : lead ? lead.id : "";
 
   if (r.round !== roundSeen) {
     roundStartAt = fx.time; // a new round, or my first snapshot: show the goal line
@@ -462,6 +466,16 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       fx.sfx.play("hit", { volume: mine ? 1 : 0.4 * nearMe(next, p.x, p.y, fx) });
       squash.set(p.id, fx.time);
       if (mine) fx.camera.shake(8, 0.3);
+    }
+    if (bm < 0 && am >= 0 && bm > -config.shoveStunTicks + 1) {
+      // Kicked by a bumper?
+      for (let i = 0; i + FEAT_FIELDS <= r.feats.length; i += FEAT_FIELDS) {
+        const x = r.x + (r.feats[i + 1] / 1000) * r.w, y = r.y + (r.feats[i + 2] / 1000) * r.h;
+        if (Math.hypot(p.x - x, p.y - y) > r.feats[i + 3] + p.r + 30) continue;
+        bumperHit.set(i, fx.time);
+        fx.sfx.play("jump", { volume: (mine ? 0.8 : 0.3) * nearMe(next, x, y, fx), pitch: 1.4 });
+        fx.particles.emit({ x: (x + p.x) / 2, y: (y + p.y) / 2, count: 10, color: "#ff9be6", speed: 150, life: 0.35, size: 3, drag: 3 });
+      }
     }
     const ga = num(a.g, 1), gb = num(b.g, 1);
     if (gb > ga && gb >= 2 && num(b.d, 0) <= 0) {

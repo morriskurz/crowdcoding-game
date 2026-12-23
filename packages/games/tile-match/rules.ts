@@ -8,11 +8,17 @@
 //   The tile whose contact completed the group (the newest arrival: the member whose own group was the
 //   smallest the tick before) scores 3, plus 1 per member beyond 3; every other member scores 1.
 //   A pop sends a shockwave that knocks nearby tiles away (which can knock a third into another pair!).
-// - Popped tiles are out for 1 s, then respawn at a free spot with a NEW colour (weighted so every colour
-//   keeps enough tiles for trios) and 1 s of protection (ghost: cannot be pushed, cannot pop, passes through).
+// - Popped tiles are out for 1 s (halfway through they move to their respawn spot, where the client shows a
+//   marker in the new colour), then respawn with a NEW colour (weighted toward colours with few tiles, so every
+//   colour keeps enough tiles for trios) and 1 s of protection (ghost: cannot be pushed, cannot pop, passes
+//   through tiles).
 // - Controls: move (dx/dy, snappy with a little glide; tiles push each other softly). Action = SHOVE: a short
 //   lunge (~75 px) that knocks whoever it hits far away (stunned, no control for a moment). 2 s cooldown.
-//   Use it to split another colour's pair, to knock a rival away from a pair, or to dash in and steal a trio.
+//   Without stick input the shove aims at the nearest tile. Use it to split another colour's pair, to knock a
+//   rival away from a pair, or to dash in and steal a trio.
+// - Degenerate play is handled: standing still or hugging a wall scores little (others complete you for 1 point
+//   at most, the completer takes 3); pairs can be shoved apart; colours rebalance on respawn; the final squeeze
+//   pushes everyone together. Headless: idle / wall-hugging tiles score ~5 vs a median of ~20.
 // - Tension: a pair waits for a third and ANYONE of that colour can close it and take the 3; other colours
 //   shove pairs apart. No sizes, levels or upgrades: a newcomer is exactly as strong as the leader.
 // - Round: 120 s (the walls close in during the last 20 s: the final squeeze), then 5 s of results
