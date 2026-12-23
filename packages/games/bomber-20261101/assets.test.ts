@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { drawOverlay, onSnapshot, playerColor } from "./assets.js";
+import { drawEntity, drawOverlay, onSnapshot, playerColor } from "./assets.js";
 import { config } from "./config.js";
+import { SPEED_PICKUP } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -120,5 +121,105 @@ describe("score fountain", () => {
     expect(fountain(4, 4)).toHaveLength(0);
     expect(fountain(4, 0)).toHaveLength(0);
     expect(fountain(4, 5)).not.toHaveLength(0);
+  });
+});
+
+describe("speed pickup", () => {
+  const CYAN = "#35e0ff";
+  const pickup = (type: string) => ent("k1", "pickup", { type, cx: 2, cy: 2 });
+
+  /** Records texts and stroke colours, and gives gradients so players can be drawn. */
+  function recCtx() {
+    const texts: string[] = [];
+    const strokes: string[] = [];
+    const state: Record<string, unknown> = {};
+    const ctx: any = new Proxy(state, {
+      get(t, prop) {
+        if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "stroke") return () => { strokes.push(String(t.strokeStyle)); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, texts, strokes };
+  }
+
+  /** Popups on screen and the fx mock after "a" (the local player) took a pickup of this type. */
+  function collect(type: string, boost: number, time: number, me = "a") {
+    const fx = mockFx(time);
+    fx.me = me;
+    onSnapshot(
+      { round: roundEnt(), a: ent("a", "player", { boost: 0 }), k1: pickup(type) },
+      { round: roundEnt(), a: ent("a", "player", { boost }) },
+      fx,
+    );
+    const c = recCtx();
+    drawOverlay(c.ctx, fx);
+    return { fx, texts: c.texts };
+  }
+
+  beforeEach(() => {
+    // drawGlow caches its sprite on an offscreen canvas, which node does not have.
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("draws the pickup in cyan, and leaves the blast pickup as it was", () => {
+    const speed = recCtx();
+    drawEntity(speed.ctx, pickup(SPEED_PICKUP), mockFx(1));
+    expect(speed.strokes).toContain(CYAN);
+    const blast = recCtx();
+    drawEntity(blast.ctx, pickup("blast+1"), mockFx(1));
+    expect(blast.strokes).toEqual(["#ffcf5a"]);
+    expect(blast.texts).toEqual(["+1"]);
+  });
+
+  it("draws an aura and streaks on a boosted living player only", () => {
+    const strokes = (data: Record<string, unknown>, time: number, vx = 0) => {
+      const c = recCtx();
+      drawEntity(c.ctx, { ...ent("a", "player", data), vx }, mockFx(time));
+      return c.strokes.filter((s) => s === CYAN).length;
+    };
+    expect(strokes({ boost: 60 }, 1)).toBe(1);
+    expect(strokes({ boost: 60 }, 1, 6.5)).toBeGreaterThan(1);
+    expect(strokes({ boost: 0 }, 1, 6.5)).toBe(0);
+    expect(strokes({ boost: 60, dead: true }, 1, 6.5)).toBe(0);
+    // Last second: on at one moment, off at another.
+    expect(strokes({ boost: 10 }, Math.PI / 48)).toBe(1);
+    expect(strokes({ boost: 10 }, Math.PI / 16)).toBe(0);
+  });
+
+  it("bursts cyan where a speed pickup appears", () => {
+    const fx = mockFx(400);
+    onSnapshot({ round: roundEnt() }, { round: roundEnt(), k1: pickup(SPEED_PICKUP) }, fx);
+    expect(fx.particles.emit).toHaveBeenCalledTimes(1);
+    expect(fx.particles.emit.mock.calls[0][0]).toMatchObject({ x: 100, y: 100, color: CYAN });
+  });
+
+  it("tells the local collector SPEED +30%, not BLAST +1, and counts the boost down", () => {
+    const { fx, texts } = collect(SPEED_PICKUP, 63, 500);
+    expect(fx.sfx.play).toHaveBeenCalledWith("pickup");
+    expect(fx.particles.emit.mock.calls.map(([o]: any[]) => o.color)).toEqual([CYAN]);
+    expect(texts).toContain("SPEED +30%");
+    expect(texts).toContain("SPEED 4.2s");
+    expect(texts).not.toContain("BLAST +1");
+  });
+
+  it("still says BLAST +1 for the blast pickup", () => {
+    const { fx, texts } = collect("blast+1", 0, 600);
+    expect(fx.sfx.play).toHaveBeenCalledWith("pickup");
+    expect(texts).toContain("BLAST +1");
+    expect(texts).not.toContain("SPEED +30%");
+  });
+
+  it("shows no popup when someone else collects it or the round reset removed it", () => {
+    const other = collect(SPEED_PICKUP, 90, 700, "z");
+    expect(other.fx.particles.emit).toHaveBeenCalledTimes(1);
+    expect(other.fx.sfx.play).not.toHaveBeenCalled();
+    expect(other.texts).not.toContain("SPEED +30%");
+    const reset = collect(SPEED_PICKUP, 0, 800);
+    expect(reset.fx.particles.emit).not.toHaveBeenCalled();
+    expect(reset.texts).not.toContain("SPEED +30%");
   });
 });
