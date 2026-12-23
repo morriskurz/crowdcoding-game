@@ -35,6 +35,16 @@ export const config = {
   chainMultTicks: 150, // multiplier lasts 10 s
   chainMultFactor: 1.5, // score factor on knockouts while active
 
+  // Score burst (particles at the scorer when its score rises)
+  scoreBurstCount: 36, // particles for a gain of 1 point
+  scoreBurstPerPoint: 24, // extra particles per additional point gained in the same snapshot
+  scoreBurstMaxCount: 120, // cap on particles per burst
+  scoreBurstSpeed: 260, // px/s launch speed
+  scoreBurstLife: 1.0, // seconds
+  scoreBurstSize: 5, // px particle size
+  scoreBurstGravity: 520, // px/s² pulling the fountain back down
+  scoreBurstGoldShare: 0.3, // share of the particles that are gold sparks
+
   // Round loop
   roundSeconds: 180,
   resultsSeconds: 5,
