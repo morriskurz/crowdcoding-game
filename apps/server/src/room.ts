@@ -1,5 +1,5 @@
 import { Server, type Connection } from "partyserver";
-import { InputAcks, InputSchema, createWorld, joinPlayer, leavePlayer, packInput, runTick, snapMessage, type Input, type PackedInput, type World } from "@tcg/shared";
+import { InputAcks, InputSchema, createWorld, joinPlayer, leavePlayer, packInput, runTick, safePlayerName, snapMessage, type Input, type PackedInput, type World } from "@tcg/shared";
 import { CURRENT_SLUG, GAMES, gameForRoom, type Game } from "@tcg/games";
 import { RateLimit } from "./ratelimit.js";
 import { TickGuard } from "./tick.js";
@@ -123,8 +123,8 @@ export class Room extends Server {
       conn.close();
       return;
     }
-    const raw = (url.searchParams.get("name") ?? conn.id).slice(0, 16);
-    joinPlayer(this.world, this.game.rules, conn.id, raw);
+    // Names are shown on stream: only generated names pass (packages/shared/src/names.ts).
+    joinPlayer(this.world, this.game.rules, conn.id, safePlayerName(url.searchParams.get("name"), conn.id));
     this.inputs[conn.id] = { dx: 0, dy: 0, action: false };
     this.acks.join(conn.id);
     this.syncRoom();
