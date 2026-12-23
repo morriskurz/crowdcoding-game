@@ -156,7 +156,7 @@ End the session with one line: `f/<id>-<slug>: <status>, <n> tasks, <commits> co
 Payload has `"bootstrap": true`; `slug` is the new game's directory name.
 
 1. `start` as usual (game dir = `packages/games/<slug>/`).
-2. `node scripts/orchestrate.mjs bootstrap` copies the base game `packages/games/template` to `packages/games/<slug>/`, renames the package to `@tcg/game-<slug>` and updates `pnpm-lock.yaml`.
+2. `node scripts/orchestrate.mjs bootstrap` copies the base game `packages/games/template` to `packages/games/<slug>/`, renames the package to `@tcg/game-<slug>` and updates `pnpm-lock.yaml`. When the winning idea has a **game vote prototype** (a `packages/games/<x>/` with `tcg.prototype` whose `tcg.idea` the spec starts with), it copies that prototype instead and answers `prototype: <x>`: chat voted for the game it played, so the game already plays. Then the bootstrap task keeps its rules and feel and only adds what the spec asks for beyond the prototype (read the prototype's `rules.ts` header first); never rebuild it from scratch.
 3. Plan with a first task `{ "id": "bootstrap", "tier": "opus", "files": ["packages/games/<slug>/"], ... }` — the only task allowed to list a whole directory and touch many files. The opus builder turns the copy of the base game into the new game the spec describes (rules, config, assets, tests). Later tasks are normal single-file tasks.
 4. Nothing to wire up: the game registry is generated from `packages/games/*`, and `bootstrap` stamped the new game as the newest, so it is the current game on this branch (the gates smoke it). Do not edit the game's `package.json`. Do not touch last week's game (or the base game, when it is archived): once the bootstrap ships, they are archives and frozen.
 

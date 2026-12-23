@@ -40,14 +40,19 @@ function setStatus(text: string): void {
   post(status);
 }
 
-function showArchived(title: string): void {
+function showArchived(title: string, prototype = false): void {
   archived = true;
   document.getElementById("archived-title")!.textContent = title ? `: ${title}` : "";
+  // A game vote prototype: one of the games chat can vote in as next week's game.
+  if (prototype) {
+    document.getElementById("archived-label")!.textContent = "game vote prototype";
+    document.getElementById("archived-vote")!.hidden = false;
+  }
   archivedBadge.hidden = false;
 }
 
 const ws = connect(roomName, (snap) => {
-  if (snap.archived === true && !archived) showArchived(typeof snap.game === "string" ? snap.game : "");
+  if (snap.archived === true && !archived) showArchived(typeof snap.game === "string" ? snap.game : "", snap.prototype === true);
   if (snap.draining === true && !draining) { draining = true; setStatus("draining — new build coming, finish run"); }
   post({ t: "snap", snap });
 }, (hello) => {
@@ -62,8 +67,8 @@ const ws = connect(roomName, (snap) => {
     setTimeout(() => location.reload(), secs * 1000);
   } else {
     draining = false;
-    if (hello.archived === true) showArchived(String(hello.title ?? hello.game ?? ""));
-    setStatus(`${archived ? "archived" : "live"} ${hello.version ?? "?"} [${env}:${roomName}] — ${spectate ? "spectating · V play" : "WASD play · V watch"}`);
+    if (hello.archived === true) showArchived(String(hello.title ?? hello.game ?? ""), hello.prototype === true);
+    setStatus(`${hello.prototype === true ? "prototype" : archived ? "archived" : "live"} ${hello.version ?? "?"} [${env}:${roomName}] — ${spectate ? "spectating · V play" : "WASD play · V watch"}`);
     seenVersion = hello.version ?? seenVersion;
   }
 }, { env, name, spectate });

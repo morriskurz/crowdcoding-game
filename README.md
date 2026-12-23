@@ -36,6 +36,8 @@ Archived games are frozen: they get no new features. `orchestrate.mjs start` ref
 
 Rooms cost ~nothing while empty: a room's 15 Hz tick runs only while at least one player is connected; the last disconnect stops it, the next connect restarts it (the main room always has the stream overlay, connected as a spectator). An archived room with players is filled up to 6 players with server-side bots (`apps/server/src/bots.ts`: they join through the game's own rules and get a deterministic input each tick, no WebSocket); they leave with the last player. Bots are named after the chat's top suggesters (`alice bot`): the room asks the chat bot's `GET /leaderboard` through the `CHAT_BOT` service binding (worker `tcg-bot`) on start and every 10 min, and keeps `bot n` when it gets no name. `/health` reports `bots` and `ticking`.
 
+**Game vote prototypes**: a game whose `package.json` has `tcg.prototype: true` (and `tcg.idea`, its ballot text) is a playable candidate for the next game vote. It is never the current game, however new; it plays at `/<slug>` like an archive (badge "game vote prototype"), filled up to 10 players with bots (`PROTOTYPE_FILL`) while anyone watches, so chat can try or watch it before voting. When its idea wins, the bootstrap copies the prototype instead of the base game. Agents never edit prototypes (they are not the current game).
+
 The weekly bootstrap copies the base game `packages/games/template` to a new `packages/games/<slug>/` (stamped with `tcg.created`); once it ships, it is the current game. Nothing else is registered by hand. Slugs that are routes (`game`, `games`, `assets`, `parties`, `health`, `drain`, `main`, ...) are refused.
 
 ## Run locally

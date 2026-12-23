@@ -76,6 +76,18 @@ export function parsePayload(raw) {
   return out;
 }
 
+const normIdea = (t) => String(t ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+/**
+ * The game vote prototype (package.json `tcg.prototype` + `tcg.idea`) whose idea text the bootstrap
+ * spec starts with, or null. The bot's bootstrap spec is the winning ballot text, then pitch and brief.
+ */
+export function prototypeFor(spec, cwd = process.cwd()) {
+  const s = normIdea(spec);
+  const hit = listGames(cwd, () => {}).find((g) => g.prototype && g.idea && s.startsWith(normIdea(g.idea)));
+  return hit?.slug ?? null;
+}
+
 export function newFeature(pl, now = new Date()) {
   const f = { id: pl.featureId, spec: pl.spec, slug: pl.slug, ...(pl.game ? { game: pl.game } : {}), branch: pl.branch, status: "planning" };
   if (pl.resumeFrom) f.resumeFrom = pl.resumeFrom;
@@ -409,16 +421,20 @@ export const commands = {
     if (!s.bootstrap) throw new Error("bootstrap is only for payloads with bootstrap: true");
     const dest = path.join("packages/games", s.game);
     if (fs.existsSync(dest)) throw new Error(`${dest} already exists`);
-    fs.cpSync("packages/games/template", dest, { recursive: true, filter: (p) => !/(^|\/)(node_modules|dist)(\/|$)/.test(p) });
+    // A game vote prototype of the winning idea is the base: chat voted for the game it played.
+    const proto = prototypeFor(loadFeature().spec);
+    const base = proto ? `packages/games/${proto}` : "packages/games/template";
+    fs.cpSync(base, dest, { recursive: true, filter: (p) => !/(^|\/)(node_modules|dist)(\/|$)/.test(p) });
     const pkgFile = path.join(dest, "package.json");
     const pkg = readJson(pkgFile);
     pkg.name = `@tcg/game-${s.game}`;
     // Registry metadata (scripts/registry.mjs): the newest `created` is the current game, so this
     // game replaces last week's once it ships; the old one stays playable, archived, at /<old slug>.
+    // A copied prototype loses its prototype flag: the copy is this week's game.
     pkg.tcg = { title: s.game, created: new Date().toISOString() };
     writeJson(pkgFile, pkg);
     const r = spawnSync("pnpm", ["install", "--no-frozen-lockfile"], { encoding: "utf8" });
-    return { created: dest, package: pkg.name, install: r.status === 0 ? "ok" : (r.stderr ?? "").slice(-300) };
+    return { created: dest, base, ...(proto ? { prototype: proto } : {}), package: pkg.name, install: r.status === 0 ? "ok" : (r.stderr ?? "").slice(-300) };
   },
 
   plan(args) {

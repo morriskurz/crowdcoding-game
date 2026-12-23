@@ -34,6 +34,19 @@ test("listGames: oldest first by tcg.created, newest is current, ties by slug", 
   assert.equal(currentSlug([]), null);
 });
 
+test("listGames: a game vote prototype is never current, however new; it carries its ballot idea", () => {
+  const root = repo([
+    ["template", { created: "2026-10-18" }],
+    ["bomber", { created: "2026-11-01" }],
+    ["sumo", { title: "Sumo", created: "2026-12-23", prototype: true, idea: "massive multiplayer sumo" }],
+  ]);
+  const games = listGames(root, () => {});
+  assert.equal(currentSlug(games), "bomber");
+  assert.deepEqual(games.find((g) => g.slug === "sumo"), { slug: "sumo", title: "Sumo", created: "2026-12-23T00:00:00.000Z", prototype: true, idea: "massive multiplayer sumo" });
+  assert.equal(games.find((g) => g.slug === "bomber").prototype, undefined);
+  assert.match(registrySource(games), /slug: "sumo", title: "Sumo", created: "2026-12-23T00:00:00.000Z", prototype: true/);
+});
+
 test("listGames: skips reserved, malformed and incomplete directories with a warning", () => {
   const root = repo([
     ["template", { created: "2026-10-18" }],
