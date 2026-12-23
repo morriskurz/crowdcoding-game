@@ -1,12 +1,15 @@
 import { clamp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { ringOf, SHOVE_TICKS, SPEED_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
+import { ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
 const ROWS = config.rows;
 const SPEED_COLOR = "#35e0ff";
+const TORCH_COLOR = "#ff9a2e";
+const TORCH_RING_COLOR = "#ffd54a";
+const TORCH_RING_R = 17; // px, the timer ring around a torch on the floor
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
 const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
@@ -872,12 +875,76 @@ function drawSpeedPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void
   ctx.restore();
 }
 
+/** Time left of a torch on the floor: `share` of the ring still there (1..0), `ending` = about to go out. */
+export function torchTimer(ttl: number): { share: number; ending: boolean } {
+  return { share: clamp(ttl / config.torchTicks, 0, 1), ending: ttl <= config.torchEndingTicks };
+}
+
+/** One flame tongue standing on (x, y): `w` wide, `h` high, its tip leaning `lean` px sideways. */
+function flamePath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, lean: number): void {
+  // The curves reach 3/4 of their control points' offset, so 0.67 w out gives a flame w wide.
+  const side = w * 0.67;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.bezierCurveTo(x - side, y, x - side, y - h * 0.5, x + lean, y - h);
+  ctx.bezierCurveTo(x + side, y - h * 0.5, x + side, y, x, y);
+  ctx.closePath();
+}
+
+/** Chain torch on the floor: a burning torch inside a gold ring that runs out clockwise; it blinks before it goes out. */
+function drawTorchPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const { share, ending } = torchTimer(num(dataOf(e).ttl, config.torchTicks));
+  const x = e.x, y = e.y;
+  const flick = Math.sin(fx.time * 17 + x) * 0.6 + Math.sin(fx.time * 29 + y) * 0.4; // -1..1
+  ctx.save();
+  ctx.globalAlpha = ending && Math.sin(fx.time * 24) <= 0 ? 0.35 : 1;
+  // Dark floor disc: the ring and the flame keep their colours on grass and on a fading blast.
+  ctx.fillStyle = "rgba(20,10,6,0.5)";
+  ctx.beginPath();
+  ctx.arc(x, y, TORCH_RING_R + 2, 0, Math.PI * 2);
+  ctx.fill();
+  drawGlow(ctx, x, y - 4, 26 + 2 * flick, TORCH_COLOR, 0.6);
+  // Timer: a dark track, and what is left of the time on it. The gap opens at the top and grows clockwise.
+  ctx.lineCap = "butt";
+  ctx.strokeStyle = "rgba(11,14,20,0.6)";
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.arc(x, y, TORCH_RING_R, 0, Math.PI * 2);
+  ctx.stroke();
+  if (share > 0) {
+    ctx.strokeStyle = ending ? WARN_COLOR : TORCH_RING_COLOR;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, TORCH_RING_R, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
+    ctx.stroke();
+  }
+  // Handle with a lit edge and a dark binding under the flame.
+  ctx.fillStyle = "#3a1d0c";
+  ctx.fillRect(x - 3.5, y, 7, 16);
+  ctx.fillStyle = "#9a5a2b";
+  ctx.fillRect(x - 2.5, y, 5, 15);
+  ctx.fillStyle = "#3a1d0c";
+  ctx.fillRect(x - 4.5, y - 1, 9, 4);
+  // Flame: three nested tongues; the tips sway against each other.
+  const lean = Math.sin(fx.time * 9 + x) * 2.5;
+  const layers: Array<[number, number, number, string]> = [
+    [20, 23 + 1.5 * flick, lean, "#ff5a1f"], [14, 16.5 - 1.5 * flick, -lean * 0.6, TORCH_COLOR], [8, 10 + flick, lean * 0.4, "#fff6c2"],
+  ];
+  for (const [w, h, tip, color] of layers) {
+    ctx.fillStyle = color;
+    flamePath(ctx, x, y + 2, w, h, tip);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (e.kind === "player") drawPlayer(ctx, e, fx);
   else if (e.kind === "bomb") drawBomb(ctx, e, fx);
   else if (e.kind === "blast") drawBlast(ctx, e, fx);
   else if (e.kind === "pickup") {
     if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
+    else if (dataOf(e).type === TORCH_PICKUP) drawTorchPickup(ctx, e, fx);
     else drawPickup(ctx, e, fx);
   }
 }
@@ -950,6 +1017,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (e.kind === "bomb" && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
     if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
       fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
+    }
+    if (e.kind === "pickup" && dataOf(e).type === TORCH_PICKUP) {
+      fx.particles.emit({ x: e.x, y: e.y, count: 20, color: TORCH_COLOR, speed: 150, life: 0.7, size: 4, drag: 3 });
     }
     if (e.kind === "blast") {
       const d = dataOf(e);

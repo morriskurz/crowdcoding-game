@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { bombPips, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor } from "./assets.js";
+import { bombPips, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, torchTimer } from "./assets.js";
 import { config } from "./config.js";
-import { ringOf, SPEED_PICKUP, WATER } from "./rules.js";
+import { ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -221,6 +221,91 @@ describe("speed pickup", () => {
     const reset = collect(SPEED_PICKUP, 0, 800);
     expect(reset.fx.particles.emit).not.toHaveBeenCalled();
     expect(reset.texts).not.toContain("SPEED +30%");
+  });
+});
+
+describe("chain torch on the floor", () => {
+  const GOLD = "#ffd54a", RED = "#ff3d14", CYAN = "#35e0ff";
+  const torch = (ttl: number) => ent("t1", "pickup", { type: TORCH_PICKUP, cx: 2, cy: 2, ttl });
+
+  /** Records stroked arcs, fill colours, texts and the alphas things were filled with. */
+  function recCtx() {
+    const arcs: { r: number; from: number; to: number; style: string }[] = [];
+    const fills: string[] = [];
+    const texts: string[] = [];
+    const alphas: number[] = [];
+    let cur = { r: 0, from: 0, to: 0 };
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "arc") return (_x: number, _y: number, r: number, from: number, to: number) => { cur = { r, from, to }; };
+        if (prop === "stroke") return () => { arcs.push({ ...cur, style: String(t.strokeStyle) }); };
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); alphas.push(Number(t.globalAlpha)); };
+        if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, arcs, fills, texts, alphas };
+  }
+  function draw(e: Entity, time = 1) {
+    const c = recCtx();
+    drawEntity(c.ctx, e, mockFx(time));
+    return c;
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("counts the time left from 1 to 0 and flags the last ticks", () => {
+    expect(torchTimer(config.torchTicks)).toEqual({ share: 1, ending: false });
+    expect(torchTimer(config.torchTicks / 2)).toEqual({ share: 0.5, ending: false });
+    expect(torchTimer(config.torchEndingTicks + 1).ending).toBe(false);
+    expect(torchTimer(config.torchEndingTicks).ending).toBe(true);
+    expect(torchTimer(0)).toEqual({ share: 0, ending: true });
+  });
+
+  it("draws a flame in a gold ring, not the speed or the blast pickup", () => {
+    const t = draw(torch(config.torchTicks));
+    expect(t.fills).toEqual(expect.arrayContaining(["#ff5a1f", "#ff9a2e", "#fff6c2"]));
+    expect(t.arcs.map((a) => a.style)).toContain(GOLD);
+    expect(t.arcs.map((a) => a.style)).not.toContain(CYAN);
+    expect(t.texts).toEqual([]);
+    const speed = draw(ent("k1", "pickup", { type: SPEED_PICKUP, cx: 2, cy: 2 }));
+    expect(speed.arcs.map((a) => a.style)).toContain(CYAN);
+    expect(speed.fills).not.toContain("#ff5a1f");
+  });
+
+  it("opens the ring clockwise from the top as the time runs out, red at the end", () => {
+    const ring = (ttl: number, color: string) => draw(torch(ttl)).arcs.find((a) => a.style === color);
+    const full = ring(config.torchTicks, GOLD)!;
+    expect(full.to - full.from).toBeCloseTo(Math.PI * 2);
+    const half = ring(config.torchTicks / 2, GOLD)!;
+    expect(half.from).toBeCloseTo(Math.PI / 2); // the right half is gone, the left one is left
+    expect(half.to).toBeCloseTo(Math.PI * 1.5);
+    expect(ring(config.torchEndingTicks, GOLD)).toBeUndefined();
+    expect(ring(config.torchEndingTicks, RED)).toBeDefined();
+    expect(ring(0, RED)).toBeUndefined();
+  });
+
+  it("blinks only while it is ending", () => {
+    const alpha = (ttl: number, time: number) => Math.max(...draw(torch(ttl), time).alphas);
+    const on = Math.PI / 48, off = Math.PI / 16;
+    expect(alpha(config.torchEndingTicks, on)).toBe(1);
+    expect(alpha(config.torchEndingTicks, off)).toBeLessThan(0.5);
+    expect(alpha(config.torchEndingTicks + 1, off)).toBe(1);
+  });
+
+  it("throws orange sparks once, where a torch appears", () => {
+    const fx = mockFx(850);
+    const next = { round: roundEnt(), t1: torch(config.torchTicks) };
+    onSnapshot({ round: roundEnt() }, next, fx);
+    expect(fx.particles.emit).toHaveBeenCalledTimes(1);
+    expect(fx.particles.emit.mock.calls[0][0]).toMatchObject({ x: 100, y: 100, color: "#ff9a2e" });
+    onSnapshot(next, next, fx);
+    expect(fx.particles.emit).toHaveBeenCalledTimes(1);
   });
 });
 
