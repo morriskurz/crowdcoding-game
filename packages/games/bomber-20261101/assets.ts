@@ -15,6 +15,9 @@ const WARN_COLOR = "#ff3d14";
 const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
 const DOOMED_FOAM = "#ffffff";
 const FOAM_W = 4; // px
+const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring, hunt badge, popups
+const LEADER_ARC_COLOR = "#ffe3ea"; // progress to the survival bonus, on the red ring
+const HUNT_ENDING_TICKS = 30; // the x2 badge blinks for the last 2 s
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -340,6 +343,7 @@ export function bombPips(bombs: number, live: number, extraIn: number): { ready:
 function headroom(d: Record<string, unknown>): number {
   if (num(d.crown, 0) > 0) return 28;
   if (num(d.mult, 0) > 0) return 16;
+  if (d.lead === true) return 12;
   if (num(d.boost, 0) > 0 || num(d.bonus, 0) > 0) return 9;
   return num(d.protect, 0) > 0 ? 6 : 3;
 }
@@ -388,6 +392,53 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
       ctx.stroke();
     }
   }
+  ctx.restore();
+}
+
+/** Red target ring around the chain leader; a bright arc fills it clockwise until the survival bonus is paid. */
+function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const alpha = d.dead === true ? 0.35 : 1;
+  const beat = 0.5 + 0.5 * Math.sin(fx.time * Math.PI * 3); // 1.5 Hz
+  const r = e.r + 6 + 1.5 * beat;
+  const ring = (radius: number, color: string, width: number, share = 1) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, radius, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.lineCap = "butt";
+  // The glow is a wide faint band outside the ring, so it never tints the face. The multiplier's magenta ring sits
+  // in the same place and must stay magenta.
+  if (num(d.mult, 0) <= 0) {
+    ctx.globalAlpha = alpha * (0.2 + 0.2 * beat);
+    ring(r + 5, LEADER_COLOR, 9);
+  }
+  ctx.globalAlpha = alpha * 0.7;
+  ring(r, "#0b0e14", 7); // dark edge: keeps the red apart from bricks and fire
+  ctx.globalAlpha = alpha;
+  ring(r, LEADER_COLOR, 4.5);
+  const share = clamp(num(d.leadTicks, 0) / config.leaderUnhitTicks, 0, 1);
+  if (share > 0) ring(r, LEADER_ARC_COLOR, 2.5, share);
+  ctx.restore();
+}
+
+/** Knockouts count double for this player: a red x2 on the left of the head (the chain bonus is on the right). */
+function drawHuntBadge(ctx: CanvasRenderingContext2D, e: Entity, hunt: number, fx: Fx): void {
+  ctx.save();
+  ctx.globalAlpha = hunt >= HUNT_ENDING_TICKS || Math.sin(fx.time * 24) > 0 ? 1 : 0.25;
+  ctx.font = "bold 17px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = "#0b0e14";
+  const x = e.x - e.r - 22, y = e.y - e.r + 7;
+  ctx.strokeText(`x${config.leaderHuntFactor}`, x, y);
+  ctx.fillStyle = LEADER_COLOR;
+  ctx.fillText(`x${config.leaderHuntFactor}`, x, y);
   ctx.restore();
 }
 
@@ -499,6 +550,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const protect = num(d.protect, 0);
   if (dead && d.drowned === true) {
     drawDrowned(ctx, e, d, fx);
+    if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
     return;
   }
   splashStart.delete(e.id);
@@ -527,6 +579,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
       ctx.lineTo(e.x + ex - 2.5, e.y - 4 + bob);
       ctx.stroke();
     }
+    if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
     ctx.restore();
     return;
   }
@@ -600,7 +653,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.lineWidth = 3;
     ctx.globalAlpha = 0.75 + 0.25 * Math.sin(fx.time * 5);
     ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 6 + Math.sin(fx.time * 5) * 1.2, 0, Math.PI * 2);
+    // The leader's red ring takes the outer place; the gold one then hugs the body.
+    ctx.arc(e.x, e.y, d.lead === true ? r + 1 : r + 6 + Math.sin(fx.time * 5) * 1.2, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1;
     ctx.font = "bold 12px system-ui, sans-serif";
@@ -609,6 +663,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.fillStyle = "#ffd54a";
     ctx.fillText(`x${(1 + bonus / 100).toFixed(1)}`, e.x + r + 18, e.y - r + 2); // beside the head: pips and name are above it
   }
+  if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
   // Eyes look where the player walks.
   const lx = clamp(e.vx, -1, 1) * 3, ly = clamp(e.vy, -1, 1) * 3;
   ctx.fillStyle = "#0b0e14";
@@ -651,6 +706,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.arc(e.x, crownY - 21, 2.7, 0, Math.PI * 2);
     ctx.fill();
   }
+  const hunt = num(d.hunt, 0);
+  if (hunt > 0) drawHuntBadge(ctx, e, hunt, fx);
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
   drawPips(ctx, e, d);
   ctx.restore();
@@ -990,7 +1047,21 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       popup(p.x, p.y - 34, bonus > 0 ? `${num(b.chain, 0)} chain +${bonus}%` : `${num(b.chain, 0)} chain`, playerColor(p.id), fx, 3, 22, true);
     }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
-    if (num(b.score, 0) - num(a.score, 0) >= 1.5 && num(b.mult, 0) > 0) {
+    // Above the "+N KO" and chain popups of the same moment; all of them rise at the same speed.
+    const bounty = num(b.bountySeq, 0) > num(a.bountySeq, 0);
+    if (bounty) {
+      popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true);
+      fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
+      if (mine) fx.sfx.play("powerup");
+    }
+    const unhit = num(b.unhitSeq, 0) > num(a.unhitSeq, 0);
+    if (unhit) {
+      popup(p.x, p.y - 84, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", fx, 2, 20, true);
+      if (mine) fx.sfx.play("powerup");
+    }
+    // The leader points are not multiplied, so they must not pass for a multiplied knockout.
+    const koGain = gain - (bounty ? config.leaderBountyPoints : 0) - (unhit ? config.leaderUnhitPoints : 0);
+    if (koGain >= 1.5 && num(b.mult, 0) > 0) {
       popup(p.x, p.y - 30, "+1.5 x1.5", "#ff3bd4", fx, 1.4, 18, true);
     }
   }
@@ -1129,6 +1200,13 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.beginPath();
       ctx.arc(bx + 18, y, 6, 0, Math.PI * 2);
       ctx.fill();
+      if (dataOf(p).lead === true) {
+        ctx.strokeStyle = LEADER_COLOR;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(bx + 18, y, 8.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.fillStyle = p.id === fx.me ? "#7dd3fc" : "#ffffff";
       ctx.textAlign = "left";
       ctx.fillText(rows[i], bx + 30, y, bw - 80);
