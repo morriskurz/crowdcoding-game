@@ -12,6 +12,7 @@ describe("csp", () => {
       expect(d["default-src"]).toEqual(["'none'"]);
       expect(d["script-src"]).toEqual(["'self'"]);
       expect(d["style-src"]).toEqual(["'self'"]);
+      expect(d["font-src"]).toEqual(["'self'"]);
       expect(d["connect-src"]).toEqual(["'self'", "wss://tcg-live.example.workers.dev"]);
       expect(d["img-src"]).toEqual(["'self'", "blob:", "data:"]);
       expect(d["media-src"]).toEqual(["'self'", "blob:"]);

@@ -199,14 +199,14 @@ function drawToggle(ctx: CanvasRenderingContext2D, r: Rect, spectator: boolean):
     ctx.arc(ix, iy, 3, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.font = "600 13px system-ui, sans-serif";
+  ctx.font = "600 13px Geist, system-ui, sans-serif";
   ctx.textAlign = "left";
   ctx.fillText(spectator ? "Play" : "Watch", ix + 16, iy + 1);
   ctx.textAlign = "center";
 }
 
 function hint(ctx: CanvasRenderingContext2D, text: string, x: number, y: number): void {
-  ctx.font = "12px system-ui, sans-serif";
+  ctx.font = "12px Geist, system-ui, sans-serif";
   ctx.fillStyle = "rgba(255,255,255,0.55)";
   ctx.fillText(text, x, y);
 }

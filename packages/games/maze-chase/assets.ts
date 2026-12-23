@@ -1,7 +1,7 @@
 // Look and feel of Runner Hunt: a night hedge maze. Gold seeds in the corridors, the RUNNER is a
 // glowing gold star, HUNTERS are coloured rounded blocks with eyes. Scared hunters turn pale and
 // shiver. All effect state here is client-only (fed by snapshots), never game state.
-import { Trail, clamp, drawGlow, makeCanvas, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { isNarrow, ColorSlots, PLAYER_COLORS, Trail, clamp, drawCrown, drawGlow, font, hudBoard, hudTimer, makeCanvas, outlined, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 import { ARENA, DX, DY, POWER_UPS, ROUND_ID, bitGet, mazeOf, orbList, type Maze, type RoundData } from "./rules.js";
@@ -11,7 +11,7 @@ const C = config.cell;
 export const scene: Scene = {
   width: ARENA.w,
   height: ARENA.h,
-  background: "#050a10",
+  background: "#06080d",
   zoom: 1.5,
 };
 
@@ -20,10 +20,11 @@ type Ents = Record<string, Entity>;
 const GOLD = "#ffd23f";
 const GOLD_DEEP = "#ff9f1c";
 const SCARED = "#e4defa";
-const FLOOR = "#0a1520";
-const HEDGE = "#1f6b52";
-const HEDGE_TOP = "#46c495";
-const HEDGE_DARK = "#08291f";
+const FLOOR = "#0b1019";
+const HEDGE = "#0c3b33";
+const HEDGE_LIGHT = "#1b7a5e";
+const HEDGE_EDGE = "#5fe8b4";
+const HEDGE_DARK = "#04110f";
 const SEED = "#ffe08a";
 
 // --- client-only state -----------------------------------------------------------------------------------
@@ -63,26 +64,11 @@ function hashId(id: string): number {
   return h >>> 0;
 }
 
-/** Hunter colours: any hue except the runner's gold band. */
-function hue(id: string): number {
-  const h = hashId(id) % 290;
-  return h < 30 ? h : h + 70; // skip 30..100 (gold / olive)
-}
-
-const hunterColor = (id: string) => `hsl(${hue(id)} 80% 62%)`;
+/** Hunter colours: everyone different, never the runner's gold band. */
+const slots = new ColorSlots(PLAYER_COLORS.filter((c) => c !== "#ffb02e" && c !== "#ffe45c" && c !== "#e2a878" && c !== "#c4d25a"));
+const hunterColor = (id: string) => slots.of(id);
 const isRunner = (e: Entity | undefined) => dataOf(e).run === true;
 const players = (): Entity[] => Object.values(latest).filter((e) => e.kind === "player");
-
-function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rr);
-  ctx.arcTo(x + w, y + h, x, y + h, rr);
-  ctx.arcTo(x, y + h, x, y, rr);
-  ctx.arcTo(x, y, x + w, y, rr);
-  ctx.closePath();
-}
 
 // --- maze art (pre-rendered once per maze) ------------------------------------------------------------------
 
@@ -99,49 +85,68 @@ function renderMaze(r: RoundData, m: Maze): AnyCanvas {
   g.fillStyle = "rgba(120,180,255,0.035)";
   for (let y = 0; y < m.rows; y++) for (let x = 0; x < m.cols; x++) if ((x + y) % 2 === 0) g.fillRect(x * C, y * C, C, C);
   const wall = (x: number, y: number) => x < 0 || y < 0 || x >= m.cols || y >= m.rows || m.wall[y * m.cols + x] === 1;
-  const inset = 5;
-  // Hedge blocks: each wall cell is a rounded block that merges with its wall neighbours.
-  const shape = (g2: CanvasRenderingContext2D, dy: number, grow: number) => {
-    for (let y = 0; y < m.rows; y++) {
-      for (let x = 0; x < m.cols; x++) {
-        if (!wall(x, y)) continue;
-        const x0 = x * C + (wall(x - 1, y) ? 0 : inset - grow);
-        const x1 = (x + 1) * C - (wall(x + 1, y) ? 0 : inset - grow);
-        const y0 = y * C + (wall(x, y - 1) ? 0 : inset - grow) + dy;
-        const y1 = (y + 1) * C - (wall(x, y + 1) ? 0 : inset - grow) + dy;
-        roundRectPath(g2, x0, y0, x1 - x0, y1 - y0, 6);
-        g2.fill();
-      }
+  // Hedges are continuous: thick round strokes along the wall cells' centre lines, filled where walls are
+  // two cells thick. Drawn in layers: drop shadow, dark rim, top light, body.
+  const walls = new Path2D();
+  const solid = new Path2D();
+  const mid = (k: number) => k * C + C / 2;
+  for (let y = 0; y < m.rows; y++) {
+    for (let x = 0; x < m.cols; x++) {
+      if (!wall(x, y)) continue;
+      walls.moveTo(mid(x), mid(y));
+      walls.lineTo(mid(x) + 0.01, mid(y));
+      const right = x + 1 < m.cols && wall(x + 1, y), down = y + 1 < m.rows && wall(x, y + 1);
+      if (right) { walls.moveTo(mid(x), mid(y)); walls.lineTo(mid(x + 1), mid(y)); }
+      if (down) { walls.moveTo(mid(x), mid(y)); walls.lineTo(mid(x), mid(y + 1)); }
+      if (right && down && wall(x + 1, y + 1)) solid.rect(mid(x), mid(y), C, C);
     }
+  }
+  g.lineCap = "round";
+  g.lineJoin = "round";
+  const layer = (color: string, width: number, dy = 0) => {
+    g.save();
+    g.translate(0, dy);
+    g.strokeStyle = g.fillStyle = color;
+    g.lineWidth = width;
+    g.stroke(walls);
+    g.fill(solid);
+    g.restore();
   };
-  g.fillStyle = HEDGE_DARK;
-  shape(g, 4, 0);
-  g.fillStyle = HEDGE_TOP;
-  shape(g, 0, 1);
-  g.fillStyle = HEDGE;
-  shape(g, 2, -1);
-  // Leafy speckles.
-  g.fillStyle = "rgba(140,255,200,0.12)";
+  const w = C - 10;
+  layer("rgba(61,240,176,0.05)", w + 12);
+  layer(HEDGE_DARK, w + 3, 6);
+  layer(HEDGE, w + 2);
+  layer(HEDGE_EDGE, w - 2, -1);
+  layer(HEDGE_LIGHT, w - 3, 1.5);
+  // Leaves: small two-tone sprigs, denser than before but low contrast.
   for (let y = 0; y < m.rows; y++) for (let x = 0; x < m.cols; x++) {
     if (!wall(x, y)) continue;
-    const h = (x * 73856093) ^ (y * 19349663);
-    for (let k = 0; k < 3; k++) {
-      const px = x * C + 8 + (((h >> (k * 4)) & 15) / 15) * (C - 16);
-      const py = y * C + 8 + (((h >> (k * 4 + 12)) & 15) / 15) * (C - 16);
-      g.fillRect(px, py, 2, 2);
+    let h = Math.imul((x * 73856093) ^ (y * 19349663), 0x5bd1e995) >>> 0;
+    for (let k = 0; k < 9; k++) {
+      h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0;
+      const px = x * C + 9 + ((h & 255) / 255) * (C - 18), py = y * C + 9 + (((h >>> 8) & 255) / 255) * (C - 18);
+      g.fillStyle = k % 2 ? "rgba(130,255,205,0.4)" : "rgba(6,48,38,0.6)";
+      g.beginPath();
+      g.ellipse(px, py, 3.2, 1.6, ((h >>> 16) & 7) * 0.8, 0, Math.PI * 2);
+      g.fill();
     }
   }
   // The pen: a dim purple room with a gate on top.
   const [px0, py0, px1, py1] = r.pen;
-  g.fillStyle = "#1a1233";
-  g.fillRect(px0 * C, py0 * C, (px1 - px0 + 1) * C, (py1 - py0 + 1) * C);
-  g.strokeStyle = "rgba(200,160,255,0.25)";
-  g.lineWidth = 1;
-  for (let x = px0 * C; x < (px1 + 1) * C; x += 8) { g.beginPath(); g.moveTo(x, py0 * C); g.lineTo(x + 8, (py1 + 1) * C); g.stroke(); }
-  g.font = "bold 13px system-ui, sans-serif";
+  const pw = (px1 - px0 + 1) * C, ph = (py1 - py0 + 1) * C;
+  const pg = g.createLinearGradient(0, py0 * C, 0, py0 * C + ph);
+  pg.addColorStop(0, "#2a1a52");
+  pg.addColorStop(1, "#150f2b");
+  g.fillStyle = pg;
+  roundRect(g, px0 * C + 1, py0 * C + 1, pw - 2, ph - 2, 8);
+  g.fill();
+  g.strokeStyle = "rgba(197,140,255,0.5)";
+  g.lineWidth = 1.5;
+  g.stroke();
+  g.font = font(13, 700);
   g.textAlign = "center";
   g.textBaseline = "middle";
-  g.fillStyle = "rgba(220,200,255,0.55)";
+  g.fillStyle = "rgba(220,200,255,0.6)";
   g.fillText("HUNTER PEN", ((px0 + px1 + 1) / 2) * C, ((py0 + py1 + 1) / 2) * C);
   const dx = (r.door % m.cols) * C, dy = Math.floor(r.door / m.cols) * C;
   g.fillStyle = "#c58cff";
@@ -162,8 +167,10 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = m.cols * C, H = m.rows * C;
   // Camera: the maze is the world; show ~300 cells to a player, more to a spectator.
   // A little room above and below the maze, so the HUD never hides the top and bottom corridors.
-  const top = 110 / fx.camera.zoom;
-  fx.camera.bounds = { x: 0, y: -top, w: W, h: H + top + 40 / fx.camera.zoom };
+  const top = (fx.me && latest[fx.me] ? 110 : 66) / fx.camera.zoom;
+  // Same on the left for the board (wide screens).
+  const left = isNarrow(fx.camera.viewW, fx.camera.viewH) ? 0 : 212 / fx.camera.zoom;
+  fx.camera.bounds = { x: -left, y: -top, w: W + left, h: H + top + 40 / fx.camera.zoom };
   const cells = fx.me && latest[fx.me] ? 300 : 430;
   fx.camera.zoom = clamp(Math.sqrt((fx.camera.viewW * fx.camera.viewH) / (C * C * cells)), 0.45, 3);
   ctx.drawImage(mazeCanvas(r, m) as CanvasImageSource, 0, 0);
@@ -177,12 +184,13 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
       const c = y * m.cols + x;
       if (!bitGet(r.pellets, c)) continue;
       const cx = x * C + C / 2, cy = y * C + C / 2;
-      const s = 3 + 0.6 * Math.sin(fx.time * 3 + x * 0.7 + y * 1.3);
-      ctx.fillStyle = "rgba(255,200,80,0.18)";
-      ctx.fillRect(cx - s - 2, cy - s - 2, (s + 2) * 2, (s + 2) * 2);
+      const s = 1 + 0.14 * Math.sin(fx.time * 3 + x * 0.7 + y * 1.3);
+      drawGlow(ctx, cx, cy, 10 * s, GOLD_DEEP, 0.4);
       ctx.fillStyle = SEED;
+      const q = 4.6 * s;
       ctx.beginPath();
-      ctx.arc(cx, cy, s, 0, Math.PI * 2);
+      ctx.moveTo(cx, cy - q); ctx.lineTo(cx + q * 0.75, cy); ctx.lineTo(cx, cy + q); ctx.lineTo(cx - q * 0.75, cy);
+      ctx.closePath();
       ctx.fill();
     }
   }
@@ -285,22 +293,26 @@ function drawRunner(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const sq = moving ? 0.1 * Math.sin(fx.time * 18) : 0;
   ctx.translate(e.x, e.y);
   ctx.scale(1 + (fxd ? sq : -sq), 1 + (fyd ? sq : -sq));
-  const r = 14;
+  const r = 18;
   ctx.fillStyle = GOLD_DEEP;
   drawStar(ctx, 0, 1.5, r, fx.time * 2);
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#4a2600";
+  ctx.lineWidth = 4;
+  ctx.stroke();
   ctx.fill();
   ctx.fillStyle = GOLD;
   drawStar(ctx, 0, 0, r, fx.time * 2);
   ctx.fill();
   ctx.fillStyle = "#fffbe6";
   ctx.beginPath();
-  ctx.arc(0, 0, 6, 0, Math.PI * 2);
+  ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
   ctx.fill();
   // Eyes look where it runs.
   ctx.fillStyle = "#3a2200";
-  for (const ex of [-2.6, 2.6]) {
+  for (const ex of [-3.4, 3.4]) {
     ctx.beginPath();
-    ctx.arc(ex + fxd * 2, -1 + fyd * 2, 1.6, 0, Math.PI * 2);
+    ctx.arc(ex + fxd * 2.6, -1 + fyd * 2.6, 2.1, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -310,7 +322,7 @@ function drawRunner(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.setLineDash([5, 4]);
     ctx.lineDashOffset = -fx.time * 30;
     ctx.beginPath();
-    ctx.arc(e.x, e.y, 21, 0, Math.PI * 2);
+    ctx.arc(e.x, e.y, 25, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -330,7 +342,7 @@ function drawHunter(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.globalAlpha = 0.45;
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
-    roundRectPath(ctx, e.x - 10, e.y - 10, 20, 20, 6);
+    roundRect(ctx, e.x - 10, e.y - 10, 20, 20, 6);
     ctx.stroke();
     ctx.globalAlpha = 0.9;
     ctx.strokeStyle = "#ffffff";
@@ -350,32 +362,43 @@ function drawHunter(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const bob = moving ? Math.abs(Math.sin(fx.time * 14 + hashId(e.id))) * 2 : 0;
   const shake = fear > 0 ? Math.sin(fx.time * 60 + e.x) * 1.5 : 0;
   const x = e.x + shake, y = e.y - bob;
-  const s = 12;
-  drawGlow(ctx, x, y, 26, scared ? "#b9a8ff" : color, 0.3);
+  const s = 13.5;
+  drawGlow(ctx, x, y, 30, scared ? "#b9a8ff" : color, 0.3);
   // Shadow, body, visor.
   ctx.fillStyle = "rgba(0,0,0,0.35)";
   ctx.beginPath();
   ctx.ellipse(e.x, e.y + s - 1, s * 0.85, 3.5, 0, 0, Math.PI * 2);
   ctx.fill();
+  // Little antennae: the hunter's "ears", behind the body.
+  ctx.lineCap = "round";
+  for (const [col, lw] of [["#0a0d16", 5.5], [body, 2.8]] as const) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(x - 6, y - s + 1);
+    ctx.lineTo(x - 9, y - s - 6);
+    ctx.moveTo(x + 6, y - s + 1);
+    ctx.lineTo(x + 9, y - s - 6);
+    ctx.stroke();
+  }
+  roundRect(ctx, x - s, y - s, s * 2, s * 2, 8);
   ctx.fillStyle = body;
-  roundRectPath(ctx, x - s, y - s, s * 2, s * 2, 7);
   ctx.fill();
-  ctx.fillStyle = "rgba(255,255,255,0.25)";
-  roundRectPath(ctx, x - s + 3, y - s + 2, s * 2 - 6, 5, 3);
-  ctx.fill();
-  // Little antennae: the hunter's "ears".
-  ctx.strokeStyle = body;
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(x - 6, y - s);
-  ctx.lineTo(x - 8, y - s - 5);
-  ctx.moveTo(x + 6, y - s);
-  ctx.lineTo(x + 8, y - s - 5);
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = "rgba(16,6,50,0.28)";
+  ctx.fillRect(x - s, y + s * 0.45, s * 2, s);
+  ctx.fillStyle = "rgba(255,255,255,0.4)";
+  ctx.fillRect(x - s, y - s, s * 2, 4);
+  ctx.restore();
+  roundRect(ctx, x - s, y - s, s * 2, s * 2, 8);
+  ctx.strokeStyle = "#0a0d16";
+  ctx.lineWidth = 2;
   ctx.stroke();
   if (fear > 0) {
     // Scared face: wide eyes and a wobbly mouth.
     ctx.fillStyle = "#3b2d6b";
-    for (const ex of [-4.5, 4.5]) { ctx.beginPath(); ctx.arc(x + ex, y - 3, 2.2, 0, Math.PI * 2); ctx.fill(); }
+    for (const ex of [-5, 5]) { ctx.beginPath(); ctx.arc(x + ex, y - 3, 2.2, 0, Math.PI * 2); ctx.fill(); }
     ctx.strokeStyle = "#3b2d6b";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -384,9 +407,9 @@ function drawHunter(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   } else {
     // Determined eyes looking where it goes.
     ctx.fillStyle = "#ffffff";
-    for (const ex of [-4.5, 4.5]) { ctx.beginPath(); ctx.ellipse(x + ex + fxd * 1.5, y - 2 + fyd * 1.5, 3.6, 4, 0, 0, Math.PI * 2); ctx.fill(); }
+    for (const ex of [-5, 5]) { ctx.beginPath(); ctx.ellipse(x + ex + fxd * 1.5, y - 2 + fyd * 1.5, 4.2, 4.8, 0, 0, Math.PI * 2); ctx.fill(); }
     ctx.fillStyle = "#0b0e14";
-    for (const ex of [-4.5, 4.5]) { ctx.beginPath(); ctx.arc(x + ex + fxd * 3, y - 2 + fyd * 3, 1.9, 0, Math.PI * 2); ctx.fill(); }
+    for (const ex of [-5, 5]) { ctx.beginPath(); ctx.arc(x + ex + fxd * 3, y - 2 + fyd * 3, 2.3, 0, Math.PI * 2); ctx.fill(); }
     // Brows.
     ctx.strokeStyle = "rgba(0,0,0,0.55)";
     ctx.lineWidth = 2;
@@ -418,7 +441,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   const r = roundOf();
   if (r?.phase === "results" && r.winner === e.id) {
     drawGlow(ctx, e.x, e.y - 30, 30, GOLD, 0.6);
-    crown(ctx, e.x, e.y - 30 + Math.sin(fx.time * 4) * 2, 11);
+    drawCrown(ctx, e.x, e.y - 22 + Math.sin(fx.time * 4) * 2, 13);
   }
   if (e.id === fx.me) {
     // You: a white ring and your action cooldown around you.
@@ -433,9 +456,9 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
 
 export function nameStyle(e: Entity, _name: string, fx: Fx): NameStyle {
   const d = dataOf(e);
-  if (d.run === true) return { color: GOLD, size: 14, dy: -8, alpha: 1 };
+  if (d.run === true) return { color: GOLD, size: 15, dy: -12, alpha: 1 };
   const out = num(d.out, 0) > 0;
-  return { color: e.id === fx.me ? "#ffffff" : hunterColor(e.id), size: 11, dy: -4, alpha: out ? 0.35 : 0.85 };
+  return { color: "#ffffff", size: 11, dy: -10, alpha: out ? 0.35 : 0.85 };
 }
 
 // --- snapshot effects ------------------------------------------------------------------------------------------
@@ -458,6 +481,7 @@ function closeness(next: Readonly<Ents>, x: number, y: number, fx: Fx): number {
 
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
+  slots.sync(players().map((p) => p.id));
   const name = (id: string) => fx.names?.[id] ?? "someone";
   const pr = dataOf(prev?.[ROUND_ID]) as unknown as RoundData;
   const nr = dataOf(next[ROUND_ID]) as unknown as RoundData;
@@ -577,38 +601,6 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
 
 // --- HUD (CSS px) ----------------------------------------------------------------------------------------------
 
-function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha = 0.62): void {
-  ctx.fillStyle = `rgba(4,8,14,${alpha})`;
-  roundRectPath(ctx, x, y, w, h, 9);
-  ctx.fill();
-}
-
-function crown(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
-  ctx.fillStyle = GOLD;
-  ctx.strokeStyle = "#8a5a00";
-  ctx.lineWidth = Math.max(1, s / 8);
-  ctx.beginPath();
-  ctx.moveTo(x - s, y + s * 0.5);
-  ctx.lineTo(x - s, y - s * 0.4);
-  ctx.lineTo(x - s * 0.5, y + s * 0.05);
-  ctx.lineTo(x, y - s * 0.7);
-  ctx.lineTo(x + s * 0.5, y + s * 0.05);
-  ctx.lineTo(x + s, y - s * 0.4);
-  ctx.lineTo(x + s, y + s * 0.5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-}
-
-function outlined(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, maxW?: number): void {
-  ctx.lineJoin = "round";
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = "rgba(0,0,0,0.85)";
-  ctx.strokeText(text, x, y, maxW);
-  ctx.fillStyle = color;
-  ctx.fillText(text, x, y, maxW);
-}
-
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = fx.camera.viewW, H = fx.camera.viewH;
   const r = roundOf();
@@ -618,7 +610,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const pts = (e: Entity) => num(dataOf(e).pts, 0);
   const ranked = [...ps].sort((a, b) => pts(b) - pts(a) || (a.id < b.id ? -1 : 1));
   const me = fx.me ? latest[fx.me] : undefined;
-  const narrow = W < 700;
+  const narrow = isNarrow(W, H);
   const play = r.phase !== "results";
   const secs = Math.max(0, Math.ceil(num(r.ticksLeft, 0) / config.tickHz));
   ctx.save();
@@ -632,7 +624,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     if (age > p.life) { popups.splice(i, 1); continue; }
     const s = fx.camera.worldToScreen(p.x, p.y);
     ctx.globalAlpha = clamp(1.4 - age / p.life, 0, 1);
-    ctx.font = `900 ${p.size}px system-ui, sans-serif`;
+    ctx.font = `900 ${p.size}px Geist, system-ui, sans-serif`;
     const tw = ctx.measureText(p.text).width / 2 + 6;
     outlined(ctx, p.text, clamp(s.x, tw, W - tw), s.y - age * 30, p.color);
   }
@@ -665,7 +657,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fill();
       ctx.stroke();
       ctx.restore();
-      ctx.font = "bold 12px system-ui, sans-serif";
+      ctx.font = "bold 12px Geist, system-ui, sans-serif";
       outlined(ctx, `RUNNER ${name(p.id)}`, clamp(ax - Math.cos(ang) * 26, 50, W - 50), clamp(ay - Math.sin(ang) * 22, 20, H - 20), GOLD);
     }
   }
@@ -673,27 +665,24 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   // Timer.
   const ty = narrow ? 50 : 10;
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "RESULTS";
-  panel(ctx, W / 2 - 62, ty, 124, 40);
-  ctx.font = "bold 26px system-ui, sans-serif";
-  ctx.fillStyle = play && secs <= 10 ? "#ff8a8a" : "#ffffff";
-  ctx.fillText(timer, W / 2, ty + 21);
+  // Spectators get the one rule as the timer's second line; players get the role banner below instead.
+  hudTimer(ctx, W / 2, ty, timer, !me && play ? "Catch the runner to become it" : "", { urgent: play && secs <= 10, subColor: GOLD });
 
   // Role banner (what to do), right under the timer.
-  if (play) {
-    let line1 = "", line2 = "", color = "#ffffff";
-    if (me && isRunner(me)) { line1 = "YOU ARE THE RUNNER"; line2 = "eat seeds, don't get caught"; color = GOLD; }
-    else if (me && num(dataOf(me).fear, 0) > 0) { line1 = "RUN! THE RUNNER CAN EAT YOU"; line2 = `scared for ${Math.ceil(num(dataOf(me).fear, 0) / config.tickHz)} s`; color = SCARED; }
-    else if (me && num(dataOf(me).out, 0) > 0) { line1 = "EATEN!"; line2 = "back in a moment"; color = "#c58cff"; }
-    else if (me) { line1 = "HUNT THE RUNNER"; line2 = "catch it to become it"; color = hunterColor(me.id); }
-    else { line1 = "CATCH THE RUNNER TO BECOME IT"; line2 = "only the runner scores"; color = GOLD; }
+  if (play && me) {
+    let line1: string, line2: string, color: string;
+    if (isRunner(me)) { line1 = "YOU ARE THE RUNNER"; line2 = "eat seeds, don't get caught"; color = GOLD; }
+    else if (num(dataOf(me).fear, 0) > 0) { line1 = "RUN! THE RUNNER CAN EAT YOU"; line2 = `scared for ${Math.ceil(num(dataOf(me).fear, 0) / config.tickHz)} s`; color = SCARED; }
+    else if (num(dataOf(me).out, 0) > 0) { line1 = "EATEN!"; line2 = "back in a moment"; color = "#c58cff"; }
+    else { line1 = "HUNT THE RUNNER"; line2 = "catch it to become it"; color = hunterColor(me.id); }
     const flash = fx.time - roleFlash < 2.5 ? 1 + 0.25 * Math.max(0, 1 - (fx.time - roleFlash) / 0.5) : 1;
     const size = Math.round((narrow ? 17 : 21) * flash);
-    ctx.font = `900 ${size}px system-ui, sans-serif`;
+    ctx.font = `900 ${size}px Geist, system-ui, sans-serif`;
     const bw = Math.min(W - 16, Math.max(ctx.measureText(line1).width, 200) + 40);
     const by = ty + (narrow ? 42 : 46);
     panel(ctx, W / 2 - bw / 2, by, bw, size + 26, 0.55);
-    outlined(ctx, line1, W / 2, by + size / 2 + 5, color, bw - 16);
-    ctx.font = `${narrow ? 12 : 14}px system-ui, sans-serif`;
+    outlined(ctx, line1, W / 2, by + size / 2 + 5, color, 5, bw - 16);
+    ctx.font = `${narrow ? 12 : 14}px Geist, system-ui, sans-serif`;
     ctx.fillStyle = "rgba(255,255,255,0.85)";
     ctx.fillText(line2, W / 2, by + size + 15, bw - 16);
   }
@@ -702,64 +691,36 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   if (play && fx.time - roundStart < 4.5 && num(r.ticksLeft, 0) > (config.roundSeconds - 6) * config.tickHz) {
     const a = clamp(4.5 - (fx.time - roundStart), 0, 1);
     ctx.globalAlpha = a;
-    ctx.font = `900 ${narrow ? 18 : 28}px system-ui, sans-serif`;
-    outlined(ctx, "Only the RUNNER scores. Catch it to become it!", W / 2, H * 0.62, "#ffffff", W - 20);
+    ctx.font = `900 ${narrow ? 18 : 28}px Geist, system-ui, sans-serif`;
+    outlined(ctx, "Only the RUNNER scores. Catch it to become it!", W / 2, H * 0.62, "#ffffff", 5, W - 20);
     ctx.globalAlpha = 1;
   }
 
   // Scared hunters notice.
   const fearLeft = Math.max(0, ...ps.map((p) => num(dataOf(p).fear, 0)));
   if (play && fearLeft > 0 && !(me && num(dataOf(me).fear, 0) > 0)) {
-    ctx.font = `bold ${narrow ? 14 : 17}px system-ui, sans-serif`;
+    ctx.font = `bold ${narrow ? 14 : 17}px Geist, system-ui, sans-serif`;
     const t = `HUNTERS SCARED ${Math.ceil(fearLeft / config.tickHz)} s: the runner can eat them (+10)`;
-    outlined(ctx, t, W / 2, H - (narrow ? 175 : 70), "#5ef2ff", W - 20);
+    outlined(ctx, t, W / 2, H - (narrow ? 175 : 70), "#5ef2ff", 5, W - 20);
   }
 
   // Top 3 (top left, under the host's status line).
   const top = ranked.slice(0, 3);
   if (play && top.length) {
-    ctx.textAlign = "left";
-    // Compact on phones so it hides as little of the maze as possible.
-    const rh = narrow ? 17 : 22, fs = narrow ? 12 : 14, hh = narrow ? 24 : 32;
-    const bx = 8, by = narrow ? ty + 98 : 30;
-    const bw = narrow ? Math.min(150, W * 0.4) : 230;
-    panel(ctx, bx, by, bw, hh - 4 + top.length * rh + (me ? rh + 6 : 0), narrow ? 0.42 : 0.62);
-    ctx.fillStyle = "rgba(255,255,255,0.6)";
-    ctx.font = `bold ${narrow ? 9 : 11}px system-ui, sans-serif`;
-    ctx.fillText("TOP POINTS", bx + 10, by + (narrow ? 10 : 13));
-    ctx.font = `${fs}px system-ui, sans-serif`;
-    top.forEach((p, i) => {
-      const y = by + hh + i * rh;
-      if (i === 0 && pts(p) > 0) crown(ctx, bx + 15, y, narrow ? 5 : 7);
-      else { ctx.fillStyle = "rgba(255,255,255,0.6)"; ctx.fillText(`${i + 1}`, bx + 12, y); }
-      ctx.fillStyle = isRunner(p) ? GOLD : p.id === fx.me ? "#ffffff" : hunterColor(p.id);
-      ctx.textAlign = "left";
-      ctx.fillText(`${name(p.id)}${isRunner(p) ? " ★" : ""}`, bx + 28, y, bw - 70);
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#ffe08a";
-      ctx.fillText(String(pts(p)), bx + bw - 10, y);
-      ctx.textAlign = "left";
-    });
-    if (me) {
-      const y = by + hh + top.length * rh + 3;
-      ctx.fillStyle = "rgba(255,255,255,0.15)";
-      ctx.fillRect(bx + 8, y - rh / 2 - 1, bw - 16, 1);
-      const rank = ranked.findIndex((p) => p.id === me.id) + 1;
-      ctx.fillStyle = "#ffffff";
-      ctx.font = `bold ${fs}px system-ui, sans-serif`;
-      ctx.fillText(`You #${rank}`, bx + 10, y + 2, bw - 60);
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#ffe08a";
-      ctx.fillText(String(pts(me)), bx + bw - 10, y + 2);
-    }
-    ctx.textAlign = "center";
+    const rows = top.map((p, i) => ({ p, i }));
+    const mine = me ? ranked.indexOf(me) : -1;
+    if (me && mine >= 3) rows.push({ p: me, i: mine });
+    hudBoard(ctx, 8, narrow ? ty + 98 : 44, narrow ? Math.min(158, W * 0.42) : 200, "TOP POINTS", rows.map(({ p, i }) => ({
+      name: i >= 3 ? `#${i + 1} you` : name(p.id), value: String(pts(p)), color: isRunner(p) ? GOLD : hunterColor(p.id), me: p.id === fx.me, leader: i === 0 && pts(p) > 0,
+      icon: isRunner(p) ? (c: CanvasRenderingContext2D, x: number, y: number) => { c.fillStyle = GOLD; drawStar(c, x, y, 8, fx.time * 2); c.fill(); } : undefined,
+    })), narrow);
   }
 
   // Event feed (right side, under the play/watch button).
   if (play && feed.length) {
     ctx.textAlign = "right";
-    ctx.font = `${narrow ? 12 : 14}px system-ui, sans-serif`;
-    let y = narrow ? ty + 108 : 64;
+    ctx.font = `${narrow ? 12 : 14}px Geist, system-ui, sans-serif`;
+    let y = narrow ? ty + 110 : 54;
     const fx0 = W - 10;
     for (const f of feed.slice(narrow ? -2 : -4)) {
       const age = fx.time - f.t0;
@@ -767,7 +728,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.globalAlpha = clamp(8 - age, 0, 1);
       const maxW = narrow ? W * 0.46 : W * 0.4;
       const tw = Math.min(maxW, ctx.measureText(f.text).width);
-      panel(ctx, fx0 - tw - 12, y - 11, tw + 16, 22, 0.5);
+      panel(ctx, fx0 - tw - 12, y - 12, tw + 16, 24, 0.7);
       ctx.fillStyle = f.color;
       ctx.fillText(f.text, fx0 - 2, y + 1, maxW);
       y += 26;
@@ -785,9 +746,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const bw = narrow ? 120 : 150, bh = 26, bx = W / 2 - bw / 2, by = H - (narrow ? 52 : 44);
     panel(ctx, bx, by, bw, bh, 0.6);
     ctx.fillStyle = run ? "rgba(255,210,63,0.85)" : "rgba(120,220,255,0.8)";
-    roundRectPath(ctx, bx + 3, by + 3, (bw - 6) * (1 - cd / total), bh - 6, 6);
+    roundRect(ctx, bx + 3, by + 3, (bw - 6) * (1 - cd / total), bh - 6, 6);
     ctx.fill();
-    ctx.font = "bold 13px system-ui, sans-serif";
+    ctx.font = "bold 13px Geist, system-ui, sans-serif";
     ctx.fillStyle = cd > 0 ? "#ffffff" : "#0b0e14";
     ctx.fillText(cd > 0 ? `${label} ${Math.ceil(cd / config.tickHz)} s` : `${label} READY${narrow ? "" : " (SPACE)"}`, W / 2, by + bh / 2 + 1);
   }
@@ -799,22 +760,22 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillStyle = "rgba(0,0,0,0.45)";
     ctx.fillRect(0, 0, W, H);
     const s = narrow ? 26 : 44;
-    if (wid) crown(ctx, W / 2, H * 0.3 - s * 0.4 + pulse(fx.time, 1.2) * 4, s * 0.9);
-    ctx.font = `900 ${s}px system-ui, sans-serif`;
-    outlined(ctx, title, W / 2, H * 0.3 + s, GOLD, W - 20);
+    if (wid) drawCrown(ctx, W / 2, H * 0.3 + s * 0.2 + pulse(fx.time, 1.2) * 4, s * 0.8);
+    ctx.font = `900 ${s}px Geist, system-ui, sans-serif`;
+    outlined(ctx, title, W / 2, H * 0.3 + s, GOLD, 5, W - 20);
     const rows = ranked.slice(0, 5);
-    ctx.font = `${narrow ? 15 : 18}px system-ui, sans-serif`;
+    ctx.font = `${narrow ? 15 : 18}px Geist, system-ui, sans-serif`;
     const bw = Math.min(W - 24, 380);
     const by = H * 0.3 + s * 2;
     panel(ctx, W / 2 - bw / 2, by, bw, rows.length * 28 + 44, 0.7);
-    ctx.font = "bold 11px system-ui, sans-serif";
+    ctx.font = "bold 11px Geist, system-ui, sans-serif";
     ctx.fillStyle = "rgba(255,255,255,0.6)";
     ctx.textAlign = "right";
     ctx.fillText("POINTS", W / 2 + bw / 2 - 70, by + 16);
     ctx.fillText("CATCHES", W / 2 + bw / 2 - 12, by + 16);
     rows.forEach((p, i) => {
       const y = by + 40 + i * 28;
-      ctx.font = `${narrow ? 15 : 17}px system-ui, sans-serif`;
+      ctx.font = `${narrow ? 15 : 17}px Geist, system-ui, sans-serif`;
       ctx.textAlign = "left";
       ctx.fillStyle = p.id === fx.me ? "#ffffff" : hunterColor(p.id);
       ctx.fillText(`${i + 1}. ${name(p.id)}`, W / 2 - bw / 2 + 14, y, bw - 170);
@@ -825,7 +786,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fillText(String(num(dataOf(p).got, 0)), W / 2 + bw / 2 - 12, y);
     });
     ctx.textAlign = "center";
-    ctx.font = "14px system-ui, sans-serif";
+    ctx.font = "14px Geist, system-ui, sans-serif";
     ctx.fillStyle = "rgba(255,255,255,0.75)";
     ctx.fillText(`New maze in ${secs}…`, W / 2, by + rows.length * 28 + 62);
   }

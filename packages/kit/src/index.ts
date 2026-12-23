@@ -8,3 +8,4 @@ export * from "./trail.js";
 export * from "./glow.js";
 export * from "./sfx.js";
 export * from "./fx.js";
+export * from "./hud.js";
