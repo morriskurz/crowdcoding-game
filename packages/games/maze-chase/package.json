@@ -1,0 +1,26 @@
+{
+  "name": "@tcg/game-maze-chase",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "tcg": {
+    "title": "Runner Hunt",
+    "created": "2026-12-23T16:00:00.000Z",
+    "prototype": true,
+    "idea": "massive multiplayer maze chase — 1 runner vs 99 hunters — whoever catches the runner becomes the runner",
+    "pitch": "One glowing Runner, a crowd of Hunters, a new maze every round. Only the Runner scores, by grabbing seeds and eating scared hunters after a power orb. Catch the Runner and you become it. Most points after 3 min wins."
+  },
+  "dependencies": {
+    "@tcg/shared": "workspace:^",
+    "@tcg/kit": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

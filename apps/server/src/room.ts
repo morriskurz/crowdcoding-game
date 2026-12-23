@@ -43,6 +43,7 @@ export class Room extends Server {
   draining = false;
   game: Game = GAMES[CURRENT_SLUG];
   archived = false;
+  prototype = false;
   bots = new Bots();
   spectators = new Set<string>();
   namesAt = -Infinity;
@@ -52,6 +53,7 @@ export class Room extends Server {
     const g = gameForRoom(this.name);
     this.game = GAMES[g.slug];
     this.archived = g.archived;
+    this.prototype = g.prototype === true;
     if (!(await this.restore())) this.game.rules.init?.(this.world);
     await this.refreshBotNames();
     // No tick yet: the first connect starts it (a /health probe must not keep an empty room busy).
@@ -88,7 +90,7 @@ export class Room extends Server {
   syncRoom() {
     const humans = this.humans();
     const connected = humans + this.spectators.size;
-    this.bots.sync(this.world, this.game.rules, botTarget(this.archived, humans, this.spectators.size));
+    this.bots.sync(this.world, this.game.rules, botTarget(this.archived, humans, this.spectators.size, this.prototype));
     if (connected > 0) void this.refreshBotNames();
     if (connected > 0 && !this.tickTimer) {
       this.tickTimer = setInterval(() => this.tickGuard.run(() => this.onTick()), TICK_MS);
@@ -130,7 +132,7 @@ export class Room extends Server {
   }
 
   hello() {
-    return { t: "hello", version: this.buildVersion, tick: this.world.tick, draining: this.draining, game: this.game.slug, title: this.game.title, archived: this.archived };
+    return { t: "hello", version: this.buildVersion, tick: this.world.tick, draining: this.draining, game: this.game.slug, title: this.game.title, archived: this.archived, ...(this.prototype ? { prototype: true } : {}) };
   }
 
   onClose(conn: Connection) {
@@ -191,9 +193,9 @@ export class Room extends Server {
     this.broadcast(JSON.stringify(snapMessage(this.world, this.buildVersion, this.draining, { acks: this.acks.acks, inputs, ...this.archiveFlag() })));
   }
 
-  // Snapshots of the current game stay byte-identical; archived rooms add {archived, game}.
-  archiveFlag(): { archived?: true; game?: string } {
-    return this.archived ? { archived: true, game: this.game.slug } : {};
+  // Snapshots of the current game stay byte-identical; archived rooms add {archived, game}, vote prototypes also {prototype}.
+  archiveFlag(): { archived?: true; game?: string; prototype?: true } {
+    return this.archived ? { archived: true, game: this.game.slug, ...(this.prototype ? { prototype: true as const } : {}) } : {};
   }
 
   // called by deploy pipeline: stop accepting inputs, let old room drain
@@ -220,6 +222,7 @@ export class Room extends Server {
         draining: this.draining,
         game: this.game.slug,
         archived: this.archived,
+        prototype: this.prototype,
         bots: this.bots.ids.length,
         spectators: this.spectators.size,
         ticking: this.tickTimer !== null,

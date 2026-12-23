@@ -16,9 +16,16 @@ export const CURRENT_FILL = 3;
 export const BOT_PREFIX = "bot:";
 export const isBotId = (id: string): boolean => id.startsWith(BOT_PREFIX);
 
-/** Bots a room should run: anyone connected (player or spectator) -> fill the players up to BOT_FILL (archive) or CURRENT_FILL; else none. */
-export function botTarget(archived: boolean, humans: number, spectators = 0): number {
-  return humans + spectators > 0 ? Math.max(0, (archived ? BOT_FILL : CURRENT_FILL) - humans) : 0;
+/**
+ * A game vote prototype is filled up to this many players: chat tries it alone or watches it on stream
+ * before voting, and a 1-player look at a 100-player game says nothing (owner decision 2026-12-23).
+ */
+export const PROTOTYPE_FILL = 10;
+
+/** Bots a room should run: anyone connected (player or spectator) -> fill the players up to BOT_FILL (archive), PROTOTYPE_FILL or CURRENT_FILL; else none. */
+export function botTarget(archived: boolean, humans: number, spectators = 0, prototype = false): number {
+  const fill = prototype ? PROTOTYPE_FILL : archived ? BOT_FILL : CURRENT_FILL;
+  return humans + spectators > 0 ? Math.max(0, fill - humans) : 0;
 }
 
 /**

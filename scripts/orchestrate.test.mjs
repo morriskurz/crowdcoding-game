@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   parsePayload, newFeature, validateFeature, validateTasks, nextTier, nextTask, recordAttempt,
-  resplit, allDone, applyResume, slugify, resolveGame, parseArgs,
+  resplit, allDone, applyResume, slugify, resolveGame, parseArgs, prototypeFor,
   validateAccept, checkVerdict, reviewGate, MAX_FIX_ROUNDS,
 } from "./orchestrate.mjs";
 
@@ -123,6 +123,19 @@ test("applyResume restarts the named task and everything after it", () => {
   assert.deepEqual(r[1], task({ id: "t2" }));
   assert.deepEqual(r[2], task({ id: "t3" }));
   assert.equal(applyResume(ts, "nope"), ts);
+});
+
+test("prototypeFor: the vote prototype whose idea the bootstrap spec starts with", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-"));
+  for (const [slug, tcg] of [["template", { created: "2026-10-18" }], ["sumo", { created: "2026-12-23", prototype: true, idea: "massive multiplayer sumo — dash to ram" }]]) {
+    fs.mkdirSync(path.join(dir, "packages/games", slug), { recursive: true });
+    fs.writeFileSync(path.join(dir, "packages/games", slug, "index.ts"), "export {};\n");
+    fs.writeFileSync(path.join(dir, "packages/games", slug, "package.json"), JSON.stringify({ name: `@tcg/game-${slug}`, tcg }));
+  }
+  assert.equal(prototypeFor("massive multiplayer sumo - dash to ram\n\nPitch the viewers voted for: ...", dir), "sumo");
+  assert.equal(prototypeFor("massive multiplayer golf", dir), null);
+  assert.equal(resolveGame({ slug: "x" }, dir), "template"); // a prototype is never the current game
+  fs.rmSync(dir, { recursive: true });
 });
 
 test("resolveGame: bootstrap slug, payload.game, else the registry's current (newest) game", () => {

@@ -1,0 +1,26 @@
+{
+  "name": "@tcg/game-sumo",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "tcg": {
+    "title": "Lava Sumo",
+    "created": "2026-12-23T16:00:00.000Z",
+    "prototype": true,
+    "idea": "massive multiplayer sumo — dash to ram players off the platform — the knocked-out become lava that pulls",
+    "pitch": "Hold to charge, release to ram: speed decides every hit, so anyone can win. Fall in and you become a lava ghost that drags people off the edge. The ring shrinks at the end. Last one standing wins a 90 s round."
+  },
+  "dependencies": {
+    "@tcg/shared": "workspace:^",
+    "@tcg/kit": "workspace:^"
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
