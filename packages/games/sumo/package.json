@@ -8,7 +8,8 @@
     "title": "Lava Sumo",
     "created": "2026-12-23T16:00:00.000Z",
     "prototype": true,
-    "idea": "massive multiplayer sumo \u2014 dash to ram players off the platform \u2014 the knocked-out become lava that pulls"
+    "idea": "massive multiplayer sumo — dash to ram players off the platform — the knocked-out become lava that pulls",
+    "pitch": "Hold to charge, release to ram: speed decides every hit, so anyone can win. Fall in and you become a lava ghost that drags people off the edge. The ring shrinks at the end. Last one standing wins a 90 s round."
   },
   "dependencies": {
     "@tcg/shared": "workspace:^",

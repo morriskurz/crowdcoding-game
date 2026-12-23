@@ -9,6 +9,7 @@
 // stamps it, so a merged bootstrap becomes this week's game and the previous one is archived.
 // A game with `tcg.prototype: true` is a candidate for the next game vote: playable at /<slug> like an
 // archive, never the current game, and the base a bootstrap copies when its `tcg.idea` wins the vote.
+// `tcg.pitch` is its ballot pitch; the chat bot reads idea + pitch from the game Worker's GET /games.
 //
 // Run: node scripts/registry.mjs [root]   (root postinstall, apps/client/vite.config.ts, gates.mjs and
 // present/server.mjs call it; it rewrites a file only when its content changes).
@@ -36,8 +37,8 @@ export function gameEntry(name, hasIndex, pkgText, warn = () => {}) {
   const title = typeof meta.title === "string" && meta.title.trim() ? meta.title.trim().slice(0, 60) : name;
   const created = typeof meta.created === "string" && !Number.isNaN(Date.parse(meta.created)) ? new Date(meta.created).toISOString() : "";
   const prototype = meta.prototype === true;
-  const idea = prototype && typeof meta.idea === "string" ? meta.idea.trim().slice(0, 200) : "";
-  return { slug: name, title, created, ...(prototype ? { prototype, idea } : {}) };
+  const text = (k, max) => (prototype && typeof meta[k] === "string" ? meta[k].trim().slice(0, max) : "");
+  return { slug: name, title, created, ...(prototype ? { prototype, idea: text("idea", 200), pitch: text("pitch", 320) } : {}) };
 }
 
 /** Oldest first (the last one is current): by `created`, ties broken by slug. */
@@ -68,7 +69,7 @@ export function registrySource(games) {
   const lines = [HEADER];
   games.forEach((g, i) => lines.push(`import * as g${i} from "../games/${g.slug}/index.js";`));
   lines.push("", `export const CURRENT_SLUG = ${JSON.stringify(currentSlug(games) ?? "")};`, "", "export const GAME_LIST = [");
-  games.forEach((g, i) => lines.push(`  { slug: ${JSON.stringify(g.slug)}, title: ${JSON.stringify(g.title)}, created: ${JSON.stringify(g.created)}, prototype: ${g.prototype === true}, module: g${i} },`));
+  games.forEach((g, i) => lines.push(`  { slug: ${JSON.stringify(g.slug)}, title: ${JSON.stringify(g.title)}, created: ${JSON.stringify(g.created)}, prototype: ${g.prototype === true}, idea: ${JSON.stringify(g.idea ?? "")}, pitch: ${JSON.stringify(g.pitch ?? "")}, module: g${i} },`));
   lines.push("] as const;", "");
   return lines.join("\n");
 }

@@ -8,7 +8,8 @@
     "title": "Territory",
     "created": "2026-12-23T16:00:00.000Z",
     "prototype": true,
-    "idea": "massive multiplayer territory capture \u2014 draw loops to claim land \u2014 your trail kills you while you're outside"
+    "idea": "massive multiplayer territory capture — draw loops to claim land — your trail kills you while you're outside",
+    "pitch": "You always move. Leave your land and you draw a deadly trail; loop back and everything inside turns your colour, even rivals' land. Anyone who touches your trail kills you, so one cut ends the biggest empire. Most land after 3 min wins."
   },
   "dependencies": {
     "@tcg/shared": "workspace:^",
