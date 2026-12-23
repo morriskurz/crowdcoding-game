@@ -4,6 +4,7 @@
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in a chain is
 // credited to the player whose bomb started it. Knocked-out players wait 3 s as ghosts, then respawn
 // with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
+// A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, any other char a block from BLOCK_TYPES.
@@ -38,6 +39,7 @@ export interface PlayerData {
   crown: number; // ticks of gold crown left (0 = none)
   mult: number; // ticks of chain score multiplier left (0 = none)
   chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
+  boost: number; // ticks of speed boost left (0 = none)
 }
 
 export interface PickupType {
@@ -59,6 +61,9 @@ export const BLOCK_TYPES: BlockType[] = [{ name: "brick", char: "b", weight: 1, 
 export const PICKUP_TYPES: PickupType[] = [
   { name: "blast+1", weight: 1, apply: (d) => { d.range = Math.min(config.maxBlastRange, d.range + 1); } },
 ];
+
+/** Appears on the round timer (RoundData.speedIn). Not in PICKUP_TYPES, so bricks never drop it. */
+export const SPEED_PICKUP = "speed";
 
 export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config.fuseTicks, rangeBonus: 0 }];
 
@@ -100,6 +105,7 @@ export interface RoundData {
   cols: number;
   rows: number;
   tiles: string;
+  speedIn: number; // ticks until the next speed pickup appears
 }
 
 export const ROUND_ID = "round";
@@ -218,14 +224,17 @@ function round(w: World): Entity<RoundData> {
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: config.roundSeconds * config.tickHz, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w) },
+      data: { phase: "play", ticksLeft: config.roundSeconds * config.tickHz, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks },
     });
   }
   return r;
 }
 
-/** A random free floor cell: no block, bomb, blast or pending danger, with room to move. */
-export function freeCell(w: World, r: RoundData): [number, number] {
+/**
+ * Floor cells without a block or bomb. ok: any of them; good: also safe from blasts, with room to move;
+ * best: also nobody there.
+ */
+function freeCells(w: World, r: RoundData): { best: number[]; good: number[]; ok: number[] } {
   const bombs = bombMap(w);
   const danger = dangerCells(w, r);
   const floor = (x: number, y: number) => tileAt(r, x, y) === "." && !bombs.has(idx(x, y));
@@ -247,11 +256,32 @@ export function freeCell(w: World, r: RoundData): [number, number] {
       if (!taken.has(i)) best.push(i);
     }
   }
-  // Best: safe, room to move, nobody there. Then safe with room. Then any floor.
+  return { best, good, ok };
+}
+
+/** A random free floor cell: no block, bomb, blast or pending danger, with room to move. */
+export function freeCell(w: World, r: RoundData): [number, number] {
+  const { best, good, ok } = freeCells(w, r);
   const list = best.length ? best : good.length ? good : ok;
   if (!list.length) return [1, 1];
   const i = list[randomInt(w, list.length)];
   return [i % COLS, Math.floor(i / COLS)];
+}
+
+/** Counts down to the next speed pickup and puts it on a safe free cell without another pickup. */
+function tickSpeedPickup(w: World, r: RoundData): void {
+  if (--r.speedIn > 0) return;
+  r.speedIn = config.speedPickupEveryTicks;
+  const pickups = bodies<PickupData>(w, "pickup");
+  if (pickups.filter((k) => k.data.type === SPEED_PICKUP).length >= config.speedPickupMax) return;
+  const used = new Set(pickups.map((k) => idx(k.data.cx, k.data.cy)));
+  const { best, good } = freeCells(w, r);
+  let list = best.filter((i) => !used.has(i));
+  if (!list.length) list = good.filter((i) => !used.has(i));
+  if (!list.length) return; // the whole floor is taken or about to burn: skip this one
+  const i = list[randomInt(w, list.length)];
+  const cx = i % COLS, cy = Math.floor(i / COLS);
+  spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: SPEED_PICKUP, cx, cy } });
 }
 
 function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
@@ -279,6 +309,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
   r.data.phase = "play";
   r.data.ticksLeft = config.roundSeconds * config.tickHz;
   r.data.winner = "";
+  r.data.speedIn = config.speedPickupFirstTicks;
   r.data.round++;
   for (const p of bodies<PlayerData>(w, "player")) {
     const d = p.data;
@@ -293,6 +324,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.chain = 0;
     d.crown = 0;
     d.mult = 0;
+    d.boost = 0;
     placePlayer(w, r.data, p);
   }
 }
@@ -309,6 +341,9 @@ function endRound(w: World, r: Entity<RoundData>): void {
 }
 
 // --- movement --------------------------------------------------------------------------------------------
+
+/** Px per tick this player moves right now. */
+const speedOf = (d: PlayerData) => (d.boost > 0 ? config.moveSpeed * config.speedBoostFactor : config.moveSpeed);
 
 /** Moves along one axis by up to `budget` px; returns px moved. Perpendicular misalignment is fixed first. */
 function slide(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, horizontal: boolean, s: number, budget: number): number {
@@ -345,12 +380,13 @@ function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entit
   const sx = Math.abs(dx) > config.stickDeadZone ? Math.sign(dx) : 0;
   const sy = Math.abs(dy) > config.stickDeadZone ? Math.sign(dy) : 0;
   if (sx || sy) {
+    const speed = speedOf(p.data);
     const horizontalFirst = sx !== 0 && (sy === 0 || Math.abs(dx) >= Math.abs(dy));
-    const moved = horizontalFirst ? slide(r, bombs, p, true, sx, config.moveSpeed) : slide(r, bombs, p, false, sy, config.moveSpeed);
+    const moved = horizontalFirst ? slide(r, bombs, p, true, sx, speed) : slide(r, bombs, p, false, sy, speed);
     // Pushing diagonally into a wall: take the other axis (turning corners feels natural).
     if (moved === 0 && sx && sy) {
-      if (horizontalFirst) slide(r, bombs, p, false, sy, config.moveSpeed);
-      else slide(r, bombs, p, true, sx, config.moveSpeed);
+      if (horizontalFirst) slide(r, bombs, p, false, sy, speed);
+      else slide(r, bombs, p, true, sx, speed);
     }
   }
   p.vx = p.x - x0;
@@ -479,6 +515,7 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   d.protect = 0;
   d.deaths++;
   d.held = false;
+  d.boost = 0;
   d.killer = killer === p.id ? "" : killer;
   p.vx = 0;
   p.vy = 0;
@@ -493,6 +530,7 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
 
 const BOT_CAUTION_TICKS = 20; // bots do not cross a bomb's line once its fuse is this short
 const BOT_SETTLE_TICKS = 15; // bots do not bomb in their first second after a spawn
+const BOT_SPEED_CELLS = 8; // bots go for a speed pickup this many steps away
 const BOT_AWAY_TICKS = 45; // ... and do not walk back onto their spawn cell for 3 s
 
 function hash(...n: number[]): number {
@@ -532,7 +570,10 @@ function firstStep(prev: Int16Array, start: number, target: number): number {
 function steer(me: Entity<PlayerData>, cell: number, action: boolean): Input {
   const tx = centre(cell % COLS), ty = centre(Math.floor(cell / COLS));
   const ddx = tx - me.x, ddy = ty - me.y;
-  return { dx: Math.abs(ddx) > 1 ? Math.sign(ddx) : 0, dy: Math.abs(ddy) > 1 ? Math.sign(ddy) : 0, action };
+  // Closer than half a step counts as there: another step would overshoot and come back forever (a boosted
+  // player leaves the 5 px lattice). The corner assist takes out the rest on the next turn.
+  const near = speedOf(me.data) / 2;
+  return { dx: Math.abs(ddx) > near ? Math.sign(ddx) : 0, dy: Math.abs(ddy) > near ? Math.sign(ddy) : 0, action };
 }
 
 /** Bot: flee danger, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
@@ -587,6 +628,18 @@ function botInput(w: World, id: string, n: number): Input {
     for (const [dx, dy] of DIRS) if (walkable(idx(hx + dx, hy + dy))) open.push(idx(hx + dx, hy + dy));
     if (open.length) return steer(me, open[hash(n, me.data.home, r.round) % open.length], false);
   }
+  // A speed pickup close by comes before bombing. The path keeps off every bomb's line: on one the bot
+  // would turn back to flee and never arrive.
+  const speedups = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP);
+  if (speedups.length) {
+    const { dist, prev } = bfs(start, (i) => walkable(i) && !danger.has(i));
+    let goal = -1;
+    for (const k of speedups) {
+      const i = idx(k.data.cx, k.data.cy);
+      if (dist[i] > 0 && dist[i] <= BOT_SPEED_CELLS && (goal < 0 || dist[i] < dist[goal])) goal = i;
+    }
+    if (goal >= 0) return steer(me, firstStep(prev, start, goal), false);
+  }
   const armed = liveBombs(w, id) < me.data.bombs;
   if (armed && spot(start)) {
     const settling = me.data.protect > config.protectTicks - BOT_SETTLE_TICKS;
@@ -627,7 +680,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, bonus: 0, score: 0 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, bonus: 0, score: 0, boost: 0 };
 }
 
 export const rules: GameRules = {
@@ -665,13 +718,15 @@ export const rules: GameRules = {
       }
       if (d.protect > 0) d.protect--;
       movePlayer(r, bombs, p, inp);
+      if (d.boost > 0) d.boost--; // after the move: a pickup gives exactly speedBoostTicks fast moves
       const action = inp?.action ?? false;
       if (action && !d.held) dropBomb(w, bombs, p);
       d.held = action;
       const cx = cellOf(p.x), cy = cellOf(p.y);
       for (const k of bodies<PickupData>(w, "pickup")) {
         if (k.data.cx !== cx || k.data.cy !== cy) continue;
-        PICKUP_TYPES.find((t) => t.name === k.data.type)?.apply(d);
+        if (k.data.type === SPEED_PICKUP) d.boost = config.speedBoostTicks;
+        else PICKUP_TYPES.find((t) => t.name === k.data.type)?.apply(d);
         despawn(w, k.id);
       }
     }
@@ -680,6 +735,7 @@ export const rules: GameRules = {
       const b = blastAt(w, cellOf(p.x), cellOf(p.y));
       if (b) knockOut(w, p, b.data.owner);
     }
+    tickSpeedPickup(w, r);
     if (--r.ticksLeft <= 0) endRound(w, re);
   },
 };
