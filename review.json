@@ -1,11 +1,10 @@
 {
-  "intent": "When a bomber scores a knockout, a fountain of particles in that bomber's own colour bursts out of the scorer (not only out of the victim), so everyone watching sees at a glance who just scored. Bigger scores (chain bonus, multiplier, several knockouts at once) make a bigger burst.",
+  "intent": "Every 20 seconds a glowing speed pickup appears on a random free floor cell of the bomber arena. Any player (human or bot) who walks onto it moves 30% faster for 6 seconds, which visibly helps them outrun blasts and reach rivals.",
   "accept": [
-    "When a player's score goes up, a particle burst is emitted at that player's position in that player's colour, for every viewer and not only for the scorer",
-    "The scorer burst looks different from the existing knockout burst at the victim: it shoots upward like a fountain with gold sparks mixed in and falls back down",
-    "A larger score gain in one snapshot emits more particles than a single plain knockout, up to a cap",
-    "No scorer burst is emitted when the score does not rise (a self knockout, a new round resetting scores)",
-    "In the after clip a coloured fountain is visible on a bomber right when it scores a knockout"
+    "A glowing speed pickup appears on a random free floor cell shortly after a round starts and then every 20 seconds (300 ticks)",
+    "A player who touches it collects it and moves 30% faster for 6 seconds (90 ticks), then returns to normal speed; this works the same for every player and bot",
+    "The speed pickup looks clearly different from the blast pickup: a pulsing cyan glow that stands out on the floor",
+    "A boosted player is recognisable while the boost lasts (cyan aura or speed streaks), and the after clip shows the pickup on the field or a boosted player"
   ],
   "rounds": [
     {
@@ -15,36 +14,32 @@
       "visible": true,
       "criteria": [
         {
-          "text": "When a player's score goes up, a particle burst is emitted at that player's position in that player's colour, for every viewer and not only for the scorer",
+          "text": "A glowing speed pickup appears on a random free floor cell shortly after a round starts and then every 20 seconds (300 ticks)",
           "met": true,
-          "evidence": "assets.ts onSnapshot calls scoreFountain(p, gain, fx) for any player with gain > 0, with no 'mine' check; assets.test.ts 'bursts upward from the scorer ... for spectators too'; after video at about 10.3 s (spectator view) shows the extra spray when bot5 goes 0 to 2"
+          "evidence": "after/video.mp4 about 3 s: bolt pickup appears on the free cell above bot11. rules.ts tickSpeedPickup with speedPickupFirstTicks 45 and speedPickupEveryTicks 300 (cap of 3 uncollected); rules.test.ts 'appears after 3 s on a free floor cell, then every 20 s' over 20 seeds."
         },
         {
-          "text": "The scorer burst looks different from the existing knockout burst at the victim: it shoots upward like a fountain with gold sparks mixed in and falls back down",
+          "text": "A player who touches it collects it and moves 30% faster for 6 seconds (90 ticks), then returns to normal speed; this works the same for every player and bot",
           "met": true,
-          "evidence": "after video 10.4-11 s: a gold and lime plume rises above and left of the knockout spot, absent from the before video; scoreFountain uses angle -PI/2, gravity 520 and a 30% gold share"
+          "evidence": "rules.ts speedOf() is used by movePlayer for every player, speedBoostFactor 1.3, speedBoostTicks 90; rules.test.ts 'makes the player 30% faster for 90 ticks, then normal again'. In after/video.mp4 bot11 collects it and is boosted."
         },
         {
-          "text": "A larger score gain in one snapshot emits more particles than a single plain knockout, up to a cap",
+          "text": "The speed pickup looks clearly different from the blast pickup: a pulsing cyan glow that stands out on the floor",
           "met": true,
-          "evidence": "count = clamp(36 + (gain-1)*24, 36, 120); test 'grows with the points gained, up to the cap'"
+          "evidence": "after/video.mp4 frames at about 3.0 s: cyan halo, rotating ring and white lightning bolt with a particle burst, against the purple/orange '+1' blast pickup in after/shot-2. assets.ts drawSpeedPickup pulses with pulse(fx.time, 1)."
         },
         {
-          "text": "No scorer burst is emitted when the score does not rise (a self knockout, a new round resetting scores)",
+          "text": "A boosted player is recognisable while the boost lasts (cyan aura or speed streaks), and the after clip shows the pickup on the field or a boosted player",
           "met": true,
-          "evidence": "guarded by gain > 0; test 'stays quiet when the score is unchanged or reset'"
-        },
-        {
-          "text": "In the after clip a coloured fountain is visible on a bomber right when it scores a knockout",
-          "met": true,
-          "evidence": "after/shot-3 and after video about 10.3-11 s: spray rising from the scorer's spot as the score changes to 2; before has only the victim burst"
+          "evidence": "after/shot-2: bot11 has a bright cyan ring that before/shot-2 does not have; video frames from 3 s show the ring and speed streaks behind it while it moves."
         }
       ],
       "findings": [
-        "Optional polish, not blocking: when the scorer stands next to the victim the fountain starts inside the knockout burst and blast flames and reads as part of them; in assets.ts scoreFountain, delay it about 0.2 s or launch it faster (config.scoreBurstSpeed, scoreBurstSize) so it clearly rises above the explosion"
+        "Optional polish: the cyan aura on a cyan-hued player (bot11 in the preview) reads mostly as a ring of the same colour; in assets.ts drawBoost add a white outer ring so it stands out on every player colour.",
+        "Optional polish: the pickup was on the floor for only about 0.3 s before a neighbouring bot took it; in rules.ts tickSpeedPickup prefer cells a few steps away from every player so viewers see it and there is a race for it."
       ],
-      "packagesTree": "ebe174c2053bd23ee7189ad5c5565905409e4315+8278ee151f5be6ccd7bd2c071b409993f0ecde16",
-      "at": "2026-12-23T19:05:48.221Z"
+      "packagesTree": "7a3d017efbb9598a7eb4fffdb37d0d7556946003+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-23T20:16:14.918Z"
     }
   ]
 }

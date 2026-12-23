@@ -1,9 +1,9 @@
 {
-  "id": "31",
-  "spec": "a burst of particles when a player scores, for all players",
+  "id": "32",
+  "spec": "every 20 seconds a glowing pickup appears at a random spot and gives whoever touches it 30% more speed for 6 seconds, for all players",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/31-bomber-20261101",
+  "branch": "f/32-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-23T19:07:27.133Z"
+  "updatedAt": "2026-12-23T20:16:52.341Z"
 }

@@ -1,10 +1,13 @@
 import { clamp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
+import { SPEED_PICKUP } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
 const ROWS = config.rows;
+const SPEED_COLOR = "#35e0ff";
+const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
 
 export const scene: Scene = {
   width: COLS * C,
@@ -158,6 +161,40 @@ function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.globalAlpha = 1;
 }
 
+/** Speed boost, drawn under the body: streaks behind the movement and a pulsing ring that blinks at the end. */
+function drawBoost(ctx: CanvasRenderingContext2D, e: Entity, boost: number, fx: Fx): void {
+  ctx.save();
+  ctx.lineCap = "round";
+  const v = Math.hypot(e.vx, e.vy);
+  if (v > 0.5) {
+    const ux = -e.vx / v, uy = -e.vy / v; // unit vector pointing backwards
+    for (let i = -2; i <= 2; i++) {
+      const flow = (fx.time * 3 + i * 0.37 + 1) % 1; // each streak slides back and fades
+      const side = i * 6;
+      const from = e.r + 3 + flow * 14 - Math.abs(i) * 2;
+      const len = 20 - Math.abs(i) * 4;
+      ctx.globalAlpha = 0.95 * (1 - flow * 0.7);
+      ctx.strokeStyle = i % 2 === 0 ? SPEED_COLOR : "#d8fbff";
+      ctx.lineWidth = i === 0 ? 4 : 3;
+      ctx.beginPath();
+      ctx.moveTo(e.x + ux * from - uy * side, e.y + uy * from + ux * side);
+      ctx.lineTo(e.x + ux * (from + len) - uy * side, e.y + uy * (from + len) + ux * side);
+      ctx.stroke();
+    }
+  }
+  if (boost > BOOST_ENDING_TICKS || Math.sin(fx.time * 24) > 0) {
+    const beat = pulse(fx.time, 0.5);
+    ctx.globalAlpha = 1;
+    drawGlow(ctx, e.x, e.y, e.r * 2.3, SPEED_COLOR, 0.45 + 0.25 * beat);
+    ctx.strokeStyle = SPEED_COLOR;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r + 4 + 2 * beat, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const color = playerColor(e.id);
@@ -221,6 +258,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.fillStyle = "#ff3bd4";
     ctx.fillText("x1.5", e.x, e.y + r + 16);
   }
+  const boost = num(d.boost, 0);
+  if (boost > 0) drawBoost(ctx, e, boost, fx);
   if (protect > 0) {
     ctx.globalAlpha = Math.sin(fx.time * 28) > 0 ? 1 : 0.35;
     drawGlow(ctx, e.x, e.y, r * 2.2, "#9be7ff", 0.5);
@@ -426,11 +465,60 @@ function drawPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
+/** Speed pickup: breathing cyan halo, rotating ring with sparkles, bright core and a lightning bolt. */
+function drawSpeedPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const beat = pulse(fx.time, 1);
+  const halo = 16 + 6 * beat;
+  ctx.save();
+  drawGlow(ctx, e.x, e.y, halo * 1.7, SPEED_COLOR, 0.7 + 0.3 * beat);
+  ctx.fillStyle = SPEED_COLOR;
+  ctx.globalAlpha = 0.3;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, halo, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  // Three arcs turning around the core, a sparkle at the head of each.
+  const third = (Math.PI * 2) / 3;
+  ctx.strokeStyle = "#a8f4ff";
+  ctx.lineWidth = 2;
+  for (let k = 0; k < 3; k++) {
+    const a = fx.time * 1.6 + k * third;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, 16, a - 1.3, a);
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(e.x + Math.cos(a) * 16, e.y + Math.sin(a) * 16, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#0a86d8";
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, 11.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = SPEED_COLOR;
+  ctx.stroke();
+  // Lightning bolt
+  ctx.fillStyle = "#fffbd0";
+  ctx.beginPath();
+  ctx.moveTo(e.x + 3, e.y - 10);
+  ctx.lineTo(e.x - 6, e.y + 1.5);
+  ctx.lineTo(e.x - 0.5, e.y + 1.5);
+  ctx.lineTo(e.x - 3, e.y + 10);
+  ctx.lineTo(e.x + 6, e.y - 2);
+  ctx.lineTo(e.x + 0.5, e.y - 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (e.kind === "player") drawPlayer(ctx, e, fx);
   else if (e.kind === "bomb") drawBomb(ctx, e, fx);
   else if (e.kind === "blast") drawBlast(ctx, e, fx);
-  else if (e.kind === "pickup") drawPickup(ctx, e, fx);
+  else if (e.kind === "pickup") {
+    if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
+    else drawPickup(ctx, e, fx);
+  }
 }
 
 export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
@@ -489,6 +577,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   for (const e of Object.values(next)) {
     if (prev[e.id]) continue;
     if (e.kind === "bomb" && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
+    if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
+      fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
+    }
     if (e.kind === "blast") {
       const d = dataOf(e);
       const vol = nearMe(next, e.x, e.y, fx);
@@ -506,9 +597,17 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 
   for (const e of Object.values(prev)) {
     if (e.kind !== "pickup" || next[e.id]) continue;
+    const speed = dataOf(e).type === SPEED_PICKUP;
     // Collected (not burnt): somebody stands on it now.
     for (const p of Object.values(next)) {
       if (p.kind !== "player" || Math.abs(p.x - e.x) > C / 2 || Math.abs(p.y - e.y) > C / 2) continue;
+      if (speed) {
+        // Only the collector is boosted; a round reset clears the pickup and every boost.
+        if (num(dataOf(p).boost, 0) <= 0) continue;
+        fx.particles.emit({ x: e.x, y: e.y, count: 26, color: SPEED_COLOR, speed: 200, life: 0.6, size: 4, drag: 3 });
+        if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "SPEED +30%", SPEED_COLOR, fx, 1.4, 18, true); }
+        break;
+      }
       fx.particles.emit({ x: e.x, y: e.y, count: 16, color: "#ffcf5a", speed: 120, life: 0.5, size: 3, drag: 3 });
       if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "BLAST +1", "#ffcf5a", fx); }
       break;
@@ -664,11 +763,20 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const myRank = me ? ranked.findIndex((p) => p.id === me.id) + 1 : 0;
   const sub = me ? `Your score: ${fmt(score(me))}  ·  #${myRank} of ${ranked.length}` : `Round ${num(rd.round, 1)}  ·  ${players.length} bombers`;
   ctx.font = "15px system-ui, sans-serif";
-  const pw = Math.max(130, ctx.measureText(sub).width + 30);
+  const boost = me && play && dataOf(me).dead !== true ? num(dataOf(me).boost, 0) : 0;
+  // While boosted the panel is wide enough for the countdown to the right of the timer.
+  const pw = Math.max(boost > 0 ? 250 : 130, ctx.measureText(sub).width + 30);
   panel(ctx, W / 2 - pw / 2, py, pw, 58);
   ctx.font = "bold 26px system-ui, sans-serif";
   ctx.fillStyle = play && secs <= 10 ? "#fca5a5" : "#ffffff";
   ctx.fillText(timer, W / 2, py + 19);
+  if (boost > 0) {
+    ctx.font = "bold 13px system-ui, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillStyle = SPEED_COLOR;
+    ctx.fillText(`SPEED ${(boost / config.tickHz).toFixed(1)}s`, W / 2 + pw / 2 - 8, py + 19);
+    ctx.textAlign = "center";
+  }
   ctx.font = "15px system-ui, sans-serif";
   ctx.fillStyle = "rgba(255,255,255,0.85)";
   ctx.fillText(sub, W / 2, py + 44);

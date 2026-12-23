@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Input, type World } from "@tcg/shared";
 import {
-  rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID,
+  rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SPEED_PICKUP,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -505,6 +505,208 @@ describe("pickups", () => {
     const d = pl(w, "a").data;
     for (let i = 0; i < 20; i++) PICKUP_TYPES[0].apply(d);
     expect(d.range).toBe(config.maxBlastRange);
+  });
+});
+
+describe("speed pickup", () => {
+  const speeds = (w: World) => bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP);
+  const left: Input = { dx: -1, dy: 0, action: false };
+  const speedAt = (w: World, cx: number, cy: number) =>
+    spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: 12, data: { type: SPEED_PICKUP, cx, cy } });
+  const fast = config.moveSpeed * config.speedBoostFactor;
+
+  it("appears after 3 s on a free floor cell, then every 20 s, at most speedPickupMax at once", () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const w = createWorld(seed); // real arena with bricks, nobody there to collect
+      rules.init!(w);
+      tick(w, {}, config.speedPickupFirstTicks - 1);
+      expect(speeds(w).length).toBe(0);
+      tick(w);
+      expect(speeds(w).length).toBe(1);
+      tick(w, {}, config.speedPickupEveryTicks - 1);
+      expect(speeds(w).length).toBe(1);
+      tick(w);
+      expect(speeds(w).length).toBe(2);
+      tick(w, {}, config.speedPickupEveryTicks * 4);
+      const all = speeds(w);
+      expect(all.length).toBe(config.speedPickupMax);
+      expect(new Set(all.map((k) => idx(k.data.cx, k.data.cy))).size).toBe(all.length);
+      for (const k of all) {
+        expect(tileAt(rd(w), k.data.cx, k.data.cy)).toBe(".");
+        expect([k.x, k.y]).toEqual([centre(k.data.cx), centre(k.data.cy)]);
+      }
+    }
+  });
+
+  it("never appears on a bomb's line, another pickup or a player while another cell is free", () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const w = arena({ a: [1, 1], b: [5, 1] }, seed);
+      // Only row 1, columns 1..8 is floor: a on 1, b on 5 with a bomb hitting 3..7, a pickup on 2.
+      rd(w).tiles = [...openTiles()].map((c, i) => (i > config.cols && i < config.cols + 9 ? c : "#")).join("");
+      tick(w, { b: bomb });
+      spawn<PickupData>(w, { kind: "pickup", x: centre(2), y: centre(1), r: 12, data: { type: "blast+1", cx: 2, cy: 1 } });
+      rd(w).speedIn = 1;
+      tick(w);
+      expect(speeds(w).map((k) => k.data.cx)).toEqual([8]);
+    }
+  });
+
+  it("makes the player 30% faster for 90 ticks, then normal again", () => {
+    const w = arena({ a: [1, 1] });
+    speedAt(w, 2, 1);
+    tick(w, { a: right }, 4); // 20 px: into cell 2
+    expect(pl(w, "a").data.boost).toBe(config.speedBoostTicks);
+    expect(speeds(w).length).toBe(0);
+    let dir = right;
+    for (let t = 0; t < config.speedBoostTicks; t++) {
+      const x = pl(w, "a").x;
+      if (x > centre(11)) dir = left;
+      else if (x < centre(3)) dir = right;
+      tick(w, { a: dir });
+      expect(Math.abs(pl(w, "a").x - x)).toBeCloseTo(fast, 9);
+      for (const k of speeds(w)) delete w.entities[k.id]; // the timer's own pickup would refresh the boost
+    }
+    expect(pl(w, "a").data.boost).toBe(0);
+    const x = pl(w, "a").x;
+    tick(w, { a: x > centre(7) ? left : right });
+    expect(Math.abs(pl(w, "a").x - x)).toBeCloseTo(config.moveSpeed, 9);
+  });
+
+  it("a second pickup refreshes the boost instead of adding to it", () => {
+    const w = arena({ a: [1, 1] });
+    pl(w, "a").data.boost = 50;
+    speedAt(w, 1, 1);
+    tick(w);
+    expect(pl(w, "a").data.boost).toBe(config.speedBoostTicks);
+  });
+
+  it("a boosted player stops at walls, bricks and bombs and lines up at corners", () => {
+    const w = arena({ a: [1, 1], b: [1, 5] });
+    const a = pl(w, "a");
+    a.data.boost = 1000;
+    setTile(w, 4, 1, "b");
+    tick(w, { a: right });
+    expect(a.x).toBeCloseTo(centre(1) + fast, 9);
+    tick(w, { a: right }, 30);
+    expect(a.x).toBe(centre(3)); // brick at (4,1)
+    tick(w, { a: left }, 30);
+    expect(a.x).toBe(centre(1)); // border wall
+    a.x += 6; // off the column: line up, then go down
+    tick(w, { b: bomb });
+    tick(w, { a: { dx: 0, dy: 1, action: false } }, 30);
+    expect(a.x).toBe(centre(1));
+    expect(a.y).toBe(centre(4)); // b's bomb at (1,5)
+  });
+
+  it("boosted players never enter a closed cell, whatever they press", () => {
+    const w = createWorld(4);
+    rules.init!(w);
+    joinPlayer(w, rules, "a", "a");
+    const a = pl(w, "a");
+    put(w, "a", 1, 1);
+    const x0 = a.x;
+    let far = 0;
+    for (let t = 0; t < 1500; t++) {
+      a.data.boost = 1 + (t % 40); // sometimes leaves the boost with a fractional position
+      if (t % 60 > 40) a.data.boost = 0;
+      const h = Math.imul((t >> 2) + 1, 2654435761) >>> 0;
+      tick(w, { a: { dx: ((h >>> 8) % 3) - 1, dy: ((h >>> 16) % 3) - 1, action: false } });
+      expect(tileAt(rd(w), cellOf(a.x), cellOf(a.y))).toBe(".");
+      // Never off both centre lines: that would cut through a corner.
+      expect(Math.abs(a.x - centre(cellOf(a.x))) < 1e-6 || Math.abs(a.y - centre(cellOf(a.y))) < 1e-6).toBe(true);
+      far = Math.max(far, Math.abs(a.x - x0));
+    }
+    expect(far).toBeGreaterThan(config.cell); // it did get around
+  });
+
+  it("ends with a knockout and with the round; a new round restarts the timer", () => {
+    const w = arena({ a: [1, 1] });
+    pl(w, "a").data.boost = 80;
+    tick(w, { a: bomb });
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    expect(pl(w, "a").data.dead).toBe(true);
+    expect(pl(w, "a").data.boost).toBe(0);
+    rd(w).ticksLeft = 1;
+    tick(w);
+    pl(w, "a").data.boost = 80;
+    speedAt(w, 5, 5);
+    tick(w, {}, config.resultsSeconds * config.tickHz);
+    expect(rd(w).round).toBe(2);
+    expect(pl(w, "a").data.boost).toBe(0);
+    expect(speeds(w).length).toBe(0);
+    expect(rd(w).speedIn).toBe(config.speedPickupFirstTicks);
+  });
+
+  it("never drops from a brick", () => {
+    const names = new Set<string>();
+    for (let seed = 1; seed <= 300; seed++) {
+      const w = arena({ a: [3, 3] }, seed);
+      for (const [x, y] of [[2, 3], [4, 3], [3, 2], [3, 4]]) setTile(w, x, y, "b");
+      tick(w, { a: bomb });
+      bombs(w)[0].data.fuse = 1;
+      tick(w);
+      for (const k of bodies<PickupData>(w, "pickup")) names.add(k.data.type);
+    }
+    expect([...names].sort()).toEqual(PICKUP_TYPES.map((t) => t.name).sort());
+    expect(names.has(SPEED_PICKUP)).toBe(false);
+  });
+
+  const botTick = (w: World, id = "bot") => tick(w, { [id]: rules.bot!(w, id, 1) });
+
+  it("a bot walks to a speed pickup nearby, past a brick it could bomb", () => {
+    const w = arena({ bot: [1, 1] });
+    setTile(w, 1, 2, "b"); // a bomb spot right where it stands
+    speedAt(w, 6, 3); // 7 steps away
+    for (let t = 0; t < 7 * 8 + 4 && speeds(w).length; t++) {
+      rd(w).speedIn = 999;
+      botTick(w);
+    }
+    expect(speeds(w).length).toBe(0);
+    expect(pl(w, "bot").data.boost).toBe(config.speedBoostTicks);
+    expect(bombs(w).length).toBe(0);
+  });
+
+  it("a bot in danger flees before it goes for the pickup", () => {
+    const w = arena({ bot: [3, 1] });
+    setTile(w, 1, 2, "b"); // (1,1) is a dead end in the bomb's line, and holds the pickup
+    speedAt(w, 1, 1);
+    put(w, "bot", 5, 1);
+    tick(w, { bot: bomb });
+    put(w, "bot", 2, 1); // one step from the pickup; safety is (3,2), two steps the other way
+    bombs(w)[0].data.range = 4; // its line reaches (1,1)
+    for (let t = 0; t < config.fuseTicks + config.blastTicks - 2; t++) {
+      botTick(w);
+      expect(speeds(w).some((k) => k.data.cx === 1 && k.data.cy === 1)).toBe(true);
+    }
+    expect(pl(w, "bot").data.deaths).toBe(0);
+    for (let t = 0; t < 60 && !pl(w, "bot").data.boost; t++) botTick(w);
+    expect(pl(w, "bot").data.boost).toBe(config.speedBoostTicks); // once the line is clear it goes
+  });
+
+  it("a boosted bot turns corners and comes to rest without jitter", () => {
+    for (const off of [0, 1.5, 3, 3.5, 6, 9.5, 13]) {
+      for (const boost of [0, 1000]) {
+        // Turn: the way to the pickup is down from (3,1), the bot starts off centre with open floor both sides.
+        const w = arena({ bot: [3, 1] });
+        pl(w, "bot").x += off;
+        pl(w, "bot").data.boost = boost;
+        speedAt(w, 3, 4);
+        let t = 0;
+        for (; t < 40 && speeds(w).length; t++) botTick(w);
+        expect({ off, boost, got: speeds(w).length }).toEqual({ off, boost, got: 0 });
+        // Rest: the only floor is its own cell and one that burns, so it waits at its centre.
+        const w2 = arena({ bot: [3, 1] });
+        rd(w2).tiles = [...openTiles()].map((c, i) => (i === idx(3, 1) || i === idx(4, 1) ? c : "#")).join("");
+        spawn<BlastData>(w2, { kind: "blast", x: centre(4), y: centre(1), r: 1, data: { owner: "", ticksLeft: 99, cx: 4, cy: 1, up: 0, down: 0, left: 0, right: 0 } });
+        pl(w2, "bot").x += off;
+        pl(w2, "bot").data.boost = boost;
+        for (let k = 0; k < 6; k++) botTick(w2);
+        const x = pl(w2, "bot").x;
+        expect(Math.abs(x - centre(3))).toBeLessThanOrEqual(fast / 2);
+        for (let k = 0; k < 6; k++) { botTick(w2); expect(pl(w2, "bot").x).toBe(x); }
+      }
+    }
   });
 });
 
