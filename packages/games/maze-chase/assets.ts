@@ -719,37 +719,38 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const top = ranked.slice(0, 3);
   if (play && top.length) {
     ctx.textAlign = "left";
-    ctx.font = "14px system-ui, sans-serif";
-    const bx = 8, by = narrow ? ty + 100 : 30;
-    const bw = narrow ? Math.min(170, W * 0.44) : 230;
-    panel(ctx, bx, by, bw, top.length * 22 + (me ? 50 : 28));
+    // Compact on phones so it hides as little of the maze as possible.
+    const rh = narrow ? 17 : 22, fs = narrow ? 12 : 14, hh = narrow ? 24 : 32;
+    const bx = 8, by = narrow ? ty + 98 : 30;
+    const bw = narrow ? Math.min(150, W * 0.4) : 230;
+    panel(ctx, bx, by, bw, hh - 4 + top.length * rh + (me ? rh + 6 : 0), narrow ? 0.42 : 0.62);
     ctx.fillStyle = "rgba(255,255,255,0.6)";
-    ctx.font = "bold 11px system-ui, sans-serif";
-    ctx.fillText("TOP POINTS", bx + 10, by + 13);
-    ctx.font = "14px system-ui, sans-serif";
+    ctx.font = `bold ${narrow ? 9 : 11}px system-ui, sans-serif`;
+    ctx.fillText("TOP POINTS", bx + 10, by + (narrow ? 10 : 13));
+    ctx.font = `${fs}px system-ui, sans-serif`;
     top.forEach((p, i) => {
-      const y = by + 32 + i * 22;
-      if (i === 0 && pts(p) > 0) crown(ctx, bx + 16, y, 7);
+      const y = by + hh + i * rh;
+      if (i === 0 && pts(p) > 0) crown(ctx, bx + 15, y, narrow ? 5 : 7);
       else { ctx.fillStyle = "rgba(255,255,255,0.6)"; ctx.fillText(`${i + 1}`, bx + 12, y); }
       ctx.fillStyle = isRunner(p) ? GOLD : p.id === fx.me ? "#ffffff" : hunterColor(p.id);
       ctx.textAlign = "left";
-      ctx.fillText(`${name(p.id)}${isRunner(p) ? " ★" : ""}`, bx + 30, y, bw - 78);
+      ctx.fillText(`${name(p.id)}${isRunner(p) ? " ★" : ""}`, bx + 28, y, bw - 70);
       ctx.textAlign = "right";
       ctx.fillStyle = "#ffe08a";
       ctx.fillText(String(pts(p)), bx + bw - 10, y);
       ctx.textAlign = "left";
     });
     if (me) {
-      const y = by + 32 + top.length * 22 + 2;
+      const y = by + hh + top.length * rh + 3;
       ctx.fillStyle = "rgba(255,255,255,0.15)";
-      ctx.fillRect(bx + 8, y - 12, bw - 16, 1);
+      ctx.fillRect(bx + 8, y - rh / 2 - 1, bw - 16, 1);
       const rank = ranked.findIndex((p) => p.id === me.id) + 1;
       ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 14px system-ui, sans-serif";
-      ctx.fillText(`You #${rank}`, bx + 10, y + 4, bw - 70);
+      ctx.font = `bold ${fs}px system-ui, sans-serif`;
+      ctx.fillText(`You #${rank}`, bx + 10, y + 2, bw - 60);
       ctx.textAlign = "right";
       ctx.fillStyle = "#ffe08a";
-      ctx.fillText(String(pts(me)), bx + bw - 10, y + 4);
+      ctx.fillText(String(pts(me)), bx + bw - 10, y + 2);
     }
     ctx.textAlign = "center";
   }
@@ -758,7 +759,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   if (play && feed.length) {
     ctx.textAlign = "right";
     ctx.font = `${narrow ? 12 : 14}px system-ui, sans-serif`;
-    let y = narrow ? ty + 111 : 64;
+    let y = narrow ? ty + 108 : 64;
     const fx0 = W - 10;
     for (const f of feed.slice(narrow ? -2 : -4)) {
       const age = fx.time - f.t0;
