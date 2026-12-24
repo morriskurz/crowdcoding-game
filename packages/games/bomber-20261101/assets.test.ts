@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, hudLayout, nameStyle, onSnapshot, playerColor, pressureTimer, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale } from "./assets.js";
+import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, hudLayout, nameStyle, onSnapshot, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -613,8 +613,8 @@ describe("HUD layout", () => {
   type Box = { x: number; y: number; w: number; h: number };
 
   /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
-  function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1") {
-    const boxes: Box[] = [], texts: { s: string; x: number }[] = [];
+  function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}) {
+    const boxes: Box[] = [], texts: { s: string; x: number; y: number }[] = [];
     let pts: number[][] = [];
     const t: Record<string, unknown> = {};
     const ctx: any = new Proxy(t, {
@@ -627,7 +627,7 @@ describe("HUD layout", () => {
           const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
           boxes.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
         };
-        if (prop === "fillText") return (s: string, x: number) => { texts.push({ s, x }); };
+        if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x, y }); };
         if (prop === "measureText") return (s: string) => ({ width: s.length * Number(/(\d+)px/.exec(String(t.font))?.[1]) * 0.6 });
         if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
         return () => undefined;
@@ -639,7 +639,7 @@ describe("HUD layout", () => {
     Object.assign(fx, { camera, me, names: Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [`p${i}`, `Player number ${i}`])) });
     const round = roundEnt();
     Object.assign(round.data as object, { ticksLeft: 900, sunk: 0, sinkIn: 300, ...over });
-    const players = [1, 2, 3, 4, 5, 6, 7].map((i) => [`p${i}`, ent(`p${i}`, "player", { score: 100 - i })]);
+    const players = [1, 2, 3, 4, 5, 6, 7].map((i) => [`p${i}`, ent(`p${i}`, "player", { score: 100 - i, ...(`p${i}` === me ? mine : {}) })]);
     onSnapshot(null, { round, ...Object.fromEntries(players) }, fx);
     drawBackground(ctx, fx); // sets the zoom and bounds the camera uses from the next frame on
     camera.follow(60, 60, true).update(0.016);
@@ -651,14 +651,14 @@ describe("HUD layout", () => {
   }
   const hit = (a: Box, b: Box) => a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01 && a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01;
 
-  it("keeps the whole arena on screen and the timer, scoreboard and sink line off it and off each other", () => {
-    for (const [W, H] of SCREENS) for (const sinkIn of [300, 45]) {
-      const { arena, boxes, texts } = frame(W, H, { sinkIn });
-      const where = `${W}x${H}`;
+  it("keeps the whole arena on screen and the timer and scoreboard off it and off each other", () => {
+    for (const [W, H] of SCREENS) for (const phase of ["play", "results"]) {
+      const { arena, boxes, texts } = frame(W, H, { phase });
+      const where = `${W}x${H} ${phase}`;
       const l = hudLayout(W, H);
       expect(texts.map((t) => t.s), where).toContain("SCORE");
       for (const k of ["x", "y", "w", "h"] as const) expect(arena[k], where).toBeCloseTo(l.arena[k], 3);
-      expect(boxes.length, where).toBeGreaterThanOrEqual(3);
+      expect(boxes, where).toHaveLength(2);
       expect(boxes[0].h, where).toBeCloseTo(53, 0); // the timer
       for (const b of [arena, ...boxes]) {
         expect(b.x, where).toBeGreaterThanOrEqual(0);
@@ -671,6 +671,38 @@ describe("HUD layout", () => {
         for (const o of boxes.slice(i + 1)) expect(hit(b, o), `${where} panel ${i} over another`).toBe(false);
       });
     }
+  });
+
+  const STATUS = /next round|revenge bomb|back in|ring sinks|KO x|SPEED|fuses in|reactor in|^score \d|^round \d/i;
+  it("writes nothing over the arena and exactly one status line, in the timer panel, on every screen", () => {
+    const pressure = { level: 0, fuse: 45, nextIn: 400, ticksLeft: 1500, reactorIn: 200 };
+    const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["Reactor in 14s", pressure, {}],
+      ["RING SINKS 3", { ...pressure, sinkIn: 45 }, {}],
+      ["SHORT FUSES IN 9", { ...pressure, nextIn: 135 }, {}],
+      ["REVENGE BOMB · 3", { ...pressure, sinkIn: 45 }, { dead: true, respawn: 45, revenge: 45, killer: "p2" }],
+      ["BACK IN 2", { ...pressure, sinkIn: 45 }, { dead: true, respawn: 30, revenge: 0, killer: "p2" }],
+      ["Next round in 5", { phase: "results", ticksLeft: 75, winner: "p1" }, {}],
+      ["Next round in 5", { phase: "results", ticksLeft: 75, winner: "p2" }, { dead: true, respawn: 30, revenge: 30 }],
+    ];
+    for (const [W, H] of SCREENS) for (const [want, over, mine] of cases) {
+      const { texts } = frame(W, H, over, "p1", mine);
+      const where = `${W}x${H} ${want}`;
+      const { arena: a, timer } = hudLayout(W, H);
+      expect(texts.length, where).toBeGreaterThan(3);
+      expect(texts.filter((t) => t.x > a.x && t.x < a.x + a.w && t.y > a.y && t.y < a.y + a.h).map((t) => t.s), where).toEqual([]);
+      const status = texts.filter((t) => STATUS.test(t.s));
+      expect(status, where).toHaveLength(1);
+      expect(status[0].s, where).toContain(want); // whole, never cut off before its seconds
+      expect(status[0].y, where).toBe(timer.y + 41);
+    }
+  });
+
+  it("keeps the scoreboard in the results, with more rows where a column has the room", () => {
+    const { texts } = frame(1280, 720, { phase: "results", ticksLeft: 75, winner: "p1" });
+    expect(texts.map((t) => t.s)).toContain("RESULTS");
+    const rows = (W: number, H: number) => frame(W, H, { phase: "results", ticksLeft: 75 }).texts.filter((t) => /^(?:\d\. )?Pla/.test(t.s)).length;
+    expect([rows(1280, 720), rows(390, 844)]).toEqual([7, 3]);
   });
 
   it("uses the mode with the larger arena and stays clear of the host's status line and Watch button", () => {
@@ -694,6 +726,48 @@ describe("HUD layout", () => {
   });
 });
 
+describe("status line", () => {
+  const T = config.tickHz;
+  const info = { score: 12.5, rank: 3, players: 9, reactor: false };
+  const calm = { phase: "play" as const, round: 4, ticksLeft: 2000, sunk: 0, sinkIn: 0, level: 0, nextIn: 0, reactorIn: 0 };
+  const text = (rd: Record<string, unknown>, me?: Record<string, unknown>, over = {}) => statusLine({ ...calm, ...rd }, me, { ...info, ...over }).text;
+
+  it("shows the most urgent thing first: each beats everything below it", () => {
+    // From the least to the most urgent, each added to what is already going on.
+    const steps: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["Score 12 · #3 of 9", {}, {}],
+      ["Reactor in 20s", { reactorIn: 20 * T }, {}],
+      ["SHORT FUSES IN 10", { nextIn: 10 * T }, {}],
+      ["SPEED 5.5s", {}, { boost: 5.5 * T }],
+      ["KO x2 · 7s", {}, { hunt: 7 * T }],
+      ["RING SINKS 3", { sinkIn: config.sinkWarnTicks }, {}],
+      ["BACK IN 2", {}, { dead: true, respawn: 2 * T }],
+      ["DROP REVENGE BOMB · 2", {}, { revenge: 2 * T }],
+      ["Next round in 5", { phase: "results", ticksLeft: 5 * T }, {}],
+    ];
+    const rd = {}, me = {};
+    for (const [want, r, m] of steps) expect(text(Object.assign(rd, r), Object.assign(me, m))).toBe(want);
+  });
+
+  it("shows the sooner of the calm countdowns, and none that would only end after the round", () => {
+    expect(text({ sinkIn: 300, nextIn: 400, reactorIn: 350 }, {})).toBe("Ring sinks in 20s");
+    expect(text({ sinkIn: 300, nextIn: 200, reactorIn: 350 }, {})).toBe("Short fuses in 14s");
+    expect(text({ sinkIn: 300, nextIn: 200, level: 2 }, {})).toBe("Shorter fuses in 14s");
+    expect(text({ nextIn: 60, level: 1 }, {})).toBe("SHORTER FUSES IN 4");
+    expect(text({ sinkIn: 300, reactorIn: 150 }, {})).toBe("Reactor in 10s");
+    expect(text({ sinkIn: 300, reactorIn: 150 }, {}, { reactor: true })).toBe("Ring sinks in 20s");
+    expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("Score 12 · #3 of 9");
+    expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("Score 12 · #3 of 9");
+  });
+
+  it("tells spectators the round, and marks what is urgent", () => {
+    expect(text({})).toBe("Round 4 · 9 bombers");
+    const urgent = (rd: Record<string, unknown>, me?: Record<string, unknown>) => statusLine({ ...calm, ...rd }, me, info).urgent;
+    expect([urgent({ sinkIn: 20 }), urgent({ nextIn: 20 }), urgent({}, { dead: true, revenge: 20 })]).toEqual([true, true, true]);
+    expect([urgent({}), urgent({ sinkIn: 300 }), urgent({}, { boost: 20 }), urgent({}, { dead: true })]).toEqual([false, false, false, false]);
+  });
+});
+
 describe("wide screens", () => {
   const wideFx = (time: number) => {
     const fx = mockFx(time);
@@ -703,7 +777,7 @@ describe("wide screens", () => {
     return fx;
   };
   /** Texts on screen after two knockouts at once by the hunter of the chain leader, with a stolen chain. */
-  function frame(time: number, at = time) {
+  function frame(time: number) {
     onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, wideFx(time));
     const { prev, next } = scenario(2, 6);
     Object.assign(prev.k.data as object, { koRange: 0, chainSeq: 0, bountySeq: 0, stealSeq: 0 });
@@ -712,7 +786,7 @@ describe("wide screens", () => {
     Object.assign(next.round.data as object, pressure);
     onSnapshot(prev, next, wideFx(time));
     const c = badgeCtx();
-    drawOverlay(c.ctx, wideFx(at));
+    drawOverlay(c.ctx, wideFx(time));
     const px = (f: string) => Number(/(\d+)px/.exec(f)![1]);
     return { column: c.texts.filter((t) => t.x < 262).map((t) => t.s), large: c.texts.filter((t) => t.x >= 262 && px(t.font) >= 20).map((t) => t.s) };
   }
@@ -720,18 +794,11 @@ describe("wide screens", () => {
   // Their times lie ahead of the other tests': a new round clears what is left.
   afterEach(() => { onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, wideFx(12300)); });
 
-  it("keeps one large popup on the field and lists the events in the column", () => {
+  it("keeps one large popup on the field and no event list beside it", () => {
     const { column, large } = frame(12000);
     expect(large.filter((t) => t !== "6")).toEqual(["+2 CHAIN STOLEN"]);
     expect(large).toContain("6"); // the chain's number is not a popup
-    for (const line of ["Kim", "KO x2", `LEADER KO +${config.leaderBountyPoints}`, "STOLE CHAIN +2"]) expect(column).toContain(line);
-    expect(frame(12100, 12107).column).not.toContain("KO x2"); // gone after a while
-  });
-
-  it("counts down to shorter fuses in the column, not on the field", () => {
-    const { column, large } = frame(12200);
-    expect(column).toContain("FUSE 2.0s · NEXT 20");
-    expect(large.join("|")).not.toMatch(/FUSE|20|NEXT/);
+    expect(column.join("|")).not.toMatch(/LEADER KO|STOLE|KO x2/);
   });
 });
 
@@ -842,34 +909,6 @@ describe("sinking rings", () => {
     expect(Math.max(...alphas)).toBeLessThanOrEqual(0.45);
     for (const round of [island(config.sinkMaxRings, 0), island(0, 300, "results"), island(1, 20, "results")]) {
       expect(marks(round)).toEqual({ wash: [], foam: [] });
-    }
-  });
-
-  it("shows the countdown large and clear of the scoreboard on a phone", () => {
-    for (const [viewH, top] of [[844, 285], [664, 195]]) {
-      for (const sinkIn of [300, 45]) {
-        const fx = mockFx(2150);
-        Object.assign(fx.camera, { viewW: 390, viewH, worldToScreen: (x: number) => ({ x, y: top }) });
-        onSnapshot(null, { round: island(0, sinkIn), a: ent("a", "player", {}), b: ent("b", "player", {}), c: ent("c", "player", {}) }, fx);
-        let font = 0;
-        let pill = { size: 0, x: 0, y: 0, w: 0 };
-        const ctx: any = new Proxy({}, {
-          get(_t, prop) {
-            if (prop === "measureText") return (s: string) => ({ width: s.length * font * 0.55 });
-            if (prop === "fillText") return (s: string, x: number, y: number) => { if (/ring sinks/i.test(s)) pill = { size: font, x, y, w: s.length * font * 0.55 }; };
-            return () => undefined;
-          },
-          set(_t, prop, v) { if (prop === "font") font = Number(/(\d+)px/.exec(v)?.[1]); return true; },
-        });
-        drawOverlay(ctx, fx);
-        expect(pill.size).toBeGreaterThanOrEqual(16);
-        expect(pill.x - pill.w / 2).toBeGreaterThan(0);
-        expect(pill.x + pill.w / 2).toBeLessThan(390);
-        const { board, timer, arena } = hudLayout(390, viewH);
-        expect(pill.y - pill.size / 2).toBeGreaterThan(timer.y + 54);
-        expect(pill.x - pill.w / 2).toBeGreaterThan(board.x + board.w);
-        expect(pill.y + pill.size / 2).toBeLessThan(arena.y);
-      }
     }
   });
 
@@ -1240,66 +1279,6 @@ describe("ghost revenge", () => {
     expect(texts(1, 1, 4210).map((t) => t.s)).not.toContain("REVENGE!");
   });
 
-  /** The local player's HUD on a `viewW` x `viewH` screen: texts with font size and place, and the panels. */
-  function hud(data: Record<string, unknown>, viewW = 800, viewH = 600, names: Record<string, string> = { k: "Kim" }) {
-    const fx = mockFx(4400);
-    const zoom = Math.min(viewW / (config.cols * config.cell + 24), (viewH - 90) / (config.rows * config.cell + 24));
-    const top = (viewH - config.rows * config.cell * zoom) / 2;
-    Object.assign(fx, { me: "a", names });
-    // Wide screens have the HUD in a column (208 px) left of the arena.
-    const left = viewW > viewH ? 208 + Math.max(0, (viewW - 208 - config.cols * config.cell * zoom) / 2) : 0;
-    Object.assign(fx.camera, { viewW, viewH, zoom, shakeX: 0, worldToScreen: (x: number, y: number) => ({ x: left + x * zoom, y: top + y * zoom }) });
-    const others = ["b", "c"].map((id) => [id, ent(id, "player", {})]);
-    const round = ent("round", "round", { phase: "play", round: 1, sunk: 0, sinkIn: 300, tiles: ".".repeat(config.cols * config.rows) });
-    onSnapshot(null, { round, a: ent("a", "player", data), ...Object.fromEntries(others) }, fx);
-    const texts: { s: string; y: number; left: number; w: number; size: number; style: string }[] = [];
-    const t: Record<string, unknown> = {};
-    const size = () => Number(/(\d+)px/.exec(String(t.font))?.[1]);
-    const ctx: any = new Proxy(t, {
-      get(_t, prop) {
-        if (prop === "measureText") return (s: string) => ({ width: s.length * size() * 0.55 });
-        if (prop === "fillText") return (s: string, x: number, y: number, max = Infinity) => {
-          const w = Math.min(max, s.length * size() * 0.55);
-          texts.push({ s, y, left: t.textAlign === "center" ? x - w / 2 : t.textAlign === "right" ? x - w : x, w, size: size(), style: String(t.fillStyle) });
-        };
-        return () => undefined;
-      },
-    });
-    drawOverlay(ctx, fx);
-    return texts;
-  }
-  const HINT = "Move + drop your REVENGE bomb!";
-  const PLACED = "Revenge bomb placed";
-
-  it("tells the knocked-out local player to drop the revenge bomb, then that it is placed", () => {
-    const armed = hud({ dead: true, killer: "k", respawn: 30, revenge: 30 });
-    expect(armed.find((t) => t.s === HINT)?.style).toBe("#d9a6ff");
-    expect(armed.map((t) => t.s)).toContain("Knocked out by Kim · Respawn in 2");
-    expect(armed.map((t) => t.s)).not.toContain(PLACED);
-    const used = hud({ dead: true, killer: "", respawn: 15, revenge: 0 });
-    expect(used.map((t) => t.s)).toContain("Knocked out! · Respawn in 1");
-    expect(used.map((t) => t.s)).toContain(PLACED);
-    expect(used.map((t) => t.s)).not.toContain(HINT);
-    expect(used.find((t) => t.s === PLACED)!.size).toBeLessThan(armed.find((t) => t.s === HINT)!.size);
-    expect(hud({ dead: false, revenge: 0 }).map((t) => t.s).join("|")).not.toMatch(/revenge|knocked|respawn/i);
-  });
-
-  it("keeps the knocked-out banner in the upper arena, readable and inside its width", () => {
-    for (const [w, h] of [[390, 844], [390, 664], [844, 390], [1280, 720]]) {
-      const zoom = Math.min(w / (config.cols * config.cell + 24), (h - 90) / (config.rows * config.cell + 24));
-      const texts = hud({ dead: true, killer: "k", respawn: 30, revenge: 30 }, w, h, { k: "A very long player name" });
-      const lines = texts.filter((t) => /revenge|knocked/i.test(t.s));
-      expect(lines).toHaveLength(2);
-      for (const l of lines) {
-        expect(l.size).toBeGreaterThanOrEqual(14);
-        expect(l.w).toBeLessThan(Math.min(w, config.cols * config.cell * zoom));
-        expect(l.y + 14).toBeLessThan(h / 2 - config.cell * zoom);
-        const beside = (o: { left: number; w: number }) => o.left + o.w <= l.left || l.left + l.w <= o.left;
-        for (const o of texts) if (!lines.includes(o) && !beside(o)) expect(Math.abs(o.y - l.y)).toBeGreaterThanOrEqual(14);
-      }
-    }
-  });
-
   it("does not count a revenge bomb as one of the owner's bombs", () => {
     const a = ent("a", "player", { bombs: 1 });
     const ready = (type: string) => {
@@ -1558,89 +1537,35 @@ describe("knockout streak", () => {
   });
 });
 
-describe("fuse pressure timer", () => {
+describe("fuse pressure news", () => {
   const LEFT = 1350;
   const round = (more: Record<string, unknown>) => {
     const r = roundEnt();
     Object.assign(r.data as object, { ticksLeft: LEFT, level: 0, fuse: 45, nextIn: 1080, ...more });
     return r;
   };
-  /** Texts in the middle of the 800 x 1000 screen. */
-  function centreTexts(time: number) {
-    const c = badgeCtx();
-    drawOverlay(c.ctx, mockFx(time));
-    return c.texts.filter((t) => t.x === 400 && Math.abs(t.y - 500) < 80);
-  }
-  const at = (more: Record<string, unknown>, time: number) => {
-    onSnapshot(null, { round: round(more) }, mockFx(time));
-    return centreTexts(time);
-  };
-
-  it("counts down to the next step and names the current one", () => {
-    expect(pressureTimer(0, 45, 1080, 2430)).toEqual({ digits: "1:12", caption: "SHORT FUSES IN", sub: null, urgent: false });
-    expect(pressureTimer(0, 45, 900, 2250).digits).toBe("1:00");
-    expect(pressureTimer(0, 45, 885, 2235).digits).toBe("59");
-    expect(pressureTimer(0, 45, 135, 1485)).toMatchObject({ digits: "9", urgent: true });
-    expect(pressureTimer(0, 45, 151, 1501)).toMatchObject({ digits: "11", urgent: false });
-    expect(pressureTimer(1, 30, 300, LEFT)).toEqual({ digits: "20", caption: "FUSE 2.0s", sub: "NEXT STEP", urgent: false });
-    expect([26, 23, 19, 15].map((f, i) => pressureTimer(i + 2, f, 300, LEFT).caption))
-      .toEqual(["FUSE 1.75s · BLAST +1", "FUSE 1.5s · BLAST +2", "FUSE 1.25s · BLAST +3", "FUSE 1.0s · BLAST +4"]);
-  });
-
-  it("has no digits when no further step comes this round", () => {
-    for (const nextIn of [0, 300]) {
-      expect(pressureTimer(5, 15, nextIn, 150)).toEqual({ digits: null, caption: "FUSE 1.0s · BLAST +4", sub: null, urgent: false });
-    }
-    expect(at({ level: 5, fuse: 15, nextIn: 300, ticksLeft: 150 }, 8000).map((t) => t.s)).toEqual(["FUSE 1.0s · BLAST +4"]);
-  });
-
-  it("draws big see-through digits in the centre during play, not in the results or without the data", () => {
-    const [digits, caption] = at({}, 8100);
-    expect(digits).toMatchObject({ s: "1:12", x: 400, y: 500, style: "#ffffff", alpha: config.pressureTimerAlpha });
-    expect(digits.font).toContain(`${config.pressureTimerPx}px`);
-    expect(caption.s).toBe("SHORT FUSES IN");
-    expect(at({ phase: "results", nextIn: 0 }, 8110).map((t) => t.s).join("|")).not.toMatch(/FUSE|\d:\d\d/);
-    expect(at({ level: undefined }, 8120)).toEqual([]);
-  });
-
-  it("turns red and beats in the last 10 seconds", () => {
-    onSnapshot(null, { round: round({ nextIn: 135 }) }, mockFx(8200));
-    const on = centreTexts(8200)[0], off = centreTexts(8200.9)[0];
-    expect(on).toMatchObject({ s: "9", style: "#fca5a5" });
-    expect(on.alpha).toBeCloseTo(0.6);
-    expect(off.alpha).toBeLessThan(0.45);
-    expect(parseInt(on.font.slice(5))).toBeGreaterThan(parseInt(off.font.slice(5)));
-  });
-
-  it("announces a level when it rises, then returns to the countdown", () => {
-    const rise = (from: Record<string, unknown>, to: Record<string, unknown>, time: number) => {
-      onSnapshot({ round: round(from) }, { round: round(to) }, mockFx(time));
-      return centreTexts(time);
+  it("announces a level when it rises, for a moment", () => {
+    const rise = (from: Record<string, unknown> | null, to: Record<string, unknown>, time: number) => {
+      onSnapshot(from && { round: round(from) }, { round: round(to) }, mockFx(time));
+      return news(time);
     };
     const one = { level: 1, fuse: 30, nextIn: 300 }, two = { level: 2, fuse: 26, nextIn: 300 };
     const news = (time: number) => {
       const c = badgeCtx();
       drawOverlay(c.ctx, mockFx(time));
-      return c.texts.filter((t) => t.x === 400 && t.y > 121 && t.y < 333); // under the HUD band, in the upper third
+      return c.texts.filter((t) => t.x === 400 && t.y > 121); // under the HUD band
     };
-    expect(rise({ nextIn: 1 }, one, 8300).map((t) => t.s)).toEqual(["20", "FUSE 2.0s", "NEXT STEP"]);
-    const first = news(8300);
+    const first = rise({ nextIn: 1 }, one, 8300);
     expect(first.map((t) => t.s)).toEqual(["SHORT FUSES!", "2.0s"]);
     for (const t of first) expect(t.alpha).toBeCloseTo(0.6);
     expect(news(8300 + config.pressureFlashSeconds - 0.05)[0].alpha).toBeLessThan(0.3);
     expect(news(8300 + config.pressureFlashSeconds + 1)).toEqual([]);
-    expect(centreTexts(8300 + config.pressureFlashSeconds + 1).map((t) => t.s)).toEqual(["20", "FUSE 2.0s", "NEXT STEP"]);
-    rise(one, two, 8310);
-    expect(news(8310).map((t) => t.s)).toEqual(["FUSE 1.75s", "BLAST +1"]);
+    expect(rise(one, two, 8310).map((t) => t.s)).toEqual(["FUSE 1.75s", "BLAST +1"]);
     // No announcement without a rise, at the end of the round, or for a client that joins late.
-    expect(rise(two, two, 8320)[0].s).toBe("20");
-    expect(news(8320)).toEqual([]);
-    expect(rise(two, { phase: "results", level: 0, nextIn: 0 }, 8330).map((t) => t.s).join("|")).not.toMatch(/FUSE/);
-    expect(news(8330)).toEqual([]);
-    expect(at(two, 8340)[0].s).toBe("20");
-    expect(news(8340)).toEqual([]);
-    expect(rise({ level: undefined }, two, 8350)[0].s).toBe("20");
-    expect(news(8350)).toEqual([]);
+    expect(rise(two, two, 8320)).toEqual([]);
+    expect(rise(two, { phase: "results", level: 0, nextIn: 0 }, 8330)).toEqual([]);
+    expect(rise(null, two, 8340)).toEqual([]);
+    expect(rise({ level: undefined }, two, 8350)).toEqual([]);
   });
 
   it("keeps the announcement off the centre and off the rest of the HUD on every screen", () => {
@@ -1685,20 +1610,10 @@ describe("fuse pressure timer", () => {
           }
         }
         if (news.length) shown.push(where);
-        else expect(where).toMatch(/^(844x390|1280x720) /); // wide: the HUD column names the level instead
+        else expect(where).toMatch(/^(844x390|1280x720) /); // wide: not announced
       }
     }
     expect(shown.length).toBe(18);
-  });
-
-  it("draws nothing stronger than 0.6 within 80 px of the centre during an announcement", () => {
-    onSnapshot({ round: round({ nextIn: 1 }) }, { round: round({ level: 1, fuse: 30, nextIn: 300 }) }, mockFx(8500));
-    const c = badgeCtx();
-    drawOverlay(c.ctx, mockFx(8500));
-    const near = c.texts.filter((t) => Math.hypot(t.x - 400, t.y - 500) < 80);
-    expect(near.length).toBeGreaterThan(0);
-    for (const t of near) expect(t.alpha).toBeLessThanOrEqual(0.6);
-    expect(c.texts.find((t) => t.s === "SHORT FUSES!")!.y).toBeLessThan(333);
   });
 });
 
@@ -1715,12 +1630,11 @@ describe("reactor", () => {
     return r;
   };
 
-  /** Records stroked arcs, floor rects, texts and evenodd clips. */
+  /** Records stroked arcs, floor rects, and texts. */
   function recCtx() {
     const arcs: { x: number; y: number; r: number; from: number; to: number; style: string }[] = [];
     const rects: { x: number; y: number; w: number; h: number; style: string; alpha: number }[] = [];
     const texts: { s: string; x: number; y: number }[] = [];
-    const clips: { x: number; y: number }[] = [];
     const images: { img: unknown; x: number; y: number }[] = [];
     let cur = { x: 0, y: 0, r: 0, from: 0, to: 0 };
     const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
@@ -1729,7 +1643,6 @@ describe("reactor", () => {
         if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { cur = { x, y, r, from, to }; };
         if (prop === "stroke") return () => { arcs.push({ ...cur, style: String(t.strokeStyle) }); };
         if (prop === "drawImage") return (img: unknown, x: number, y: number) => { images.push({ img, x, y }); };
-        if (prop === "clip") return () => { clips.push({ x: cur.x, y: cur.y }); };
         if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { rects.push({ x, y, w, h, style: String(t.fillStyle), alpha: Number(t.globalAlpha) }); };
         if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x, y }); };
         if (prop === "measureText") return () => ({ width: 50 });
@@ -1737,7 +1650,7 @@ describe("reactor", () => {
         return () => undefined;
       },
     });
-    return { ctx, arcs, rects, texts, clips, images };
+    return { ctx, arcs, rects, texts, images };
   }
   /** Draws a whole frame of these entities. */
   function frame(ents: Ents, time = 9000) {
@@ -1802,27 +1715,19 @@ describe("reactor", () => {
     expect(wash({ round: round() })).toEqual([]);
   });
 
-  it("counts down to the next one on its cell, during play only", () => {
+  it("marks where the next one appears with a filling ring and no number, during play only", () => {
     const T = config.reactorRespawnTicks;
     const wait = (reactorIn: number, more: Record<string, unknown> = {}) => frame({ round: round({ reactorIn, ...more }) });
-    expect(inCell(wait(T))).toEqual([String(T / config.tickHz)]);
-    expect(inCell(wait(16))).toEqual(["2"]);
-    expect(inCell(wait(15))).toEqual(["1"]);
+    for (const left of [T, 16]) {
+      expect(inCell(wait(left))).toEqual([]);
+      expect(wait(left).arcs.map((a) => a.style)).toContain(GREEN);
+    }
     expect(filled(wait(T), GREEN)).toBe(0);
     expect(filled(wait(T / 5), GREEN)).toBeCloseTo(0.8);
     for (const none of [wait(0), wait(100, { phase: "results" })]) {
       expect(inCell(none)).toEqual([]);
       expect(none.arcs.map((a) => a.style)).not.toContain(GREEN);
     }
-  });
-
-  it("keeps the calm pressure digits off the reactor and its respawn marker", () => {
-    const pressure = { level: 0, fuse: 45, nextIn: 900, ticksLeft: 2000 };
-    expect(frame({ round: round(pressure), [REACTOR_ID]: reactor(2, 90) }).clips).toEqual([{ x: X, y: Y }]);
-    expect(frame({ round: round({ ...pressure, reactorIn: 60 }) }).clips).toEqual([{ x: X, y: Y }]);
-    expect(frame({ round: round(pressure) }).clips).toEqual([]);
-    // The last seconds before a step are shown whole.
-    expect(frame({ round: round({ ...pressure, nextIn: 60 }), [REACTOR_ID]: reactor(2, 90) }).clips).toEqual([]);
   });
 
   it("does not draw the spectator camera, alone or next to bombs", () => {
@@ -2075,7 +1980,7 @@ describe("spilled bombs", () => {
     for (let i = 1; i < shown.length; i++) expect(Math.abs(shown[i].y - shown[i - 1].y)).toBeGreaterThanOrEqual(28);
   });
 
-  it("names a spill in the top row under the bomb, clear of the timer and the sink countdown", () => {
+  it("names a spill in the top row under the bomb, clear of the timer", () => {
     onSnapshot({ round: roundEnt() }, { round: roundEnt(), s: spill({}, 300, 60) }, mockFx(9950));
     for (const time of [9950, 9951.2]) {
       const c = badgeCtx();
