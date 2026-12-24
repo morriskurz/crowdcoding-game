@@ -36,13 +36,6 @@ export const config = {
   speedBoostFactor: 1.3, // move speed multiplier while boosted
   speedBoostTicks: 90, // boost lasts 6 s
 
-  // Chain torch (left by a bomb chain on the cell of its first bomb)
-  torchTicks: 90, // a torch lies for 6 s, then goes out
-  torchMax: 3, // torches lying on the field at once; a chain drops none while this many lie
-  torchEndingTicks: 22, // the torch flickers for its last 1.5 s
-  torchKoFactor: 2, // score factor on the holder's next knockout
-  torchChainFactor: 2, // the holder's chain length is multiplied by this on that knockout
-
   // Knockouts
   respawnTicks: 45, // 3 s as a ghost before respawning
   protectTicks: 30, // 2 s of blinking protection after a (re)spawn
@@ -63,13 +56,8 @@ export const config = {
   reactorMaxRange: 6, // it never grows past this
   reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
 
-  // Chain multiplier
-  chainMultMinChain: 3, // bombs in a chain needed to earn the score multiplier
-  chainMultTicks: 150, // multiplier lasts 10 s
-  chainMultFactor: 1.5, // score factor on knockouts while active
-
   // Chain badge
-  chainBadgeSecs: 3, // seconds the white chain-count number stays over the cell of a chain's first bomb
+  chainBadgeSecs: 3, // seconds the white chain-count number and the chain's points in gold stay over the cell of a chain's first bomb
   chainBadgePx: 32, // px font size of that number
 
   // Chain leader (red ring)
