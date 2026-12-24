@@ -24,6 +24,8 @@
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
 // chain length, torch, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
 // Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
+// Knockout streak: a credited knockout refills the scorer's bombs at once and adds a cell of blast range (up to 5).
+// The cells earned this way are lost on the scorer's own next knockout; range from pickups stays.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -48,6 +50,7 @@ export interface PlayerData {
   respawn: number; // ticks until respawn while dead
   protect: number; // ticks of spawn protection left (blasts do not hurt)
   range: number; // blast arm length in cells
+  koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // bombs held: live bombs allowed at once
   extraIn: number; // ticks until the extra bomb is earned (0 = no countdown running)
   bomb: string; // bomb type name (BOMB_TYPES)
@@ -422,6 +425,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.score = 0;
     d.deaths = 0;
     d.range = config.blastRange;
+    d.koRange = 0;
     d.bombs = config.bombsPerPlayer;
     d.extraIn = 0;
     d.bomb = BOMB_TYPES[0].name;
@@ -815,6 +819,8 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
   d.boost = 0;
   d.shoved = 0;
+  d.range -= d.koRange;
+  d.koRange = 0;
   d.killer = killer === p.id ? "" : killer;
   p.vx = 0;
   p.vy = 0;
@@ -828,6 +834,13 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
       k.data.score += config.leaderBountyPoints;
       k.data.hunt = config.leaderHuntTicks;
       k.data.bountySeq++;
+    }
+    // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
+    k.data.bombs = config.maxBombsHeld;
+    k.data.extraIn = 0;
+    if (k.data.range < config.koRangeMax) {
+      k.data.range++;
+      k.data.koRange++;
     }
   }
   if (d.lead) {
@@ -1120,7 +1133,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
