@@ -68,6 +68,13 @@ export function writeWav(file, rate, interleavedF32, channels = 2) {
   fs.writeFileSync(file, Buffer.concat([h, data]));
 }
 
+/**
+ * The clip starts this long after the first snapshot. Until then the page shows an empty field (the client
+ * draws snapshots a moment late), and the looping clip would flash it in every round. A fixed time, not "the
+ * first full frame", keeps before and after at the same moment of the game.
+ */
+export const LEAD_MS = 1000;
+
 /** ffmpeg concat list covering [start, start + secs): each frame holds until the next one. */
 export function concatList(frames, start, secs) {
   const end = start + secs;
@@ -142,8 +149,8 @@ export async function recordSide({ root, out, scenario = "idle-crowd", explicit 
       screenshots.push(file);
       await srv.hold(shotTicks[k + 1] ?? 0);
     }
-    // Run the clip to its full wall length from the first snapshot (holds included).
-    const left = secs * 1000 + 500 - (Date.now() - firstSnapWall);
+    // Run the clip to its full wall length from the lead after the first snapshot (holds included).
+    const left = LEAD_MS + secs * 1000 + 500 - (Date.now() - firstSnapWall);
     if (left > 0) await sleep(left);
 
     await cdp.send("Page.stopScreencast").catch(() => {});
@@ -157,7 +164,7 @@ export async function recordSide({ root, out, scenario = "idle-crowd", explicit 
     const wav = path.join(out, "audio.wav");
     const rate = audio.rate || 48000;
     const pcm = new Float32Array(Buffer.from(audio.b64, "base64").buffer.slice(0));
-    const clipStart = firstSnapWall / 1000; // epoch seconds; video, audio and ticks all align to this
+    const clipStart = (firstSnapWall + LEAD_MS) / 1000; // epoch seconds; video, audio and ticks all align to this
     const pad = audio.startMs === null ? 0 : Math.max(0, Math.round(((audio.startMs + timeOrigin) / 1000 - clipStart) * rate)) * 2;
     const skip = audio.startMs === null ? 0 : Math.max(0, Math.round((clipStart - (audio.startMs + timeOrigin) / 1000) * rate)) * 2;
     const body = pcm.subarray(Math.min(skip, pcm.length));
@@ -165,7 +172,7 @@ export async function recordSide({ root, out, scenario = "idle-crowd", explicit 
     full.set(body, pad);
     writeWav(wav, rate, full);
 
-    // Video: trim to the clip (from the first snapshot), mux the captured audio, H.264 for players.
+    // Video: trim to the clip (from LEAD_MS after the first snapshot), mux the captured audio, H.264 for players.
     const list = concatList(shots, clipStart, secs);
     fs.writeFileSync(path.join(raw, "frames.txt"), list);
     const mp4 = path.join(out, "video.mp4");
