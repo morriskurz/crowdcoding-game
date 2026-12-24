@@ -12,12 +12,12 @@ const ICON_R = 6.5; // the bomb icon above the head: its body, and the middle of
 const ICON_RING_W = 2.8;
 const ICON_REACH = ICON_R + ICON_RING_W / 2 + 0.6; // px from its middle to the dark edge around the ring, which sets it off from orange bricks
 const ICON_SPARK = { dx: 5, dy: 4.5, r: 3.5 }; // the lit fuse on its upper right; no higher than the ring, which names need
-const CRATE_COLOR = "#ff9a4d"; // a brick's top face: crate debris, the pips over the bomb icon, the pop of a refunded bomb
-const CRATE_PIP = 5; // px, one square pip per crate broken since the last refund, in a row on top of the bomb icon
-const CRATE_PIP_GAP = 1.5;
-const CRATE_PIP_EDGE = 1.5; // px of dark backing around the row
-const CRATE_ROW_W = config.cratesPerRefund * (CRATE_PIP + CRATE_PIP_GAP) - CRATE_PIP_GAP + 2 * CRATE_PIP_EDGE;
-const CRATE_ROW_H = CRATE_PIP + 2 * CRATE_PIP_EDGE;
+const CRATE_COLOR = "#ff9a4d"; // a brick's top face: crate debris, the pop of a refunded bomb
+const CRATE_LIT = "#ff6a3d"; // the lit segments: redder than the recharge arc inside them
+const CRATE_RING_R = 10.5; // px, the middle of the broken ring around the bomb icon: one segment per crate since the last refund
+const CRATE_RING_W = 2.6;
+const CRATE_RING_GAP = 0.3; // rad between two segments
+const CRATE_RING_REACH = CRATE_RING_R + CRATE_RING_W / 2 + 0.5; // px from its middle to its dark edge
 const REFUND_POP_SECS = 0.4;
 const SHARDS_PER_CRATE = 4; // pieces of a broken crate that fly to the bomb icon of the player it is credited to
 const SHARDS_MAX = 60; // in the air at once, over all players
@@ -788,25 +788,38 @@ function headroom(d: Record<string, unknown>): number {
   return num(d.protect, 0) > 0 ? 6 : 3;
 }
 
-/** The middle of a living player's bomb icon in the arena. */
-function bombIconAt(e: Entity): Point {
-  return { x: e.x, y: e.y - e.r - headroom(dataOf(e)) - ICON_REACH };
-}
-
-/** Lit crate pips of a player: crates since the last refund. From the last snapshot, like the icon. */
-function cratePips(e: Entity): number {
+/** Lit crate segments of a player: crates since the last refund. From the last snapshot, like the icon. */
+function crateSegments(e: Entity): number {
   return Math.max(0, num(dataOf(latest[e.id] ?? e).crates, 0)) % config.cratesPerRefund;
 }
 
-/** The row of crate pips, standing on the bomb icon at `icon`; nothing while none is lit. */
-function drawCratePips(ctx: CanvasRenderingContext2D, icon: Point, lit: number): void {
+/** From the middle of a player's bomb icon to its outer edge: a few px more while the crate segments surround it. */
+function iconReach(e: Entity): number {
+  return crateSegments(e) > 0 ? CRATE_RING_REACH : ICON_REACH;
+}
+
+/** The middle of a living player's bomb icon in the arena. */
+function bombIconAt(e: Entity): Point {
+  return { x: e.x, y: e.y - e.r - headroom(dataOf(e)) - iconReach(e) };
+}
+
+/** The crate segments around the bomb icon at `icon`, clockwise from the top; nothing while none is lit. */
+function drawCrateSegments(ctx: CanvasRenderingContext2D, icon: Point, lit: number): void {
   if (lit <= 0) return;
-  const x = icon.x - CRATE_ROW_W / 2, y = icon.y - ICON_REACH - CRATE_ROW_H;
-  ctx.fillStyle = "rgba(11,14,20,0.85)";
-  ctx.fillRect(x, y, CRATE_ROW_W, CRATE_ROW_H);
+  const inner = ICON_R + ICON_RING_W / 2; // the dark backing starts at the recharge ring, so the two never touch
+  ctx.strokeStyle = "rgba(11,14,20,0.85)";
+  ctx.lineWidth = CRATE_RING_REACH - inner;
+  ctx.beginPath();
+  ctx.arc(icon.x, icon.y, (CRATE_RING_REACH + inner) / 2, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = CRATE_RING_W;
+  const part = (Math.PI * 2) / config.cratesPerRefund;
   for (let i = 0; i < config.cratesPerRefund; i++) {
-    ctx.fillStyle = i < lit ? CRATE_COLOR : "rgba(150,84,48,0.4)";
-    ctx.fillRect(x + CRATE_PIP_EDGE + i * (CRATE_PIP + CRATE_PIP_GAP), y + CRATE_PIP_EDGE, CRATE_PIP, CRATE_PIP);
+    const from = -Math.PI / 2 + i * part;
+    ctx.strokeStyle = i < lit ? CRATE_LIT : "rgba(170,100,70,0.4)";
+    ctx.beginPath();
+    ctx.arc(icon.x, icon.y, CRATE_RING_R, from + CRATE_RING_GAP / 2, from + part - CRATE_RING_GAP / 2);
+    ctx.stroke();
   }
 }
 
@@ -894,7 +907,7 @@ function drawShards(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.globalAlpha = 1;
 }
 
-/** The one bomb icon above a living player's head, at the same place in every state, with the crate pips on top. */
+/** The one bomb icon above a living player's head, at the same place in every state of the bomb, with the crate segments around it. */
 function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, time: number): void {
   // From the last snapshot, like bombsOut: the drawn entity lags behind it and would show a ready bomb right after the blast.
   const now = latest[e.id] ? dataOf(latest[e.id]) : d;
@@ -914,13 +927,16 @@ function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string
     ctx.arc(x, y, ICON_R, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
     ctx.stroke();
   };
+  const lit = crateSegments(e);
   ctx.save();
   ctx.globalAlpha = 1;
+  drawCrateSegments(ctx, { x, y }, lit);
   if (slot.state === "ready") {
     disc(x, y, ICON_R, "#0b0e14");
     ring("#f4f7ff", 2);
-    disc(x + ICON_SPARK.dx, y - ICON_SPARK.dy, ICON_SPARK.r, "#ff9a1f");
-    disc(x + ICON_SPARK.dx, y - ICON_SPARK.dy, ICON_SPARK.r * 0.45, "#fff3b0");
+    const k = lit > 0 ? 0.8 : 1; // the spark stays inside the segments
+    disc(x + ICON_SPARK.dx * k, y - ICON_SPARK.dy * k, ICON_SPARK.r, "#ff9a1f");
+    disc(x + ICON_SPARK.dx * k, y - ICON_SPARK.dy * k, ICON_SPARK.r * 0.45, "#fff3b0");
   } else if (slot.state === "out") {
     ctx.globalAlpha = 0.5;
     ring("#f4f7ff", 2);
@@ -936,7 +952,6 @@ function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string
     if (slot.share > 0) ring("#ff9a1f", ICON_RING_W, slot.share);
   }
   ctx.globalAlpha = 1;
-  drawCratePips(ctx, { x, y }, cratePips(e));
   const t = (time - (refundPops.get(e.id) ?? -Infinity)) / REFUND_POP_SECS;
   if (t >= 0 && t < 1) popMarks.push({ x, y, t });
   ctx.restore();
@@ -2135,10 +2150,10 @@ const namePx = () => Math.max(NAME_WORLD_MIN_PX, NAME_PX / closeUp);
 interface NameState { up: number; blocked: boolean; dim: number; since: number | null; t: number }
 const nameStates = new Map<string, NameState>(); // by player id
 
-/** Top of everything drawn over a player's middle: rings, bomb icon and crate pips, or the bomb an armed ghost holds. */
+/** Top of everything drawn over a player's middle: rings, bomb icon with its crate segments, or the bomb an armed ghost holds. */
 function headTop(e: Entity): number {
   const d = dataOf(e), r = e.r;
-  if (d.dead !== true) return r + headroom(d) + 2 * ICON_REACH + (cratePips(e) > 0 ? CRATE_ROW_H : 0);
+  if (d.dead !== true) return r + headroom(d) + 2 * iconReach(e);
   if (num(d.revenge, 0) > 0) return r + (d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP) + 2 * REVENGE_ICON_R + REVENGE_FUSE_H + 8;
   return d.lead === true ? r + 17 : r + 9;
 }
@@ -2160,14 +2175,18 @@ function placeName(e: Entity, name: string, fx: Fx): { dy: number; dim: number }
   const w = (nameWidths.get(name) ?? name.length * 0.65) * px + px * 0.28;
   const base = e.y - e.r - 6; // the renderer's baseline without dy
   const boxAt = (dy: number): Box => ({ x: e.x - w / 2, y: base + dy - px * NAME_ASCENT, w, h: px * (NAME_ASCENT + NAME_DESCENT) });
-  // Resting on the own bomb icon; no candidate is lower, so a name never covers its own player.
-  const lowest = Math.max(NAME_DY_MIN, e.r + 6 - headTop(e) - px * NAME_DESCENT);
-  const usual = Math.max(NAME_DY_MIN, lowest - NAME_AIR);
+  const top = worldOnScreen().y;
+  // Under the arena's top edge there may be too little room for icon and name: the name then stays inside, over the icon's top.
+  // Never over the face: whoever is that far up is leaving the picture.
+  const edge = top + px * NAME_ASCENT - base;
+  const inside = edge <= 6 - px * NAME_DESCENT ? edge : -Infinity;
+  // Resting on the own bomb icon; no candidate is lower, so elsewhere a name never covers its own player.
+  const lowest = Math.max(NAME_DY_MIN, inside, e.r + 6 - headTop(e) - px * NAME_DESCENT);
+  const usual = Math.max(NAME_DY_MIN, inside, lowest - NAME_AIR);
   const near: Box[] = [];
   const x0 = e.x - w / 2, x1 = e.x + w / 2;
   for (const o of bodies) if (o.id !== e.id && o.x < x1 && x0 < o.x + o.w) near.push(o);
   for (const [id, o] of nameTags) if (id !== e.id && o.x < x1 && x0 < o.x + o.w) near.push(o);
-  const top = worldOnScreen().y;
   const free = (up: number): boolean => {
     const dy = usual - up;
     if (dy < NAME_DY_MIN || dy > lowest) return false;
@@ -2311,8 +2330,7 @@ function recordBody(e: Entity, fx: Fx): void {
   const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0, chargeShare(d) > 0 ? HEAVY_ROOM : 0);
   add(side, side, side, side);
   const top = headTop(e);
-  add(ICON_REACH, top, ICON_REACH, 0); // the bomb icon: narrower than the rings
-  if (cratePips(e) > 0) add(CRATE_ROW_W / 2, top, CRATE_ROW_W / 2, CRATE_ROW_H - top);
+  add(iconReach(e), top, iconReach(e), 0); // the bomb icon: narrower than the rings
   const streak = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
   if (streak > 0) {
     const half = ((streak - 1) * STREAK_PIP_GAP) / 2 + STREAK_PIP_R + 2, y = r + streakDrop(d);

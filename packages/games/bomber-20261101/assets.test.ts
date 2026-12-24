@@ -529,29 +529,25 @@ describe("bomb icon", () => {
 
 describe("crates", () => {
   const LIT = "#ff9a4d";
-  type Rect = Box & { style: string };
-  /** Records rectangles, texts and stroked circles. */
+  /** Records texts and stroked circles and arcs. */
   function recCtx() {
-    const rects: Rect[] = [], texts: string[] = [], rings: { x: number; y: number; r: number; style: string }[] = [], bodies: Box[] = [];
-    let at = { x: 0, y: 0 }, arc = { x: 0, y: 0, r: 0 };
+    const texts: string[] = [], rings: { x: number; y: number; r: number; from: number; to: number; w: number; style: string }[] = [];
+    let at = { x: 0, y: 0 }, arc = { x: 0, y: 0, r: 0, from: 0, to: 0 };
     const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
       get(t, prop) {
         if (prop === "globalAlpha") return t.globalAlpha;
         if (prop === "translate") return (x: number, y: number) => { at = { x, y }; };
         if (prop === "restore") return () => { at = { x: 0, y: 0 }; };
-        if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { rects.push({ x, y, w, h, style: String(t.fillStyle) }); };
-        if (prop === "beginPath") return () => { arc = { x: 0, y: 0, r: 0 }; };
-        if (prop === "arc") return (x: number, y: number, r: number) => { arc = { x: at.x + x, y: at.y + y, r }; };
-        const mark = (o: number) => { if (arc.r) bodies.push({ x: arc.x - arc.r - o, y: arc.y - arc.r - o, w: 2 * (arc.r + o), h: 2 * (arc.r + o) }); };
-        if (prop === "fill") return () => mark(0);
-        if (prop === "stroke") return () => { mark(Number(t.lineWidth) / 2); if (arc.r) rings.push({ ...arc, style: String(t.strokeStyle) }); };
+        if (prop === "beginPath") return () => { arc = { x: 0, y: 0, r: 0, from: 0, to: 0 }; };
+        if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { arc = { x: at.x + x, y: at.y + y, r, from, to }; };
+        if (prop === "stroke") return () => { if (arc.r) rings.push({ ...arc, w: Number(t.lineWidth), style: String(t.strokeStyle) }); };
         if (prop === "fillText") return (s: string) => { texts.push(s); };
         if (prop === "measureText") return () => ({ width: 50 });
         if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
         return () => undefined;
       },
     });
-    return { ctx, rects, texts, rings, bodies };
+    return { ctx, texts, rings };
   }
   beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) }); });
   afterEach(() => { vi.unstubAllGlobals(); });
@@ -566,34 +562,71 @@ describe("crates", () => {
     return c;
   }
 
-  it("lights one pip of five per crate since the last refund, and draws none at 0 or on a ghost", () => {
-    const pips = (data: Record<string, unknown>) => {
-      const squares = draw(data).rects.filter((r) => r.w === r.h);
-      return [squares.filter((r) => r.style === LIT).length, squares.length];
+  const SEG = "#ff6a3d", SEG_R = 10.5;
+  it("lights one of five separate segments per crate since the last refund, clockwise from the top; none at 0 or on a ghost", () => {
+    const segments = (c: ReturnType<typeof recCtx>) => c.rings.filter((r) => r.r === SEG_R);
+    const count = (data: Record<string, unknown>) => {
+      const all = segments(draw(data));
+      return [all.filter((r) => r.style === SEG).length, all.length];
     };
-    expect([0, 3, 5, 6, 9].map((crates) => pips({ crates }))).toEqual([[0, 0], [3, 5], [0, 0], [1, 5], [4, 5]]);
-    expect(pips({})).toEqual([0, 0]);
-    expect(pips({ crates: 3, dead: true })).toEqual([0, 0]);
+    expect([0, 3, 5, 6, 9].map((crates) => count({ crates }))).toEqual([[0, 0], [3, 5], [0, 0], [1, 5], [4, 5]]);
+    expect(count({})).toEqual([0, 0]);
+    expect(count({ crates: 3, dead: true })).toEqual([0, 0]);
+    const all = segments(draw({ crates: 3 }));
+    expect(all.map((r) => r.style === SEG)).toEqual([true, true, true, false, false]);
+    expect(all[0].from).toBeGreaterThan(-Math.PI / 2);
+    expect(all[0].from).toBeLessThan(-Math.PI / 2 + 0.3);
+    all.forEach((r, i) => {
+      const next = i < 4 ? all[i + 1].from : all[0].from + 2 * Math.PI;
+      expect((next - r.to) * SEG_R).toBeGreaterThan(2.5); // px of a break
+      expect(r.to - r.from).toBeGreaterThan(0.8);
+    });
     // From the last snapshot, as the icon: the drawn player lags behind.
     const late = recCtx();
     onSnapshot(null, { round: roundEnt(), a: player({ crates: 2 }) }, mockFx(50000));
     drawEntity(late.ctx, player({ crates: 1 }), mockFx(50000));
-    expect(late.rects.filter((r) => r.style === LIT)).toHaveLength(2);
+    expect(segments(late).filter((r) => r.style === SEG)).toHaveLength(2);
   });
 
-  it("stacks the row on the icon, clear of every ring, and the name on the row", () => {
+  it("puts the segments around the icon, apart from its recharge arc and clear of every ring, and the name on top", () => {
     for (const more of [{}, { shield: true }, { lead: true }, { lead: true, shield: true }, { boost: 60 }, { charge: 9 }, { protect: 20 }, { bombs: 0, extraIn: 30 }]) {
-      const where = JSON.stringify(more), { rects, bodies } = draw({ crates: 3, ...more });
-      const row = rects.find((r) => r.w > r.h)!;
-      expect(row.x + row.w / 2, where).toBeCloseTo(100);
-      expect(row.w, where).toBeLessThan(config.cell);
-      expect(bodies.filter((b) => overlap(b, row)), where).toEqual([]);
-      for (const p of rects.filter((r) => r.w === r.h)) {
-        expect(p.w, where).toBeGreaterThanOrEqual(4);
-        expect([p.x >= row.x, p.y >= row.y, p.x + p.w <= row.x + row.w, p.y + p.h <= row.y + row.h], where).toEqual([true, true, true, true]);
+      const where = JSON.stringify(more), { rings } = draw({ crates: 3, ...more });
+      const seg = rings.find((r) => r.r === SEG_R)!, reach = SEG_R + seg.w / 2;
+      expect(seg.x, where).toBe(100);
+      for (const r of rings) {
+        if (r.y === 100 && r.w !== 9) expect(100 - seg.y - reach, where).toBeGreaterThanOrEqual(r.r + r.w / 2 - 1); // around the body; not the wide faint glow of the leader
+        if (r.y === seg.y && r.r < 7) expect(SEG_R - seg.w / 2 - r.r - r.w / 2, where).toBeGreaterThan(1); // the icon's own
       }
-      const { dy, size } = nameStyle(player({ crates: 3, ...more }), "a", mockFx(50000));
-      expect(100 - 14 - 6 + dy! + size! * 0.35, where).toBeLessThanOrEqual(row.y);
+      const styled = (crates: number) => { draw({ crates, ...more }); return nameStyle(player({ crates, ...more }), "a", mockFx(50000)); };
+      // Far from the top edge: the name rests on the segments, a few px higher than on the bare icon.
+      const low = (crates: number) => {
+        const a = { ...player({ crates, ...more }), y: 300 } as Entity, fx = mockFx(50100 + crates);
+        onSnapshot(null, { round: roundEnt(), a }, fx);
+        const c = recCtx();
+        drawEntity(c.ctx, a, fx);
+        const { dy, size } = nameStyle(a, "a", fx);
+        return { bottom: 300 - 14 - 6 + dy! + size! * 0.35, icon: c.rings.find((r) => r.r === SEG_R)?.y ?? 0 };
+      };
+      expect(styled(3).alpha, where).toBe(1);
+      const with3 = low(3), with0 = low(0);
+      expect(with3.bottom, where).toBeLessThanOrEqual(with3.icon - reach);
+      expect(with0.bottom - with3.bottom, where).toBeGreaterThan(0);
+      expect(with0.bottom - with3.bottom, where).toBeLessThan(10);
+    }
+  });
+
+  it("keeps the name of a top-row player inside the arena, with a shield and crates too", () => {
+    let time = 50500;
+    for (const zoom of [1, 0.64]) for (const more of [{}, { shield: true }, { lead: true }, { lead: true, shield: true }, { shield: true, bombs: 0, extraIn: 30 }]) for (const crates of [0, 3]) {
+      const where = JSON.stringify({ zoom, crates, ...more });
+      const a = { ...player({ crates, ...more }), y: 1.5 * config.cell, r: config.playerR } as Entity, fx = mockFx(time += 10);
+      fx.camera.zoom = zoom;
+      onSnapshot(null, { round: roundEnt(), a }, fx);
+      drawEntity(recCtx().ctx, a, fx);
+      const st = nameStyle(a, "Adelaide", fx), px = Math.max(st.size!, 12 / zoom), line = a.y - a.r - 6 + st.dy!;
+      expect(st.alpha, where).toBe(1);
+      expect(line - px * 0.95, where).toBeGreaterThanOrEqual(-0.001); // with its outline
+      expect(line + px * 0.35, where).toBeLessThan(a.y - a.r); // nor over the face
     }
   });
 
@@ -691,7 +724,7 @@ describe("crate shards", () => {
 
   const CELL = { x: 7 * config.cell + config.cell / 2, y: 5 * config.cell + config.cell / 2 };
   const CELL_I = 5 * config.cols + 7;
-  const ICON_Y = 14 + 3 + 8.5; // above the player's middle, about
+  const ICON_Y = 14 + 3 + 12.3; // above the player's middle, with crate segments
   const round = (bricks: number[], n = 1): Entity => {
     const tiles = [...".".repeat(config.cols * config.rows)];
     for (const i of bricks) tiles[i] = "b";
@@ -1436,7 +1469,7 @@ describe("the event text in a crowd", () => {
         camera.follow(300, 260).update(1 / 30);
         camera.apply(c.ctx); // the frame as apps/client/src/game/main.ts draws it
         const list = Object.values(ents);
-        const shapes = list.map((e) => { const from = c.circles.length; drawEntity(c.ctx, e, fx); return c.circles.slice(from); }).flat();
+        const shapes = list.map((e) => { const from = c.circles.length; drawEntity(c.ctx, e, fx); return c.circles.slice(from).map((b) => ({ ...b, id: e.id })); }).flat();
         Object.assign(c.ctx, { textAlign: "center", textBaseline: "alphabetic" });
         for (const e of list) {
           if (!names[e.id]) continue;
@@ -1448,7 +1481,9 @@ describe("the event text in a crowd", () => {
           clear++;
           const { box } = c.texts[c.texts.length - 1];
           const at = `${names[e.id]} (${e.id}) on ${W}x${H}, ${n} players, frame ${f}`;
-          expect(shapes.filter((b) => overlap(b, box)), at).toEqual([]);
+          // Only at the arena's top edge, where there is no room for both, does a name lie on its own player's icon.
+          const atEdge = e.y - e.r - 6 + st.dy! - Math.max(st.size!, 12 / camera.zoom) * 0.95 < 0.01;
+          expect(shapes.filter((b) => overlap(b, box) && !(atEdge && b.id === e.id)), at).toEqual([]);
           expect(c.texts.slice(0, -1).filter((t) => overlap(t.box, box)).map((t) => t.s), at).toEqual([]);
         }
         camera.reset(c.ctx);
