@@ -1,53 +1,11 @@
 {
-  "intent": "Broken bricks sometimes leave a shield. Picking it up wraps you in a visible bubble that takes the next blast for you and shatters, so you fight on instead of being knocked out.",
+  "intent": "The bomber field is clean to read: only the single most important event of the moment is written on it, briefly and beside the action, and everything a player has to count down to is one line under the round timer.",
   "accept": [
-    "A broken brick drops a shield with a 20% chance, and the existing blast+1 drop keeps its own chance (test)",
-    "A player with a shield who is hit by a blast is not knocked out, loses the shield, and the next separate blast knocks them out (test)",
-    "A player never holds more than one shield: one lying under a player who already has one stays on the floor for others (test)",
-    "A shield nobody collects vanishes 10 seconds after it dropped, and visibly blinks before it goes",
-    "On the board it is clear at a glance which item is a shield, who is carrying one, and when one absorbs a blast, without any new floating text"
+    "At any moment at most one event text is on the field, it is gone after at most 1.5 seconds, a more important event replaces a less important one, and the losing events keep their sound and particles (tests)",
+    "The event text never overlaps a player, ghost, bomb, player name or HUD panel: it moves to a free place near the event, or is not drawn while there is none (test)",
+    "No countdown, number or banner stands in the field any more: fuse pressure, ring sink, reactor return, respawn, speed boost and double-knockout time share the one line under the round timer, one at a time, the most urgent first",
+    "The HUD (timer, status line, scoreboard) lies outside the arena on wide, square and phone-portrait screens, so it covers no player or bomb, also during the results",
+    "In the after screenshots the field is visibly free of the text clutter of the before screenshots, while reactor strength, chain leader and hunt stay recognisable by shape and colour"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 3,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "A broken brick drops a shield with a 20% chance, and the existing blast+1 drop keeps its own chance (test)",
-          "met": true,
-          "evidence": "rules.ts breakBlock uses one roll (shieldChance 0.2, then pickupChance 0.12); rules.test.ts '20% of the bricks drop one, blast+1 keeps its 12%' measures both shares over 6000 bricks and passes."
-        },
-        {
-          "text": "A player with a shield who is hit by a blast is not knocked out, loses the shield, and the next separate blast knocks them out (test)",
-          "met": true,
-          "evidence": "rules.test.ts 'absorbs one whole blast without any knockout effect; a separate later blast knocks out' passes. Also seen in a 40 s after recording (seed 1337, about 14.5 s in): bot7 and bot8 lose their bubbles to the reactor blast and play on."
-        },
-        {
-          "text": "A player never holds more than one shield: one lying under a player who already has one stays on the floor for others (test)",
-          "met": true,
-          "evidence": "rules.test.ts 'a player takes one; a second stays on the floor for others' passes; in the 40 s recording a carrier (bot11) stands on a shield that stays on the floor."
-        },
-        {
-          "text": "A shield nobody collects vanishes 10 seconds after it dropped, and visibly blinks before it goes",
-          "met": true,
-          "evidence": "rules.test.ts 'disappears exactly shieldTicks after it dropped' (150 ticks at 15 Hz = 10 s) and assets.test.ts 'blinks in its last 3 s only' pass. In the 40 s recording an expiring shield visibly fades about 32.5 s in; it was hidden under a bomb for most of its blink, so only the start of a fade was"
-        },
-        {
-          "text": "On the board it is clear at a glance which item is a shield, who is carrying one, and when one absorbs a blast, without any new floating text",
-          "met": true,
-          "evidence": "after/shot-2: mint shield item, distinct from the orange blast+1 tile. after/shot-3: bot9 and bot8 wear a mint bubble with a shield badge. Absorb: ring and shards burst outward for about half a second, seen in the 40 s recording, not in the 12 s preview. No new text in the diff."
-        }
-      ],
-      "findings": [
-        "minor: a shield lying under a player who already carries one is drawn over their face; in assets.ts (drawShieldPickup) dim it or draw it beside the body while a carrier stands on it",
-        "minor: shields matter mostly early in the round, because only bricks drop them: 4 simulated bot rounds had 6-14 absorbs against 253-275 knockouts each; for more impact add a later source in rules.ts",
-        "older: the big 'SHORT FUSES IN' countdown sits permanently mid-field behind players and bombs (assets.ts), same in the before shots",
-        "older: names of players close together overlap each other and the reactor's number (bot7/bot8 in shot-3, bot7 in before/shot-2); name placement in assets.ts nameStyle, reactor number in assets.ts"
-      ],
-      "packagesTree": "516aee543cd1fb48204428cc2075762c827b141e+e646035b3e373c36182511726df86abfc3453bf1",
-      "at": "2026-12-24T10:19:05.187Z"
-    }
-  ]
+  "rounds": []
 }

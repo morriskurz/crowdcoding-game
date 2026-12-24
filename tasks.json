@@ -1,58 +1,56 @@
 [
   {
     "id": "t1",
-    "title": "config: shield drop chance, lifetime, grace after an absorbed blast",
+    "title": "assets: keep the HUD outside the arena on every screen shape",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 3,
-    "actualMin": 1.1,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.1
-      }
-    ]
+    "estMin": 12,
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: bricks drop shields, a shield absorbs one blast, uncollected ones expire, bots fetch them + tests",
+    "title": "assets: one status line under the round timer replaces all countdowns and banners",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2
-      }
-    ]
+    "estMin": 18,
+    "done": false
   },
   {
     "id": "t3",
-    "title": "assets: shield pickup, bubble around the carrier, shatter when it absorbs a blast",
+    "title": "assets: a single event text on the field, most important first, clear of players and bombs",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 20,
+    "done": false
+  },
+  {
+    "id": "t4",
+    "title": "assets: shapes instead of texts on entities, names keep clear of each other",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 15,
-    "actualMin": 4.9,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.9
-      }
-    ]
+    "done": false
+  },
+  {
+    "id": "t5",
+    "title": "config: remove the settings of the deleted texts",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 3,
+    "done": false
   }
 ]
