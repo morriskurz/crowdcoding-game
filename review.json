@@ -1,79 +1,11 @@
 {
-  "intent": "A player who knocks out a rival is rewarded at once: they hold the maximum of bombs immediately instead of waiting 20 s, and their blasts reach one cell further per knockout (up to 5 cells) until they are knocked out themselves. Hunters on a streak are visibly marked and more dangerous, so they keep hunting.",
+  "intent": "Chain feedback is decluttered: when a bomb chain finishes, every player sees one white 32px number (the chain's bomb count) over the cell where the chain's first bomb lay, for 3 seconds. The old chain count popup above the player, the gold knockout sparkle burst, the orange splash ring around a fresh bomb, the gold crown and the CHAIN KO! indicator are gone.",
   "accept": [
-    "A knockout credited to a player raises that player's blast range by 1 cell, never past 5 cells through knockouts, and gives them the maximum of held bombs at once with no 20 s countdown left",
-    "When that player is knocked out (blast or sea), the range earned from knockouts is taken away again; range from pickups stays",
-    "A self-knockout or a drowning without a knocker rewards nobody",
-    "The scorer shows a popup naming the reward at the knockout and wears a visible streak marker (one pip per earned cell) until they die"
+    "When a chain finishes, a white 32px chain-count badge is drawn centred over the cell of the chain's first bomb and disappears after 3 seconds",
+    "The rules record the origin cell of each finished chain on its owner, covered by a rules test",
+    "No 'N chain' popup, no 'CHAIN KO!' popup and no gold sparkle burst appear on a chain knockout",
+    "No gold crown is drawn over any player and a freshly placed bomb has no expanding orange splash ring",
+    "In the after clip, white numbers appear on the floor where chains started and the playfield shows fewer overlapping gold effects than before"
   ],
-  "rounds": [
-    {
-      "verdict": "fix",
-      "score": 3,
-      "playerImpact": true,
-      "visible": false,
-      "criteria": [
-        {
-          "text": "A knockout credited to a player raises that player's blast range by 1 cell, never past 5 cells through knockouts, and gives them the maximum of held bombs at once with no 20 s countdown left",
-          "met": true,
-          "evidence": "rules.ts knockOut sets bombs=maxBombsHeld, extraIn=0, range++ only below koRangeMax; rules.test.ts 'refills the bombs at once' and 'never push the range past koRangeMax'"
-        },
-        {
-          "text": "When that player is knocked out (blast or sea), the range earned from knockouts is taken away again; range from pickups stays",
-          "met": true,
-          "evidence": "rules.ts knockOut: range -= koRange, koRange = 0; tests for own knockout with pickup range, drowning and shove into the sea"
-        },
-        {
-          "text": "A self-knockout or a drowning without a knocker rewards nobody",
-          "met": true,
-          "evidence": "rules.ts rewards only a credited killer other than the victim; test 'a self-knockout rewards nobody'"
-        },
-        {
-          "text": "The scorer shows a popup naming the reward at the knockout and wears a visible streak marker (one pip per earned cell) until they die",
-          "met": false,
-          "evidence": "after/shot-3: top popup runs into the timer panel, lower one is dim and overlapped by '+1 bot2' and '1 chain'; no pip can be made out in the shot; after/video at 11.9 s: bot2's pip is a single dot about 7 px wide in 1280x720, about 2 px on a phone"
-        }
-      ],
-      "findings": [
-        "The streak marker is practically invisible: in packages/games/bomber-20261101/assets.ts drawStreakPips make it much bigger and brighter (STREAK_PIP_R about 7, gap about 17, bright yellow-orange with a thick dark or white outline, or a flame icon per cell like the torch marker), adjust streakDrop so it still clears the rings and labels, and update the r === 3.5 matcher and positions in assets.test.",
-        "The lower 'BLAST +1 · BOMB READY' popup is unreadable among '+1 bot2', '1 chain' and 'TORCH x2': in assets.ts onSnapshot give it a clear slot above the other popups of the same moment (draw it last or on top), use a brighter colour than #ff5a1f on brick and a larger size (about 24), and shorten it (e.g. 'BLAST +1')",
-        "For a scorer in the top rows the popup is cut off by the timer panel (after/shot-3 and video 11.9 s): in assets.ts clamp the popup y to below the panel (roughly the second arena row) or place it below the player there"
-      ],
-      "packagesTree": "9e8c051d09f3d8c68f2e4921b0f386c39c6e3c0e+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T01:58:20.391Z"
-    },
-    {
-      "verdict": "pass",
-      "score": 3,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "A knockout credited to a player raises that player's blast range by 1 cell, never past 5 cells through knockouts, and gives them the maximum of held bombs at once with no 20 s countdown left",
-          "met": true,
-          "evidence": "rules.ts knockOut sets bombs=maxBombsHeld, extraIn=0 and raises range only below koRangeMax=5; rules.test.ts 'refills the bombs at once' and 'never push the range past koRangeMax' pass (214/214 game tests)"
-        },
-        {
-          "text": "When that player is knocked out (blast or sea), the range earned from knockouts is taken away again; range from pickups stays",
-          "met": true,
-          "evidence": "rules.ts knockOut: range -= koRange, koRange = 0; passing tests for own knockout with pickup range, drowning and shove into the sea"
-        },
-        {
-          "text": "A self-knockout or a drowning without a knocker rewards nobody",
-          "met": true,
-          "evidence": "rules.ts rewards only a credited killer other than the victim; test 'a self-knockout rewards nobody' passes; a drowning without a knocker has no credited killer"
-        },
-        {
-          "text": "The scorer shows a popup naming the reward at the knockout and wears a visible streak marker (one pip per earned cell) until they die",
-          "met": true,
-          "evidence": "after/shot-3: two large yellow outlined 'BLAST +1' popups, one below crowned bot2 and one by the ghost scorer at top left; after/video at 11.9 s: a yellow pip with red core and dark outline sits under bot2"
-        }
-      ],
-      "findings": [
-        "Minor, not blocking: in packages/games/bomber-20261101/assets.ts the 'REVENGE!' popup and the BLAST popup crowd each other under a scorer in the bottom rows (after/shot-3) and hide bot2's pip for a moment."
-      ],
-      "packagesTree": "e51ee6b0ee40bdee1a25772888d12aaf87e108a4+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T02:04:36.819Z"
-    }
-  ]
+  "rounds": []
 }

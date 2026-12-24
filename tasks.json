@@ -1,77 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "config: koRangeMax, the blast range knockouts can raise to",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 5,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "rules: a credited knockout hands the max bombs and +1 blast range (to 5), lost on death + tests",
+    "title": "rules: record each chain's origin cell on its owner, drop the crown + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 2.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.2
-      }
-    ]
+    "estMin": 15,
+    "done": false
+  },
+  {
+    "id": "t2",
+    "title": "config: chainBadgeSecs 3 and chainBadgePx 32, remove crownTicks",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 5,
+    "done": false
   },
   {
     "id": "t3",
-    "title": "assets: knockout streak popup and streak pips on the player + tests",
+    "title": "assets: white 32px chain-count badge over the chain origin for 3s; remove chain popup, sparkle burst, splash ring, crown, CHAIN KO! + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 4.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.2
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: big readable streak marker and a clear, clamped streak popup + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 20,
-    "actualMin": 4.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.7
-      }
-    ]
+    "done": false
   }
 ]

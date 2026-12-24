@@ -1,9 +1,9 @@
 {
-  "id": "39",
-  "spec": "Every knockout credited to a player instantly refills their bomb and adds +1 blast radius, up to a maximum of 5; the bonus resets on that player's death, so chain starters keep hunting instead of idling 20s.",
+  "id": "40",
+  "spec": "Replace the five chain visuals with one 32px white chain-count badge over each bomb origin for 3s; remove the chain popup, sparkle burst, splash ring, gold crown, and knockout indicator.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/39-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T02:05:15.830Z"
+  "branch": "f/40-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T02:39:54.661Z"
 }
