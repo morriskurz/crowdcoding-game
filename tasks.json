@@ -1,57 +1,76 @@
 [
   {
     "id": "t1",
-    "title": "config: bomb slide speed and duration",
+    "title": "config: reactor range, growth, max and respawn numbers",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 5,
-    "actualMin": 1.2,
+    "actualMin": 1.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.2
+        "minutes": 1.1
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: players face their last move direction; placed bombs slide 1 cell/s for 3 s, stop at walls, bricks, bombs, players; bots account for it + tests",
+    "title": "rules: neutral reactor bomb at the centre (grow, chain credit, respawn) + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 6.2,
+    "actualMin": 3.4,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 6.2
+        "minutes": 3.4
       }
     ]
   },
   {
     "id": "t3",
-    "title": "assets: sliding bombs glide smoothly with a motion trail; player shows facing + tests",
+    "title": "rules: bots flee and use the reactor + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 6,
+    "estMin": 20,
+    "actualMin": 2.7,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 6
+        "minutes": 2.7
+      }
+    ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: draw the reactor, its range and the respawn countdown + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 20,
+    "actualMin": 4.3,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 4.3
       }
     ]
   }

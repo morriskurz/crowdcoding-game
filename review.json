@@ -1,50 +1,54 @@
 {
-  "intent": "A bomb no longer stays where it was dropped: it glides away from the bomber in the direction the bomber faces, one tile per second for its 3 s fuse, and stops early at a wall, brick, other bomb or player. Players can now send bombs down corridors at rivals and must dodge bombs that travel.",
+  "intent": "A neutral reactor bomb sits on the centre cell of the arena and never goes off by itself. Its blast range starts at 2 and grows by 1 every 12 s up to 6. Any player's blast that reaches it sets it off as part of that player's chain: the reactor's knockouts and chain length go to them. 25 s after it blew up a fresh reactor appears at the centre.",
   "accept": [
-    "A bomb dropped by a player facing an open corridor ends 3 cells further in that direction when it blasts (test in rules.test.ts)",
-    "A sliding bomb stops for good in front of a wall, brick, other bomb or a living player and blasts from the cell where it stopped (tests)",
-    "Knockouts and chain length are still credited to the player whose bomb started the chain, wherever the bombs slid to (test)",
-    "In the after clip bombs are seen gliding along corridors with a visible motion trail, away from the player who dropped them",
-    "Bots still play sensibly: they keep dropping bombs and do not mostly blow themselves up on their own sliding bombs"
+    "At round start a reactor bomb stands on the centre cell with range 2; it is drawn clearly different from player bombs and shows its current range",
+    "Its range grows by 1 every 12 s up to 6, and it never explodes on its own fuse",
+    "A player's blast reaching the reactor detonates it in the same tick; players knocked out by the reactor's blast count as knockouts for that player and the reactor counts as a bomb of their chain",
+    "After detonation the centre is empty (a visible countdown marker) and a new reactor with range 2 appears there 25 s later",
+    "In the preview clip the reactor is visible at the centre and bots set it off at least once"
   ],
   "rounds": [
     {
       "verdict": "pass",
-      "score": 4,
+      "score": 3,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "A bomb dropped by a player facing an open corridor ends 3 cells further in that direction when it blasts (test in rules.test.ts)",
+          "text": "At round start a reactor bomb stands on the centre cell with range 2; it is drawn clearly different from player bombs and shows its current range",
           "met": true,
-          "evidence": "rules.test.ts:232 'slides a cell per second in all four directions and blasts 3 cells further at its normal time'; 197/197 tests pass"
+          "evidence": "after/shot-1: green glowing lugged casing with a '2' on the centre cell, unlike the black round player bombs; before/shot-1 has nothing there"
         },
         {
-          "text": "A sliding bomb stops for good in front of a wall, brick, other bomb or a living player and blasts from the cell where it stopped (tests)",
+          "text": "Its range grows by 1 every 12 s up to 6, and it never explodes on its own fuse",
           "met": true,
-          "evidence": "rules.test.ts:254 'stops for good at a wall, water, brick, bomb or living player, and blasts from there'; slideBombs in rules.ts"
+          "evidence": "rules.ts tickReactor and explodeBombs skip the fuse; rules.test.ts 'never goes off by itself; its range grows every 180 ticks up to 6' (252/252 tests pass)"
         },
         {
-          "text": "Knockouts and chain length are still credited to the player whose bomb started the chain, wherever the bombs slid to (test)",
+          "text": "A player's blast reaching the reactor detonates it in the same tick; players knocked out by the reactor's blast count as knockouts for that player and the reactor counts as a bomb of their chain",
           "met": true,
-          "evidence": "rules.test.ts:318 and :339 cover chains formed by sliding, credited to the first bomb's owner"
+          "evidence": "rules.test.ts 'a blast sets it off in the same tick, as one more bomb of that player's chain' (victim killer a, ko 1, chain 2); after/video.mp4 at about 9.5 s shows a chain-2 blast through the centre"
         },
         {
-          "text": "In the after clip bombs are seen gliding along corridors with a visible motion trail, away from the player who dropped them",
+          "text": "After detonation the centre is empty (a visible countdown marker) and a new reactor with range 2 appears there 25 s later",
           "met": true,
-          "evidence": "after/video.mp4 about 7.4-9 s: bot8's bomb glides down the corridor away from bot8 with speed streaks and a chevron; after/shot-3 shows another sliding bomb with streaks at the left"
+          "evidence": "after/shot-3: dashed marker with '24' on the centre cell; rules.test.ts 'a new one stands 375 play ticks after the old one blew up'"
         },
         {
-          "text": "Bots still play sensibly: they keep dropping bombs and do not mostly blow themselves up on their own sliding bombs",
+          "text": "In the preview clip the reactor is visible at the centre and bots set it off at least once",
           "met": true,
-          "evidence": "rules.test.ts bot test passes; 6-seed 90 s sim: 1422 bombs after vs 1301 before, deaths without a rival killer 146/632 after vs 137/590 before (23% both)"
+          "evidence": "after/video.mp4: reactor at the centre from the first frame, set off at about 9.5 s, countdown 25 then 24 afterwards"
         }
       ],
       "findings": [
-        "Non-blocking: in a 6-seed bot sim 71% of bombs never leave their cell and only 12% travel all 3 cells (bricks, and botInput's aim() in rules.ts turning bots to a closed cell). If a later round wants the slide to show more, make bots prefer drops that slide."
+        "Non-blocking: the reactor's explosion looks like an ordinary orange blast, so the payoff is easy to miss on a phone; in assets.ts give it its own green/hot flash, shake and a short 'REACTOR!' popup naming the player who set it off.",
+        "Non-blocking: the huge 'SHORT FUSES IN' timer sits right behind the reactor and its '2', competing with it; in assets.ts drawPressureTimer move the calm timer off centre or fade it further while the reactor or its marker is there.",
+        "Non-blocking: the respawn countdown (15 px, dim) is barely readable at phone size; in assets.ts drawReactorRespawn enlarge and brighten it.",
+        "Non-blocking: bots set it off soon after it appears, so range growth is rarely seen; consider a short arming time or slower bot targeting in rules.ts/config.ts.",
+        "Check the preview's ocr gate failure; its cause was not determined in this review."
       ],
-      "packagesTree": "6c5eb0de0b3424112c0cf955c315dd80cafe5a6e+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T01:15:34.397Z"
+      "packagesTree": "5fa3e6560d851b8fe618c540d9b7f1a240a5a5b4+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T04:48:10.454Z"
     }
   ]
 }

@@ -2,7 +2,7 @@
 // Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
 // A dropped bomb slides away in the direction its placer faces (their last movement input), one cell per second for
 // its whole fuse; a wall, brick, water, another bomb or a living player on the next cell stops it for good.
-// A bomb burns for 3 s, then blasts a cross that stops at pillars and breaks the first brick it meets.
+// A bomb burns for 3 s (less late in a round, see fuse pressure), then blasts a cross that stops at pillars and breaks the first brick it meets.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in a chain is
 // credited to the player whose bomb started it. Knocked-out players wait 3 s as ghosts, then respawn
 // with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
@@ -24,6 +24,16 @@
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
 // chain length, torch, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
 // Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
+// Knockout streak: a credited knockout refills the scorer's bombs at once and adds a cell of blast range (up to 5).
+// The cells earned this way are lost on the scorer's own next knockout; range from pickups stays.
+//
+// Fuse pressure: from 90 s into a round every normal bomb has a 2 s fuse; every 20 s after that all blasts reach a
+// cell further and fuses lose another 0.25 s (at least 0.5 s stay). Bombs already lying follow; revenge bombs do not.
+//
+// Reactor: a neutral bomb on the centre cell, with open floor left and right of it. It has no running fuse; its range
+// grows by a cell every 12 s (2 up to 6). Any chain's blast sets it off as one more bomb of that chain, so its
+// knockouts and shockwaves belong to the player who started the chain. A new one appears 25 s later.
+// Bots set it off on rivals standing in its cross, and only when they can get out of that cross first.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -48,6 +58,7 @@ export interface PlayerData {
   respawn: number; // ticks until respawn while dead
   protect: number; // ticks of spawn protection left (blasts do not hurt)
   range: number; // blast arm length in cells
+  koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // bombs held: live bombs allowed at once
   extraIn: number; // ticks until the extra bomb is earned (0 = no countdown running)
   bomb: string; // bomb type name (BOMB_TYPES)
@@ -56,7 +67,8 @@ export interface PlayerData {
   home: number; // cell index of the last (re)spawn
   born: number; // tick of the last (re)spawn
   chain: number; // bomb count of the last chain this player started
-  crown: number; // ticks of gold crown left (0 = none)
+  chainCx: number; // cell of the first bomb of that chain (-1/-1 = none yet); growing the chain keeps it
+  chainCy: number;
   mult: number; // ticks of chain score multiplier left (0 = none)
   chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
   lead: boolean; // the current chain leader (at most one player)
@@ -107,6 +119,11 @@ export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config
 /** Dropped by a ghost. Not in BOMB_TYPES, so no living player ever holds it. */
 export const REVENGE_BOMB = "revenge";
 
+/** The neutral bomb on the centre cell. Not in BOMB_TYPES, so no player ever holds it. */
+export const REACTOR_BOMB = "reactor";
+/** Entity id of the reactor: at most one stands at a time. */
+export const REACTOR_ID = "reactor";
+
 // --- entity data ---------------------------------------------------------------------------------------
 
 export interface BombData {
@@ -121,6 +138,7 @@ export interface BombData {
   dx: number; // slide direction (0/0 = not sliding)
   dy: number;
   slide: number; // ticks of sliding left (0 = at rest)
+  grow?: number; // reactor only: ticks until its range next grows (0 = at its maximum)
 }
 
 export interface BlastData {
@@ -153,6 +171,10 @@ export interface RoundData {
   speedIn: number; // ticks until the next speed pickup appears
   sunk: number; // rings of land sunk so far this round
   sinkIn: number; // ticks until the next ring sinks (0 once sinkMaxRings have sunk)
+  level: number; // fuse pressure level (0 = none yet, or outside play)
+  fuse: number; // ticks of fuse a normal bomb placed now gets
+  nextIn: number; // ticks until the level next rises (0 = never again, or outside play)
+  reactorIn: number; // ticks until a new reactor appears (0 while one stands, or outside play)
 }
 
 export const ROUND_ID = "round";
@@ -163,6 +185,11 @@ export const WATER = "~";
 const COLS = config.cols;
 const ROWS = config.rows;
 const C = config.cell;
+/** The reactor's cell: the middle of the arena, which never sinks. */
+export const REACTOR_CX = Math.floor(COLS / 2);
+export const REACTOR_CY = Math.floor(ROWS / 2);
+/** The reactor's fuse stays at this value: long enough that nothing takes it for a bomb about to go off. */
+const REACTOR_FUSE = 1_000_000;
 export const ARENA = { w: COLS * C, h: ROWS * C };
 const DIRS: ReadonlyArray<readonly [number, number, "up" | "down" | "left" | "right"]> = [
   [0, -1, "up"], [0, 1, "down"], [-1, 0, "left"], [1, 0, "right"],
@@ -214,15 +241,19 @@ function pickWeighted<T extends { weight: number }>(w: World, list: readonly T[]
 const isWall = (cx: number, cy: number) =>
   cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0);
 
+/** The reactor's cell and its left and right neighbours: always open floor, so its side arms get out. */
+const reactorPlaza = (cx: number, cy: number) => cy === REACTOR_CY && Math.abs(cx - REACTOR_CX) <= 1;
+
 /** The four corners stay free so the arena always has open ground. */
 const spawnZone = (cx: number, cy: number) => (cx <= 2 || cx >= COLS - 3) && (cy <= 2 || cy >= ROWS - 3);
 
-/** A fresh arena from the world's seeded RNG: border walls, pillars on even cells, random blocks. */
+/** A fresh arena from the world's seeded RNG: border walls, pillars on even cells, random blocks, the reactor's plaza. */
 export function buildTiles(w: World): string {
   let out = "";
   for (let cy = 0; cy < ROWS; cy++) {
     for (let cx = 0; cx < COLS; cx++) {
-      if (isWall(cx, cy)) out += "#";
+      if (reactorPlaza(cx, cy)) out += ".";
+      else if (isWall(cx, cy)) out += "#";
       else if (spawnZone(cx, cy)) out += ".";
       else out += random(w) < config.brickChance ? pickWeighted(w, BLOCK_TYPES).char : ".";
     }
@@ -293,12 +324,20 @@ function pathCross(r: RoundData, path: number[], range: number): Set<number> {
   return out;
 }
 
-/** Every cell that burns now, may burn when a live bomb goes off (wherever it stops), or is about to sink. */
+/**
+ * Every cell that burns now, may burn when a live bomb goes off (wherever it stops), or is about to sink. The reactor
+ * never goes off by itself: its cross counts only while its own cell is one of those that burn or may burn.
+ */
 export function dangerCells(w: World, r: RoundData): Set<number> {
   const out = new Set<number>();
   const bombs = bombMap(w);
-  for (const b of bombs.values()) for (const i of pathCross(r, bombPath(w, r, b.data, bombs), b.data.range)) out.add(i);
+  let reactor: BombData | undefined;
+  for (const { data: b } of bombs.values()) {
+    if (b.type === REACTOR_BOMB) reactor = b;
+    else for (const i of pathCross(r, bombPath(w, r, b, bombs), b.range)) out.add(i);
+  }
   for (const b of bodies<BlastData>(w, "blast")) for (const i of blastCells(b.data)) out.add(i);
+  if (reactor && out.has(idx(reactor.cx, reactor.cy))) for (const i of crossCells(r, reactor.cx, reactor.cy, reactor.range)) out.add(i);
   const ring = warnedRing(r);
   if (ring >= 0) for (let i = 0; i < COLS * ROWS; i++) if (ringOf(i % COLS, Math.floor(i / COLS)) === ring) out.add(i);
   return out;
@@ -312,19 +351,91 @@ export function blastCells(d: BlastData): number[] {
   return out;
 }
 
+// --- fuse pressure ---------------------------------------------------------------------------------------
+
+const ROUND_TICKS = config.roundSeconds * config.tickHz;
+const PRESSURE_START = config.pressureStartSeconds * config.tickHz;
+const PRESSURE_STEP = config.pressureStepSeconds * config.tickHz;
+/** The level whose fuse is the shortest: nothing changes after it. */
+const PRESSURE_MAX_LEVEL = 1 + Math.ceil((config.pressureFuseSeconds - config.pressureFuseMinSeconds) / config.pressureFuseStepSeconds);
+
+/** Cells added to the blast range of every normal bomb at this level. */
+const pressureRange = (level: number) => Math.max(0, level - 1) * config.pressureRangeStep;
+
+/** Fuse pressure after this many ticks of play: the one source of RoundData.level, fuse and nextIn. */
+export function pressureAt(elapsedTicks: number): { level: number; fuse: number; rangeBonus: number; nextIn: number } {
+  if (elapsedTicks < PRESSURE_START) return { level: 0, fuse: BOMB_TYPES[0].fuse, rangeBonus: 0, nextIn: PRESSURE_START - elapsedTicks };
+  const since = elapsedTicks - PRESSURE_START;
+  const level = Math.min(PRESSURE_MAX_LEVEL, 1 + Math.floor(since / PRESSURE_STEP));
+  const secs = Math.max(config.pressureFuseMinSeconds, config.pressureFuseSeconds - (level - 1) * config.pressureFuseStepSeconds);
+  return {
+    level,
+    fuse: Math.round(secs * config.tickHz),
+    rangeBonus: pressureRange(level),
+    nextIn: level < PRESSURE_MAX_LEVEL ? PRESSURE_STEP - (since % PRESSURE_STEP) : 0,
+  };
+}
+
+/** Updates the round's pressure; when the level rises, normal bombs on the field get the shorter fuse and longer range. */
+function tickPressure(w: World, r: RoundData): void {
+  const { level, fuse, rangeBonus, nextIn } = pressureAt(ROUND_TICKS - r.ticksLeft);
+  if (level > r.level) {
+    const grow = rangeBonus - pressureRange(r.level);
+    for (const { data: b } of bodies<BombData>(w, "bomb")) {
+      if (b.type === REVENGE_BOMB || b.type === REACTOR_BOMB) continue;
+      b.range += grow;
+      if (b.fuse > fuse) b.fuse = b.fuseMax = fuse;
+    }
+  }
+  r.level = level;
+  r.fuse = fuse;
+  r.nextIn = nextIn;
+}
+
+// --- reactor ---------------------------------------------------------------------------------------------
+
+function spawnReactor(w: World): void {
+  spawn<BombData>(w, {
+    id: REACTOR_ID,
+    kind: "bomb",
+    x: centre(REACTOR_CX),
+    y: centre(REACTOR_CY),
+    r: C * 0.38,
+    data: { owner: "", rootOwner: "", fuse: REACTOR_FUSE, fuseMax: REACTOR_FUSE, range: config.reactorRange, type: REACTOR_BOMB, cx: REACTOR_CX, cy: REACTOR_CY, dx: 0, dy: 0, slide: 0, grow: config.reactorGrowTicks },
+  });
+}
+
+/** Grows the standing reactor, or counts down to a new one; a bomb on the centre cell holds it back at 1. */
+function tickReactor(w: World, r: RoundData): void {
+  const b = get<BombData>(w, REACTOR_ID)?.data;
+  if (b) {
+    if (!b.grow || --b.grow > 0) return;
+    b.range++;
+    b.grow = b.range < config.reactorMaxRange ? config.reactorGrowTicks : 0;
+    return;
+  }
+  if (r.reactorIn > 1) r.reactorIn--;
+  else if (!bombMap(w).has(idx(REACTOR_CX, REACTOR_CY))) {
+    r.reactorIn = 0;
+    spawnReactor(w);
+  }
+}
+
 // --- round -----------------------------------------------------------------------------------------------
 
 function round(w: World): Entity<RoundData> {
   let r = get<RoundData>(w, ROUND_ID);
   if (!r) {
+    const { level, fuse, nextIn } = pressureAt(0);
     r = spawn<RoundData>(w, {
       id: ROUND_ID,
       kind: "round",
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: config.roundSeconds * config.tickHz, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: config.sinkEveryTicks },
+      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: config.sinkEveryTicks, level, fuse, nextIn, reactorIn: 0 },
     });
+    spawnReactor(w);
   }
   return r;
 }
@@ -409,11 +520,15 @@ function startRound(w: World, r: Entity<RoundData>): void {
   clearKind(w, "pickup");
   r.data.tiles = buildTiles(w);
   r.data.phase = "play";
-  r.data.ticksLeft = config.roundSeconds * config.tickHz;
+  r.data.ticksLeft = ROUND_TICKS;
   r.data.winner = "";
   r.data.speedIn = config.speedPickupFirstTicks;
   r.data.sunk = 0;
   r.data.sinkIn = config.sinkEveryTicks;
+  r.data.level = 0; // the bombs are gone: nothing to adjust
+  tickPressure(w, r.data);
+  r.data.reactorIn = 0;
+  spawnReactor(w);
   r.data.round++;
   for (const p of bodies<PlayerData>(w, "player")) {
     const d = p.data;
@@ -422,12 +537,14 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.score = 0;
     d.deaths = 0;
     d.range = config.blastRange;
+    d.koRange = 0;
     d.bombs = config.bombsPerPlayer;
     d.extraIn = 0;
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
     d.chain = 0;
-    d.crown = 0;
+    d.chainCx = -1;
+    d.chainCy = -1;
     d.mult = 0;
     d.lead = false;
     d.leadTicks = 0;
@@ -448,6 +565,10 @@ function endRound(w: World, r: Entity<RoundData>): void {
   r.data.winner = best ? best.id : "";
   r.data.phase = "results";
   r.data.ticksLeft = config.resultsSeconds * config.tickHz;
+  r.data.level = 0;
+  r.data.fuse = pressureAt(0).fuse;
+  r.data.nextIn = 0;
+  r.data.reactorIn = 0; // cleared with the bombs; the next one comes with the new round
   for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; }
 }
 
@@ -559,17 +680,20 @@ function liveBombs(w: World, owner: string): number {
   return n;
 }
 
-function dropBomb(w: World, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
+function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
   const cx = cellOf(p.x), cy = cellOf(p.y);
   const i = idx(cx, cy);
   if (bombs.has(i) || liveBombs(w, p.id) >= p.data.bombs) return;
   const type = BOMB_TYPES.find((t) => t.name === p.data.bomb) ?? BOMB_TYPES[0];
+  const fuse = r.level > 0 ? r.fuse : type.fuse;
+  // The pressure bonus may exceed maxBlastRange on purpose, and never touches the player's own range.
+  const range = p.data.range + type.rangeBonus + pressureRange(r.level);
   const b = spawn<BombData>(w, {
     kind: "bomb",
     x: centre(cx),
     y: centre(cy),
     r: C * 0.38,
-    data: { owner: p.id, rootOwner: p.id, fuse: type.fuse, fuseMax: type.fuse, range: p.data.range + type.rangeBonus, type: type.name, cx, cy, dx: p.data.fx, dy: p.data.fy, slide: config.bombSlideTicks },
+    data: { owner: p.id, rootOwner: p.id, fuse, fuseMax: fuse, range, type: type.name, cx, cy, dx: p.data.fx, dy: p.data.fy, slide: config.bombSlideTicks },
   });
   bombs.set(i, b);
 }
@@ -639,22 +763,6 @@ function recordChain(d: PlayerData, n: number): void {
 }
 
 /**
- * The longest chain (at least 1 bomb) wears the crown. A player who just finished a chain (`owners`) that
- * matches the max takes it from the holder; a shorter chain never steals it.
- */
-function awardCrown(w: World, owners: Iterable<string>): void {
-  const all = bodies<PlayerData>(w, "player");
-  let max = 1;
-  for (const p of all) if (p.data.chain > max) max = p.data.chain;
-  for (const owner of owners) {
-    const leader = get<PlayerData>(w, owner);
-    if (!leader || leader.kind !== "player" || leader.data.chain !== max) continue;
-    for (const p of all) p.data.crown = p === leader ? config.crownTicks : 0;
-    return;
-  }
-}
-
-/**
  * Hands the lead to the longest chain (at least 1 bomb). The holder keeps it on a tie; otherwise the first
  * player with the max gets it. Then counts the leader's time and pays the un-hit bonus.
  */
@@ -710,10 +818,7 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
       knockOut(w, p, s.owner);
       p.data.drowned = true;
       const bomber = s.owner !== p.id ? get<PlayerData>(w, s.owner) : undefined;
-      if (bomber && bomber.kind === "player") {
-        recordChain(bomber.data, bomber.data.chain + 1);
-        awardCrown(w, [bomber.id]);
-      }
+      if (bomber && bomber.kind === "player") recordChain(bomber.data, bomber.data.chain + 1);
       return true;
     }
     p.data.shoved = SHOVE_TICKS;
@@ -726,6 +831,7 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
  * same tick and inherits the chain's root owner; this repeats until no bomb is left to trigger.
  * Revenge bombs go off here too but stay out of the chain bookkeeping. A bomb dropped into a revenge blast goes
  * off as its owner's own chain: credited to the blast's owner, it would overwrite that player's chain length.
+ * The reactor has no fuse to burn down and no owner to fall back on: only a chain's blast sets it off.
  */
 function explodeBombs(w: World, r: RoundData): void {
   const bombs = bombMap(w);
@@ -733,10 +839,11 @@ function explodeBombs(w: World, r: RoundData): void {
   const going = new Set<string>();
   const first = new Set<string>(); // bombs set off by their own fuse: each starts a chain
   for (const b of bodies<BombData>(w, "bomb")) {
-    b.data.fuse--;
+    const reactor = b.data.type === REACTOR_BOMB;
+    if (!reactor) b.data.fuse--;
     const lit = bodies<BlastData>(w, "blast").filter((e) => blastCovers(e.data, b.data.cx, b.data.cy));
-    const burning = lit.length > 0;
     const chain = lit.find((e) => !e.data.revenge);
+    const burning = reactor ? chain !== undefined : lit.length > 0;
     if (chain) b.data.rootOwner = chain.data.owner;
     if (b.data.fuse <= 0 && !burning && b.data.type !== REVENGE_BOMB) first.add(b.id);
     if (b.data.fuse <= 0 || burning) { queue.push(b); going.add(b.id); }
@@ -776,6 +883,7 @@ function explodeBombs(w: World, r: RoundData): void {
     }
     despawn(w, b.id);
     bombs.delete(idx(b.data.cx, b.data.cy));
+    if (b.data.type === REACTOR_BOMB) r.reactorIn = config.reactorRespawnTicks;
     if (first.has(b.id)) dropTorch(w, b.data.cx, b.data.cy);
     if (!revenge) startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
     spawn<BlastData>(w, {
@@ -786,16 +894,21 @@ function explodeBombs(w: World, r: RoundData): void {
       data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}) },
     });
   }
-  // Chain finished: record its size on each root owner (Map keeps insertion order: deterministic).
-  const sizes = new Map<string, number>();
-  for (const b of queue) {
-    if (b.data.type !== REVENGE_BOMB) sizes.set(b.data.rootOwner, (sizes.get(b.data.rootOwner) ?? 0) + 1);
+  // Chain finished: record its size and first bomb's cell on each root owner (Map keeps insertion order: deterministic).
+  const chains = new Map<string, { n: number; cx: number; cy: number }>();
+  for (const { data: b } of queue) {
+    if (b.type === REVENGE_BOMB) continue;
+    const c = chains.get(b.rootOwner);
+    if (c) c.n++;
+    else chains.set(b.rootOwner, { n: 1, cx: b.cx, cy: b.cy });
   }
-  for (const [owner, n] of sizes) {
+  for (const [owner, { n, cx, cy }] of chains) {
     const p = get<PlayerData>(w, owner);
-    if (p && p.kind === "player") recordChain(p.data, n);
+    if (!p || p.kind !== "player") continue;
+    recordChain(p.data, n);
+    p.data.chainCx = cx;
+    p.data.chainCy = cy;
   }
-  awardCrown(w, sizes.keys());
   // After the bookkeeping: a player shoved into the sea extends the chain just recorded.
   shovePlayers(w, r, bombs, waves);
 }
@@ -815,6 +928,8 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
   d.boost = 0;
   d.shoved = 0;
+  d.range -= d.koRange;
+  d.koRange = 0;
   d.killer = killer === p.id ? "" : killer;
   p.vx = 0;
   p.vy = 0;
@@ -829,19 +944,27 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
       k.data.hunt = config.leaderHuntTicks;
       k.data.bountySeq++;
     }
+    // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
+    k.data.bombs = config.maxBombsHeld;
+    k.data.extraIn = 0;
+    if (k.data.range < config.koRangeMax) {
+      k.data.range++;
+      k.data.koRange++;
+    }
   }
   if (d.lead) {
     d.chain = 0;
+    d.chainCx = -1;
+    d.chainCy = -1;
     d.bonus = 0;
     d.lead = false;
     d.leadTicks = 0;
   }
-  // Last: the points above use the old chain, and the crown must not count a chain the victim just lost.
+  // Last: the points above use the old chain.
   if (k && torch) {
     k.data.torch = false;
     k.data.torchKoSeq++;
     recordChain(k.data, Math.max(1, k.data.chain * config.torchChainFactor));
-    awardCrown(w, [k.id]);
   }
 }
 
@@ -1006,24 +1129,32 @@ function botInput(w: World, id: string, n: number): Input {
     rivalCells.add(idx(cellOf(p.x), cellOf(p.y)));
     if (p.data.protect <= 0) targets.add(idx(cellOf(p.x), cellOf(p.y)));
   }
-  const steps = stepsLeft(config.bombSlideTicks, config.fuseTicks);
+  const steps = stepsLeft(config.bombSlideTicks, r.fuse);
+  const range = me.data.range + pressureRange(r.level); // reach of a bomb dropped now
+  // Cells the bot can walk before that bomb goes off (it only has to cross the last cell's edge), at most 4.
+  const run = Math.min(4, Math.floor((r.fuse * speedOf(me.data)) / C + 0.5));
   const open = (x: number, y: number) => tileAt(r, x, y) === "." && !bombs.has(idx(x, y));
+  const reactor = get<BombData>(w, REACTOR_ID)?.data;
+  const reactorCell = idx(REACTOR_CX, REACTOR_CY);
+  const reactorCross = reactor ? crossCells(r, reactor.cx, reactor.cy, reactor.range) : []; // empty while none stands
+  const reactorHits = reactorCross.some((c) => targets.has(c));
 
-  /** A bomb dropped on cell i facing (dx, dy) hits a brick or rival from where it ends up. */
+  /** A bomb dropped on cell i facing (dx, dy) hits a brick or rival from where it ends up, itself or through the reactor. */
   const worth = (i: number, dx: number, dy: number): boolean => {
     const path = slidePath(i % COLS, Math.floor(i / COLS), dx, dy, steps, (x, y) => open(x, y) && !rivalCells.has(idx(x, y)));
     const end = path[path.length - 1];
     const cx = end % COLS, cy = Math.floor(end / COLS);
     for (const [ex, ey] of DIRS) { const t = tileAt(r, cx + ex, cy + ey); if (burnable(t) && t !== ".") return true; }
-    return crossCells(r, cx, cy, me.data.range).some((c) => targets.has(c));
+    return crossCells(r, cx, cy, range).some((c) => targets.has(c) || (reactorHits && c === reactorCell));
   };
 
-  /** After that drop a safe cell lies within 4 steps, wherever the bomb stops and without walking after it. */
+  /** After that drop a safe cell lies within `run` steps, wherever the bomb stops and without walking after it. */
   const escapes = (i: number, dx: number, dy: number): boolean => {
     const path = slidePath(i % COLS, Math.floor(i / COLS), dx, dy, steps, open);
-    const after = pathCross(r, path, me.data.range);
+    const after = pathCross(r, path, range);
+    if (after.has(reactorCell)) for (const c of reactorCross) after.add(c); // it goes off along with the bomb
     const { dist } = bfs(i, (c) => walkable(c) && !path.includes(c));
-    for (let c = 0; c < dist.length; c++) if (dist[c] > 0 && dist[c] <= 4 && !danger.has(c) && !after.has(c)) return true;
+    for (let c = 0; c < dist.length; c++) if (dist[c] > 0 && dist[c] <= run && !danger.has(c) && !after.has(c)) return true;
     return false;
   };
 
@@ -1120,7 +1251,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1146,6 +1277,8 @@ export const rules: GameRules = {
     // Before explodeBombs: a countdown set by a blast this tick first counts down next tick, so the player
     // holds the extra bomb exactly extraBombTicks ticks after the blast.
     tickExtraBombs(w);
+    // Before explodeBombs too: a new reactor stands exactly reactorRespawnTicks ticks after the old one blew up.
+    tickReactor(w, r);
     explodeBombs(w, r);
     // After explodeBombs, so a bomb that blasts this tick stays put and one that slides into a burning blast goes off
     // next tick; before the players move, so a fresh bomb leaves its placer's cell first and never slides onto them.
@@ -1155,7 +1288,6 @@ export const rules: GameRules = {
     for (const p of players) {
       const d = p.data;
       const inp = inputs[p.id];
-      if (d.crown > 0) d.crown--;
       if (d.mult > 0) d.mult--;
       if (d.hunt > 0) d.hunt--;
       if (d.shoved > 0) d.shoved--;
@@ -1175,7 +1307,7 @@ export const rules: GameRules = {
       movePlayer(r, bombs, p, inp);
       if (d.boost > 0) d.boost--; // after the move: a pickup gives exactly speedBoostTicks fast moves
       const action = inp?.action ?? false;
-      if (action && !d.held) dropBomb(w, bombs, p);
+      if (action && !d.held) dropBomb(w, r, bombs, p);
       d.held = action;
       const cx = cellOf(p.x), cy = cellOf(p.y);
       for (const k of bodies<PickupData>(w, "pickup")) {
@@ -1200,5 +1332,6 @@ export const rules: GameRules = {
     tickLeader(w); // after every knockout of this tick
     tickSpeedPickup(w, r);
     if (--r.ticksLeft <= 0) endRound(w, re);
+    else tickPressure(w, r); // last: bombs dropped this tick are cut too, and the client sees matching counters
   },
 };

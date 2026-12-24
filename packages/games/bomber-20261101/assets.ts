@@ -1,7 +1,7 @@
-import { ColorSlots, PLAYER_COLORS, clamp, drawCrown, drawGlow, hudBoard, hudTimer, isNarrow, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, isNarrow, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -14,6 +14,12 @@ const EMBER_SECS = 0.35; // a torch holder drops an ember this often
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
 const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
+const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player
+const STREAK_CORE = "#ff3b0a";
+const STREAK_TEXT = "#ffd23a"; // its popup
+const STREAK_LOST_COLOR = "#c98a84";
+const STREAK_PIP_R = 7;
+const STREAK_PIP_GAP = 17;
 const WATER_COLOR = "#123f78";
 const WARN_COLOR = "#ff3d14";
 const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
@@ -35,6 +41,18 @@ const TRAIL_GAP = 3; // px between a sliding bomb and its speed streaks
 const TRAIL_LEN = 28; // px, the middle streak at its longest
 const GUIDE_ALPHA = 0.32; // the local player's "a bomb would slide here" marks
 const DUST_COLOR = "#d5d9e0"; // puff where a sliding bomb is stopped
+const BADGE_FADE_SECS = 0.4; // the chain number is solid until this long before it goes
+const PRESSURE_COLOR = "#ff7a2e"; // the "new level" announcement of the fuse pressure
+const PRESSURE_URGENT_COLOR = "#fca5a5"; // its digits in the last seconds before a step, like the round clock
+const PRESSURE_URGENT_SECS = 10;
+const PRESSURE_FADE_SECS = 0.4; // the announcement fades out this long
+const PRESSURE_NEWS_ALPHA = 0.6; // the announcement stays see-through
+const REACTOR_COLOR = "#7cff3a"; // the neutral bomb in the middle: glow, charge ring, reach hint, respawn marker
+const REACTOR_HOT = "#ffb020"; // its ring and glow once it is fully charged
+const REACTOR_R = 18; // px, its metal casing: always bigger than a bomb
+const REACTOR_RING_R = 14.5; // px, the charge ring on the casing
+const REACTOR_NUMBER_PX = 21; // its range, in arena px
+const REACTOR_PULSE_SECS = 1.6; // slow and steady: it has no fuse
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -53,10 +71,14 @@ const POPUP_RISE = 28; // px per second
 const popupFont = (p: Popup): string => `bold ${p.size ?? 17}px Geist, system-ui, sans-serif`;
 const popups: Popup[] = []; // a `top` popup stays put, over the ghost markers and all other popups
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles and popups
+const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
+const reactorMarks: number[] = []; // range of the reactor drawn this frame; the overlay puts the number over the pressure timer
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null;
 let flashStart = -Infinity;
-const chainHits: Array<{ killer: string; t: number }> = [];
+let pressureStart = -Infinity; // fx.time when the fuse pressure level last rose
+const chainHits: Array<{ killer: string; t: number }> = []; // recent chain knockouts: 5 within a second flash the screen
+const chainBadges = new Map<string, { x: number; y: number; n: number; t0: number }>(); // by origin cell: a longer chain from there replaces its number
 let latestAt = 0; // fx.time of the last snapshot
 const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
@@ -291,7 +313,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   for (let cy = 0; cy < ROWS; cy++) {
     for (let cx = 0; cx < COLS; cx++) {
       const x = cx * C, y = cy * C;
-      const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0) ? "#" : ".";
+      const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0 && !(cy === REACTOR_CY && Math.abs(cx - REACTOR_CX) <= 1)) ? "#" : ".";
       if (t === WATER) { sea.push([cx, cy]); continue; }
       const outer = cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1;
       const img = t === "#" ? (outer ? a.wall : a.pillar) : t === "." ? a.floor[(cx + cy) % 2] : a.brick;
@@ -303,10 +325,13 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawShore(ctx, tiles, fx.time);
   }
   const doomed = nextRing();
-  if (doomed < 0) return;
-  drawDoomedRing(ctx, doomed, fx.time);
-  drawSinkWarning(ctx, fx.time);
-  drawDoomedFoam(ctx, doomed);
+  if (doomed >= 0) {
+    drawDoomedRing(ctx, doomed, fx.time);
+    drawSinkWarning(ctx, fx.time);
+    drawDoomedFoam(ctx, doomed);
+  }
+  drawReactorReach(ctx, tiles);
+  drawReactorRespawn(ctx, fx);
 }
 
 function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
@@ -412,11 +437,11 @@ export function bombTrail(dx: number, dy: number, slide: number, r: number = C *
   });
 }
 
-/** Cells a bomb dropped at (cx, cy) would slide through now: open floor without a blocker, at most the fuse's worth. */
-export function slideGuide(tiles: string, blocked: ReadonlySet<number>, cx: number, cy: number, dx: number, dy: number): Array<[number, number]> {
+/** Cells a bomb dropped at (cx, cy) with this fuse (ticks) would slide through now: open floor without a blocker, at most the fuse's worth. */
+export function slideGuide(tiles: string, blocked: ReadonlySet<number>, cx: number, cy: number, dx: number, dy: number, fuse: number = config.fuseTicks): Array<[number, number]> {
   const cells: Array<[number, number]> = [];
   if (dx === 0 && dy === 0) return cells;
-  const max = Math.floor(config.bombSlideTicks / config.bombSlideTicksPerCell);
+  const max = Math.min(Math.floor(config.bombSlideTicks / config.bombSlideTicksPerCell), Math.ceil((fuse - 1) / config.bombSlideTicksPerCell));
   for (let k = 1; k <= max; k++) {
     const x = cx + dx * k, y = cy + dy * k;
     if (x < 0 || y < 0 || x >= COLS || y >= ROWS) break;
@@ -460,7 +485,8 @@ function drawSlideGuide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
   ctx.lineWidth = 3;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  for (const [x, y] of slideGuide(tilesOf(latest["round"]), blocked, cx, cy, dx, dy)) {
+  const fuse = num(dataOf(latest["round"]).fuse, config.fuseTicks);
+  for (const [x, y] of slideGuide(tilesOf(latest["round"]), blocked, cx, cy, dx, dy, fuse)) {
     ctx.beginPath();
     ctx.arc(centre(x) - (dx * C) / 2, centre(y) - (dy * C) / 2, 2, 0, Math.PI * 2);
     ctx.fill();
@@ -470,9 +496,8 @@ function drawSlideGuide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
   ctx.restore();
 }
 
-/** Space kept free above the head for whatever sits there now (crown, rings); pips and name stack on top of it. */
+/** Space kept free above the head for whatever sits there now (rings); pips and name stack on top of it. */
 function headroom(d: Record<string, unknown>): number {
-  if (num(d.crown, 0) > 0) return 28;
   if (num(d.mult, 0) > 0) return 16;
   if (d.lead === true) return 12;
   if (num(d.boost, 0) > 0 || num(d.bonus, 0) > 0) return 9;
@@ -524,6 +549,44 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
     }
   }
   ctx.restore();
+}
+
+/** Distance from the body's edge to the streak pips: clear of the facing notch and of whichever rings the player wears. */
+function streakDrop(d: Record<string, unknown>): number {
+  if (num(d.mult, 0) > 0) return 32; // under the ring's "x1.5" label
+  if (d.lead === true) return 21;
+  if (num(d.bonus, 0) > 0) return 18;
+  return 13;
+}
+
+/** Where the streak popup stays: under the pips. Every other popup of a knockout starts above its player and rises, and
+ *  the timer panel covers what is above a player in the top rows. In the bottom row it ends at the arena's edge. */
+function streakPopupY(p: Entity, d: Record<string, unknown>): number {
+  return Math.min(p.y + p.r + streakDrop(d) + 22, ROWS * C - 10);
+}
+
+/** One hot pip under the player per cell of blast range earned by knockouts; all of them go with the next own knockout. */
+function markStreak(e: Entity, d: Record<string, unknown>): void {
+  const n = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
+  if (n > 0) streakMarks.push({ x: e.x, y: e.y + e.r + streakDrop(d), n });
+}
+
+/** A row of `n` streak pips around the screen point (x, y), scaled by the camera's zoom. */
+function drawStreakPips(ctx: CanvasRenderingContext2D, x: number, y: number, n: number, zoom: number): void {
+  ctx.strokeStyle = "#0b0e14";
+  ctx.lineWidth = 3 * zoom;
+  for (let i = 0; i < n; i++) {
+    const px = x + (i - (n - 1) / 2) * STREAK_PIP_GAP * zoom;
+    ctx.beginPath();
+    ctx.arc(px, y, STREAK_PIP_R * zoom, 0, Math.PI * 2);
+    ctx.stroke(); // first: only its outer half stays, so the fill keeps its full size
+    ctx.fillStyle = STREAK_COLOR;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(px, y, STREAK_PIP_R * 0.45 * zoom, 0, Math.PI * 2);
+    ctx.fillStyle = STREAK_CORE;
+    ctx.fill();
+  }
 }
 
 /** Red target ring around the chain leader; a bright arc fills it clockwise until the survival bonus is paid. */
@@ -959,17 +1022,12 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.arc(e.x + ex + lx * 4.6, e.y - 1.5 + ly * 4.8, 2.4, 0, Math.PI * 2);
     ctx.fill();
   }
-  if (num(d.crown, 0) > 0) {
-    const bob = Math.sin(fx.time * 4 + e.x) * 2;
-    const crownY = e.y - r - 2 + bob;
-    ctx.globalAlpha = clamp(num(d.crown, 0) / 15, 0, 1);
-    drawCrown(ctx, e.x, crownY - 1, 15);
-  }
   const hunt = num(d.hunt, 0);
   if (hunt > 0) drawHuntBadge(ctx, e, hunt, fx);
   if (d.torch === true) drawHeldTorch(ctx, e, fx);
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
   drawPips(ctx, e, d);
+  markStreak(e, d);
   ctx.restore();
 }
 
@@ -1015,26 +1073,6 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const s = 1 + 0.08 * Math.sin(fx.time * rate) + (1 - left) * 0.08;
   const r = e.r * s;
   const late = left < 1 / 3;
-  ctx.save();
-  {
-    const age = fuseMax - num(d.fuse, fuseMax);
-    if (age >= 0 && age <= 30) {
-      const t = age / 30;
-      const R = t * 3 * C;
-      const alpha = 1 - t;
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = 'rgba(255,122,26,' + (alpha * 0.12) + ')';
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, R, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ff7a1a';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, R, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
   drawBombSlide(ctx, e, d, fx.time);
   if (late) drawGlow(ctx, e.x, e.y, r * 2.4, "#ff3b1f", 0.35 + 0.35 * pulse(fx.time, 0.2));
   ctx.save();
@@ -1069,6 +1107,153 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.arc(tipX, tipY, 2 + flick, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+}
+
+/** How far the reactor is on its way to the next +1 (0..1); a full ring once it has its maximum range. */
+export function reactorCharge(range: number, grow: number): { share: number; full: boolean } {
+  const full = range >= config.reactorMaxRange;
+  return { share: full ? 1 : clamp(1 - grow / config.reactorGrowTicks, 0, 1), full };
+}
+
+/** The cells each arm of the reactor's blast covers at `range`, nearest first: up to a wall, the sea or the border, over bricks. */
+export function reactorReach(tiles: string, range: number): Array<Array<[number, number]>> {
+  return ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).map(([dx, dy]) => {
+    const arm: Array<[number, number]> = [];
+    for (let k = 1; k <= range; k++) {
+      const x = REACTOR_CX + dx * k, y = REACTOR_CY + dy * k;
+      const t = x > 0 && y > 0 && x < COLS - 1 && y < ROWS - 1 ? tiles[y * COLS + x] : undefined;
+      if (t === undefined || t === "#" || t === WATER) break;
+      arm.push([x, y]);
+    }
+    return arm;
+  });
+}
+
+/** Faint hint on the floor of how far the reactor would blast now: a green wash, and a bar at the end of each arm. */
+function drawReactorReach(ctx: CanvasRenderingContext2D, tiles: string): void {
+  const reactor = latest[REACTOR_ID];
+  if (!reactor || !tiles || !playing()) return;
+  const range = num(dataOf(reactor).range, config.reactorRange);
+  ctx.save();
+  ctx.fillStyle = reactorCharge(range, 0).full ? REACTOR_HOT : REACTOR_COLOR;
+  for (const arm of reactorReach(tiles, range)) {
+    ctx.globalAlpha = 0.12;
+    for (const [cx, cy] of arm) ctx.fillRect(cx * C, cy * C, C, C);
+    const tip = arm[arm.length - 1];
+    if (!tip) continue;
+    const dx = Math.sign(tip[0] - REACTOR_CX), dy = Math.sign(tip[1] - REACTOR_CY);
+    const w = dx !== 0 ? 3 : 22, h = dx !== 0 ? 22 : 3;
+    ctx.globalAlpha = 0.5;
+    ctx.fillRect(centre(tip[0]) + dx * (C / 2 - 4) - w / 2, centre(tip[1]) + dy * (C / 2 - 4) - h / 2, w, h);
+  }
+  ctx.restore();
+}
+
+/** A bold number with a dark outline, centred on (x, y). */
+function reactorNumber(ctx: CanvasRenderingContext2D, n: number, x: number, y: number, px: number): void {
+  ctx.font = `bold ${px}px Geist, system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = px * 0.2;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.strokeText(String(n), x, y + px * 0.06);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(String(n), x, y + px * 0.06);
+}
+
+/** Where the next reactor will appear: a dim dashed outline, a ring that fills as the wait runs, and the seconds left. */
+function drawReactorRespawn(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const left = num(playing()?.reactorIn, 0);
+  if (left <= 0 || latest[REACTOR_ID]) return;
+  const x = centre(REACTOR_CX), y = centre(REACTOR_CY);
+  const share = clamp(1 - left / config.reactorRespawnTicks, 0, 1);
+  ctx.save();
+  ctx.fillStyle = "rgba(8,14,10,0.45)";
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = REACTOR_COLOR;
+  ctx.globalAlpha = 0.45 + 0.15 * pulse(fx.time, REACTOR_PULSE_SECS);
+  ctx.lineWidth = 2;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_R, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (share > 0) {
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, REACTOR_RING_R, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 0.9;
+  reactorNumber(ctx, Math.ceil(left / config.tickHz), x, y, 15);
+  ctx.restore();
+}
+
+/**
+ * The neutral reactor: a bolted metal casing around a glowing core, no fuse and no owner's colour. The ring fills
+ * clockwise from the top until the range next grows, and turns orange at the maximum. The overlay adds the number.
+ */
+function drawReactor(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const d = dataOf(e);
+  const range = num(d.range, config.reactorRange);
+  const { share, full } = reactorCharge(range, num(d.grow, 0));
+  const power = clamp((range - config.reactorRange) / (config.reactorMaxRange - config.reactorRange), 0, 1);
+  const beat = pulse(fx.time, REACTOR_PULSE_SECS);
+  const color = full ? REACTOR_HOT : REACTOR_COLOR;
+  const { x, y } = e;
+  ctx.save();
+  drawGlow(ctx, x, y, 42 + 12 * power + 5 * beat, color, 0.5 + 0.15 * power + 0.3 * beat);
+  // Four lugs and the casing: not the outline of a round bomb.
+  ctx.fillStyle = "#0b0e14";
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_R + 1, 0, Math.PI * 2);
+  ctx.fill();
+  for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+    const lx = x + sx * 13.5, ly = y + sy * 13.5;
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(lx - 4.5, ly - 4.5, 9, 9);
+    ctx.fillStyle = "#c3ccd8";
+    ctx.fillRect(lx - 3, ly - 3, 6, 6);
+  }
+  ctx.fillStyle = "#1a2029";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 0.6 + 0.4 * beat;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  // Core.
+  const core = REACTOR_RING_R - 3;
+  const g = ctx.createRadialGradient(x, y, 1, x, y, core);
+  g.addColorStop(0, full ? "#ffa01a" : "#6cf02e");
+  g.addColorStop(1, full ? "#a84a00" : "#1f7a10");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, core, 0, Math.PI * 2);
+  ctx.fill();
+  drawGlow(ctx, x, y, core, color, 0.2 + 0.3 * beat);
+  // Charge: a dark track and the part already filled.
+  ctx.lineCap = "butt";
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = full ? "#5a3000" : "#1c4a14";
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_RING_R, 0, Math.PI * 2);
+  ctx.stroke();
+  if (share > 0) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, REACTOR_RING_R, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+  reactorMarks.push(range);
 }
 
 /** A ghost's bomb: purple with a skull, pulsing fast, on a lit tile: the only one it burns. */
@@ -1292,6 +1477,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   if (e.kind === "player") drawPlayer(ctx, e, fx);
   else if (e.kind === "bomb") {
     if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
+    else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
     else drawBomb(ctx, e, fx);
   } else if (e.kind === "blast") {
     if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
@@ -1323,6 +1509,15 @@ function popup(x: number, y: number, text: string, color: string, fx: Fx, life =
   if (popups.length > 40) popups.shift();
 }
 
+/** The bomb count of a finished chain, on the cell of its first bomb. */
+function chainBadge(cx: number, cy: number, n: number, fx: Fx): void {
+  if (cx < 0 || cy < 0) return; // no origin
+  const key = `${cx},${cy}`;
+  chainBadges.delete(key); // so the replacement is the newest again
+  chainBadges.set(key, { x: centre(cx), y: centre(cy), n, t0: fx.time });
+  if (chainBadges.size > 40) for (const oldest of chainBadges.keys()) { chainBadges.delete(oldest); break; }
+}
+
 function nearMe(next: Readonly<Ents>, x: number, y: number, fx: Fx): number {
   const me = fx.me ? next[fx.me] : undefined;
   if (!me) return 0.6;
@@ -1349,7 +1544,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
-    if (e.kind !== "bomb" || dataOf(e).type === REVENGE_BOMB) continue; // a revenge bomb uses up none of the owner's
+    // A revenge bomb uses up none of the owner's, and the reactor has no owner.
+    if (e.kind !== "bomb" || dataOf(e).type === REVENGE_BOMB || dataOf(e).type === REACTOR_BOMB) continue;
     const owner = str(dataOf(e).owner, "");
     liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
   }
@@ -1361,7 +1557,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (wEnt) fx.particles.emit({ x: wEnt.x, y: wEnt.y, count: 70, color: "#ffd54a", speed: 240, life: 1.3, size: 3, drag: 2 });
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; flashStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; chainBadges.clear(); flashStart = -Infinity; pressureStart = -Infinity; chainHits.length = 0; }
+  if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) pressureStart = fx.time;
 
   // Broken bricks: debris where a block turned into floor.
   const t0 = tilesOf(prev["round"]), t1 = tilesOf(next["round"]);
@@ -1375,7 +1572,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 
   for (const e of Object.values(next)) {
     if (prev[e.id]) continue;
-    if (e.kind === "bomb" && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
+    if (e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
     if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
       fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
     }
@@ -1476,16 +1673,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         popup(p.x, p.y - 18, "KO!", "#ff6b6b", fx);
       }
       const killerEnt = killer ? next[killer] : undefined;
-      if (killerEnt && num(dataOf(killerEnt).bonus, 0) > 0) {
-        const links = Math.max(0, num(dataOf(killerEnt).chain, 0) - 3);
-        for (let k = 0; k < links; k++) {
-          fx.particles.emit({ x: p.x, y: p.y, count: 18, color: "#ffd54a", speed: 200 + k * 15, life: 0.8, size: 3, drag: 2 });
-        }
-      }
       if (killer && killerEnt && num(dataOf(killerEnt).chain, 0) >= 2) {
-        fx.particles.emit({ x: p.x, y: p.y, count: 12, color: "#ffd54a", speed: 150, life: 0.6, size: 3, drag: 2 });
-        fx.particles.emit({ x: p.x, y: p.y, count: 8, color: "#ffd54a", speed: 260, life: 0.6, size: 2, drag: 2 });
-        popup(p.x, p.y - (splash ? 90 : 40), "CHAIN KO!", "#ffd54a", fx, 1, 18, true);
         chainHits.push({ killer, t: fx.time });
         for (let i = chainHits.length - 1; i >= 0; i--) {
           if (fx.time - chainHits[i].t > 1) chainHits.splice(i, 1);
@@ -1501,24 +1689,30 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       emberAt.set(p.id, fx.time);
       fx.particles.emit({ x: p.x + p.r + 8, y: p.y - 4, count: 2, color: TORCH_COLOR, speed: 45, angle: -Math.PI / 2, spread: 0.8, life: 0.8, size: 2.5, drag: 0.5 });
     }
-    // A torch hands over a bomb too, but has its own popup and flame.
-    const bombUp = pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity) && num(b.torchSeq, 0) <= num(a.torchSeq, 0);
+    if (pr.round === nr.round && b.dead === true && a.dead !== true && num(a.koRange, 0) > 0 && num(b.koRange, 0) === 0) {
+      popup(p.x, p.y + 32, "STREAK LOST", STREAK_LOST_COLOR, fx, 1.2, 14, true); // below the ghost: the KO popups rise above it
+    }
+    const koUp = num(b.ko, 0) > num(a.ko, 0);
+    // A torch and a knockout hand over a bomb too, but have their own popups.
+    const bombUp = !koUp && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity) && num(b.torchSeq, 0) <= num(a.torchSeq, 0);
     if (bombUp) {
       popup(p.x, p.y - 52, "+1 BOMB", "#ffb02e", fx, 1.2, 18, true);
     }
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
     if (gain > 0) scoreFountain(p, gain, fx);
-    if (num(b.ko, 0) > num(a.ko, 0)) {
+    if (koUp) {
       popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
       if (mine) fx.sfx.play("coin");
+      const cells = num(b.koRange, 0) - num(a.koRange, 0);
+      if (cells > 0) popup(p.x, streakPopupY(p, b), `BLAST +${cells}`, STREAK_TEXT, fx, 2, 24, true, true);
+      else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, streakPopupY(p, b), "MAX BLAST", STREAK_TEXT, fx, 2, 24, true, true);
     }
-    if (num(b.chainSeq, 0) > num(a.chainSeq, 0) && num(b.chain, 0) >= 2) {
-      const bonus = num(b.bonus, 0);
-      popup(p.x, p.y - 34, bonus > 0 ? `${num(b.chain, 0)} chain +${bonus}%` : `${num(b.chain, 0)} chain`, playerColor(p.id), fx, 1.8, 22, true);
+    if (pr.round === nr.round && num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
+      chainBadge(num(b.chainCx, -1), num(b.chainCy, -1), num(b.chain, 0), fx);
     }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
-    // Above the "+N KO" and chain popups of the same moment; all of them rise at the same speed.
+    // Above the "+N KO" popup of the same moment; both rise at the same speed.
     const bounty = num(b.bountySeq, 0) > num(a.bountySeq, 0);
     if (bounty) {
       popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true);
@@ -1536,7 +1730,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     if (num(b.torchKoSeq, 0) > num(a.torchKoSeq, 0)) {
       // On top of whatever else pops up over this player right now.
-      const up = bounty || unhit ? 112 : bombUp ? 78 : 62;
+      const up = bounty || unhit ? 112 : 84;
       popup(p.x, p.y - up, `TORCH x${config.torchKoFactor} · CHAIN ${num(b.chain, 0)}`, TORCH_COLOR, fx, 1.8, 22, true);
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: TORCH_COLOR, speed: 230, life: 0.9, size: 4, drag: 2 });
       fx.particles.emit({ x: p.x, y: p.y, count: 15, color: TORCH_RING_COLOR, speed: 290, life: 0.9, size: 3, drag: 2 });
@@ -1558,7 +1752,7 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
     const w = players.find((p) => p.id === rd.winner);
     if (w) return { x: w.x, y: w.y, focus: w.id };
   }
-  const bombs = list.filter((e) => e.kind === "bomb");
+  const bombs = list.filter((e) => e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB); // the reactor just stands there
   if (bombs.length) {
     let best: Entity[] = [];
     for (const b of bombs) {
@@ -1604,6 +1798,16 @@ function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
     if (q) popups.splice(popups.indexOf(p), 1);
     else placed.push({ x: p.x * z, y: p.y * z - rise - (p.push ?? 0), w, t0: p.t0 });
   }
+  // The large ones that stay put ("BLAST +1", "REVENGE!"): the newest one wins its place.
+  const still = popups.filter((p) => p.top).sort((a, b) => b.t0 - a.t0);
+  const kept: Array<{ x: number; y: number; w: number }> = [];
+  for (const p of still) {
+    ctx.font = popupFont(p);
+    const w = ctx.measureText(p.text).width;
+    const x = p.x * z, y = p.y * z;
+    if (kept.some((q) => Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < POPUP_GAP)) popups.splice(popups.indexOf(p), 1);
+    else kept.push({ x, y, w });
+  }
 }
 
 /** Popups float up from where they happened and fade; `top` ones stay where they are and fade late. */
@@ -1631,6 +1835,142 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, top: boolean): void {
   }
 }
 
+/** Chain numbers: plain white, still, solid until they fade at the end. */
+function drawChainBadges(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  ctx.font = `bold ${config.chainBadgePx}px Geist, system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.fillStyle = "#ffffff";
+  for (const [key, b] of chainBadges) {
+    const left = config.chainBadgeSecs - (fx.time - b.t0);
+    if (left <= 0) { chainBadges.delete(key); continue; }
+    const s = fx.camera.worldToScreen(b.x, b.y);
+    ctx.globalAlpha = clamp(left / BADGE_FADE_SECS, 0, 1);
+    ctx.strokeText(String(b.n), s.x, s.y);
+    ctx.fillText(String(b.n), s.x, s.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** Fuse ticks as seconds to the nearest quarter: "2.0s", "1.75s", "1.5s". */
+function fuseText(ticks: number): string {
+  const quarters = Math.round((ticks / config.tickHz) * 4);
+  return `${(quarters / 4).toFixed(quarters % 2 === 0 ? 1 : 2)}s`;
+}
+
+const pressureBlast = (level: number) => Math.max(0, level - 1) * config.pressureRangeStep;
+
+/** What the centre-screen timer says. `digits` is null when no further step comes this round. */
+export function pressureTimer(level: number, fuseTicks: number, nextIn: number, ticksLeft: number): { digits: string | null; caption: string; sub: string | null; urgent: boolean } {
+  const blast = pressureBlast(level);
+  const now = `FUSE ${fuseText(fuseTicks)}${blast > 0 ? ` · BLAST +${blast}` : ""}`;
+  if (nextIn <= 0 || nextIn > ticksLeft) return { digits: null, caption: now, sub: null, urgent: false };
+  const secs = Math.ceil(nextIn / config.tickHz);
+  return {
+    digits: secs >= 60 ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : String(secs),
+    caption: level > 0 ? now : "SHORT FUSES IN",
+    sub: level > 0 ? "NEXT STEP" : null,
+    urgent: secs <= PRESSURE_URGENT_SECS,
+  };
+}
+
+/** The font size at which `text` is at most `maxW` wide, `px` if it already is. */
+function fitPx(ctx: CanvasRenderingContext2D, text: string, px: number, maxW: number): number {
+  ctx.font = `bold ${px}px Geist, system-ui, sans-serif`;
+  const w = ctx.measureText(text).width;
+  return w > maxW ? Math.max(1, Math.floor((px * maxW) / w)) : px;
+}
+
+/** One centred, outlined line; shrunk to fit the screen. */
+function centreText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, px: number, maxW: number, color: string, alpha: number): void {
+  ctx.font = `bold ${fitPx(ctx, text, px, maxW)}px Geist, system-ui, sans-serif`;
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.lineJoin = "round";
+  ctx.lineWidth = px > 30 ? 5 : 3;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
+const pressurePx = (W: number, H: number) => Math.round(config.pressureTimerPx * (W < 700 || H < 500 ? 2 / 3 : 1));
+
+/**
+ * Announces a new pressure level for a moment. Never in the middle of the screen: that is where the player is.
+ * `area` is the free part of the upper screen: centred on x, at most maxW wide, between top and bottom, best around y.
+ */
+function drawPressureNews(ctx: CanvasRenderingContext2D, rd: RoundData, fx: Fx, area: { x: number; maxW: number; top: number; bottom: number; y: number }): void {
+  const age = fx.time - pressureStart;
+  if (!(rd.level > 0) || typeof rd.fuse !== "number" || age < 0 || age >= config.pressureFlashSeconds) return;
+  const W = fx.camera.viewW, H = fx.camera.viewH;
+  const bottom = Math.min(area.bottom, H / 2 - pressurePx(W, H) * 0.5 - 20); // above the centre timer's caption
+  const alpha = PRESSURE_NEWS_ALPHA * clamp((config.pressureFlashSeconds - age) / PRESSURE_FADE_SECS, 0, 1);
+  const blast = pressureBlast(rd.level);
+  const fuse = fuseText(rd.fuse);
+  const head = rd.level === 1 ? "SHORT FUSES!" : `FUSE ${fuse}`;
+  const more = blast > 0 ? `BLAST +${blast}` : fuse;
+  const oneLine = H < 500; // no height for two
+  const text = oneLine ? `${head} ${more}` : head;
+  const fit = fitPx(ctx, text, oneLine ? 28 : Math.round(pressurePx(W, H) * 0.7), area.maxW);
+  const size = oneLine ? fit : Math.max(24, Math.min(fit, Math.floor((bottom - area.top) / 1.7))); // two lines in the height there is
+  const height = size * (oneLine ? 1 : 1.7);
+  const y = Math.max(area.top + size / 2, area.y);
+  if (y - size / 2 + height > bottom) return; // no room: the centre timer's caption still names the level
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  centreText(ctx, text, area.x, y, size, area.maxW, PRESSURE_COLOR, alpha);
+  if (!oneLine) centreText(ctx, more, area.x, y + size * 0.9, Math.round(size * 0.6), area.maxW, "#ffffff", alpha);
+  ctx.restore();
+}
+
+/** Fuse pressure in the middle of the screen: a see-through countdown to the next step. */
+function drawPressureTimer(ctx: CanvasRenderingContext2D, rd: Record<string, unknown>, fx: Fx): void {
+  if (rd.phase !== "play" || typeof rd.level !== "number" || typeof rd.fuse !== "number" || typeof rd.nextIn !== "number") return;
+  const { level, fuse, nextIn } = rd as unknown as RoundData;
+  const W = fx.camera.viewW, H = fx.camera.viewH;
+  // The middle of the arena, which on wide screens has the HUD column to its left.
+  const wide = wideLayout(W, H);
+  const x = wide ? fx.camera.worldToScreen(scene.width / 2, 0).x : W / 2, y = H / 2;
+  const maxW = wide ? scene.width * fx.camera.zoom - 16 : W - 32;
+  const px = pressurePx(W, H);
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  const t = pressureTimer(level, fuse, nextIn, num(rd.ticksLeft, 0));
+  const small = 0.45;
+  if (t.digits === null) {
+    if (level > 0) centreText(ctx, t.caption, x, y, 18, maxW, "#ffffff", small);
+    ctx.restore();
+    return;
+  }
+  const hole = !t.urgent && (latest[REACTOR_ID] !== undefined || num(rd.reactorIn, 0) > 0);
+  if (hole) {
+    // The calm digits stay off the reactor, or its respawn marker: both sit in the middle of the arena.
+    const s = fx.camera.worldToScreen(centre(REACTOR_CX), centre(REACTOR_CY));
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    ctx.arc(s.x, s.y, (REACTOR_R + 4) * fx.camera.zoom, 0, Math.PI * 2);
+    ctx.clip("evenodd");
+  }
+  let size = px, alpha: number = config.pressureTimerAlpha;
+  if (t.urgent) {
+    // One beat per second, strongest when the number changes.
+    const left = nextIn / config.tickHz - (fx.time - latestAt);
+    const beat = (1 - (Math.ceil(left) - left)) ** 2;
+    size = Math.round(px * (1 + 0.12 * beat));
+    alpha = 0.4 + 0.2 * beat; // never as faint as the calm digits: red gets lost on brick
+  }
+  centreText(ctx, t.digits, x, y, size, maxW, t.urgent ? PRESSURE_URGENT_COLOR : "#ffffff", alpha);
+  centreText(ctx, t.caption, x, y - px * 0.5 - 8, 18, maxW, "#ffffff", small);
+  if (t.sub) centreText(ctx, t.sub, x, y + px * 0.5 + 6, 16, maxW, "#ffffff", small);
+  ctx.restore();
+}
+
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = fx.camera.viewW;
   const H = fx.camera.viewH;
@@ -1652,9 +1992,22 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillStyle = "#ffd54a";
     ctx.fillRect(0, 0, W, H);
   }
+  drawPressureTimer(ctx, rd, fx); // under popups, chain numbers and the rest of the HUD
+  ctx.globalAlpha = 1;
+  for (const range of reactorMarks) {
+    const s = fx.camera.worldToScreen(centre(REACTOR_CX), centre(REACTOR_CY));
+    reactorNumber(ctx, range, s.x, s.y, REACTOR_NUMBER_PX * fx.camera.zoom);
+  }
+  reactorMarks.length = 0;
 
   for (let i = popups.length - 1; i >= 0; i--) if (fx.time - popups[i].t0 > (popups[i].life ?? 1.4)) popups.splice(i, 1);
   declutterPopups(ctx, fx);
+  ctx.globalAlpha = 1;
+  for (const m of streakMarks) {
+    const s = fx.camera.worldToScreen(m.x, m.y);
+    drawStreakPips(ctx, s.x, s.y, m.n, fx.camera.zoom);
+  }
+  streakMarks.length = 0;
   drawPopups(ctx, fx, false);
   // Over the other popups: the bombs of the armed ghosts, then "REVENGE!".
   ctx.globalAlpha = 1;
@@ -1668,6 +2021,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
   ghostMarks.length = 0;
   drawPopups(ctx, fx, true);
+  drawChainBadges(ctx, fx);
   ctx.globalAlpha = 1;
 
   // Timer + own knockouts: top centre (below the host's status line on narrow screens).
@@ -1714,6 +2068,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     boardBottom = by + bh;
   }
 
+  let besideTop = py + timerH + 4; // first free y to the right of a narrow screen's scoreboard
   // On wide screens the arena has no HUD above it: whatever is centered over it starts at the top.
   const midX = wide ? fx.camera.worldToScreen(scene.width / 2, 0).x : W / 2;
   let hudBottom = wide ? py : Math.max(py + timerH, narrow ? boardBottom : 0);
@@ -1744,6 +2099,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
           w = ctx.measureText(text).width + 24;
         }
         x = Math.min(Math.max(x, boardRight + 6 + w / 2), W - 4 - w / 2);
+        besideTop = y + (size + 10) / 2 + 4;
       }
     }
     const h = size + 10;
@@ -1755,7 +2111,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
 
   // Knocked out: a slim banner under the rest of the HUD, so the ghost stays in view while its player steers it.
   ctx.textAlign = "center";
-  if (me && play && dataOf(me).dead === true) {
+  const knockedOut = me !== undefined && play && dataOf(me).dead === true;
+  if (me && knockedOut) {
     const by = str(dataOf(me).killer, "");
     const left = Math.max(1, Math.ceil(num(dataOf(me).respawn, 0) / config.tickHz));
     const armed = num(dataOf(me).revenge, 0) > 0;
@@ -1774,6 +2131,22 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.font = infoFont;
     ctx.fillStyle = "#ffb0b0";
     ctx.fillText(info, midX, y + 12, bw - 16);
+  }
+
+  if (live) {
+    if (narrow && boardBottom > 0) {
+      // Under the scoreboard is the arena already; to its right is room.
+      const left = boardRight + 8, right = W - 8;
+      const bottom = knockedOut ? hudBottom + 4 : H * 0.4;
+      drawPressureNews(ctx, live, fx, { x: (left + right) / 2, maxW: right - left, top: besideTop, bottom, y: (besideTop + boardBottom) / 2 - 8 });
+    } else if (wide) {
+      const top = hudBottom + (knockedOut ? 54 : 4);
+      drawPressureNews(ctx, live, fx, { x: midX, maxW: scene.width * fx.camera.zoom - 16, top, bottom: H * 0.4, y: H * 0.22 });
+    } else {
+      const top = hudBottom + (knockedOut ? 54 : 4);
+      const maxW = boardBottom > 0 ? W - 2 * (boardRight + 8) : W - 32; // clear of the scoreboard at the left
+      drawPressureNews(ctx, live, fx, { x: W / 2, maxW, top, bottom: H * 0.4, y: H * 0.22 });
+    }
   }
 
   // Results: the round's table.

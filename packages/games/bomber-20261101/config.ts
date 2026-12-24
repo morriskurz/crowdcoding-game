@@ -46,6 +46,7 @@ export const config = {
   // Knockouts
   respawnTicks: 45, // 3 s as a ghost before respawning
   protectTicks: 30, // 2 s of blinking protection after a (re)spawn
+  koRangeMax: 5, // a credited knockout adds 1 cell of blast range up to this many cells; the cells earned this way are lost on the scorer's own knockout
 
   // Revenge bomb (a knocked-out player's ghost may drop one)
   revengeWindowTicks: 45, // a ghost may place its revenge bomb within 3 s of the knockout
@@ -53,11 +54,20 @@ export const config = {
   revengeRange: 0, // blast arm length in cells: 0 = only the bomb's own tile
   ghostSpeed: 6, // px per tick a ghost drifts (over bricks and water too)
 
-  // Crown
-  crownTicks: 75, // ticks the leader's gold crown lasts (5 s)
+  // Reactor bomb (neutral, sits on the centre cell)
+  reactorRange: 2, // blast arm length in cells when a reactor appears
+  reactorGrowTicks: 180, // every 12 s its range grows by 1
+  reactorMaxRange: 6, // it never grows past this
+  reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
+
+  // Chain multiplier
   chainMultMinChain: 3, // bombs in a chain needed to earn the score multiplier
   chainMultTicks: 150, // multiplier lasts 10 s
   chainMultFactor: 1.5, // score factor on knockouts while active
+
+  // Chain badge
+  chainBadgeSecs: 3, // seconds the white chain-count number stays over the cell of a chain's first bomb
+  chainBadgePx: 32, // px font size of that number
 
   // Chain leader (red ring)
   leaderBountyPoints: 5, // extra score for the player who knocks out the chain leader
@@ -81,6 +91,17 @@ export const config = {
   sinkWarnTicks: 45, // the ring flashes a warning for the last 3 s before it sinks
   sinkMaxRings: 3, // rings that can sink per round (a 7 x 5 core island always remains)
   shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away
+
+  // Fuse pressure
+  pressureStartSeconds: 90, // seconds into a round when fuse pressure starts (level 1)
+  pressureStepSeconds: 20, // every this many seconds after the start the level rises by 1
+  pressureFuseSeconds: 2, // fuse of every bomb at level 1
+  pressureFuseStepSeconds: 0.25, // fuse lost per further level
+  pressureFuseMinSeconds: 0.5, // fuse never gets shorter than this
+  pressureRangeStep: 1, // extra blast cells per level above 1 (level 1 adds none)
+  pressureTimerPx: 96, // font size of the centre-screen timer digits
+  pressureTimerAlpha: 0.28, // opacity of the centre-screen timer (see-through so play stays visible)
+  pressureFlashSeconds: 1.5, // how long the centre timer shows the "new level" announcement at full opacity
 
   // Round loop
   roundSeconds: 180,
