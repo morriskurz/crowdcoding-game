@@ -92,5 +92,27 @@
         "minutes": 2.2
       }
     ]
+  },
+  {
+    "id": "t6",
+    "title": "rules: bot ghosts drop the revenge bomb at once when a rival is on or next to their cell + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 12,
+    "done": false
+  },
+  {
+    "id": "t7",
+    "title": "assets: bigger bomb-shaped marker on armed ghosts, drawn above popups",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 10,
+    "done": false
   }
 ]
