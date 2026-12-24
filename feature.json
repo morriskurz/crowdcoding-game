@@ -1,9 +1,9 @@
 {
-  "id": "43",
-  "spec": "When a player is knocked out, every bomb they still hold detonates after 0.25s; each detonation adds +1 to the starter's chain at full radius, making hoarded bombs a liability.",
+  "id": "44",
+  "spec": "The chain leader's bomb is marked. Knocking that player out transfers half their chain count (rounded down, min 1) to the killer and resets the leader to 0.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/43-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T06:35:47.998Z"
+  "branch": "f/44-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T07:05:35.548Z"
 }

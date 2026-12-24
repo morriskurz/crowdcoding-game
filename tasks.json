@@ -1,96 +1,24 @@
 [
   {
     "id": "t1",
-    "title": "config: spill bomb fuse (0.25 s)",
+    "title": "rules: leader knockout hands half the leader's chain to the killer + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 5,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
+    "estMin": 15,
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: a knocked-out player's unused bombs spill and blast after 0.25 s, +1 chain each for the scorer + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 20,
-    "actualMin": 4.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.4
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "assets: draw spilled bombs in the victim's colour, flashing fast + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 2.9,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.9
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "rules: mark blasts of spilled bombs with the victim's id + test",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 10,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
-  },
-  {
-    "id": "t5",
-    "title": "assets: spill blast in the victim's colour over the fire, SPILL +N popup, readable warning ring + tests",
+    "title": "assets: red mark on the leader's bombs, chain-stolen popup + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 4.8,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.8
-      }
-    ]
+    "done": false
   }
 ]
