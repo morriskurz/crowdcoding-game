@@ -23,6 +23,8 @@ export const config = {
   extraBombTicks: 300, // 20 s after a player's bomb blasts they earn one more bomb, kept until the round ends
   maxBombsHeld: 2, // a player never holds more bombs than this
   blastTicks: 8, // how long a blast burns (and kills) after it goes off
+  bombSlideTicksPerCell: 15, // a placed bomb slides one cell per second in the direction its placer faced
+  bombSlideTicks: 45, // it slides for 3 s (its whole fuse), unless a wall, brick, bomb or player stops it first
 
   // Pickups dropped by broken bricks
   pickupChance: 0.12,

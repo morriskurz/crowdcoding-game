@@ -1,87 +1,50 @@
 {
-  "intent": "A knocked-out player is no longer a helpless spectator: for the 3 s they are a ghost they can drift over the arena and drop one small revenge bomb that burns only its own tile. Anyone it knocks out is credited to the rival who knocked the ghost out.",
+  "intent": "A bomb no longer stays where it was dropped: it glides away from the bomber in the direction the bomber faces, one tile per second for its 3 s fuse, and stops early at a wall, brick, other bomb or player. Players can now send bombs down corridors at rivals and must dodge bombs that travel.",
   "accept": [
-    "A knocked-out player can move as a ghost and place exactly one revenge bomb with the action button before respawning (within 3 s of the knockout); a second press places nothing",
-    "The revenge bomb's blast covers only its own tile (no arms) and knocks out an unprotected player standing on it",
-    "A knockout by a revenge bomb raises the knockout count and score of the player who knocked the ghost out, not the ghost's (tested in rules.test.ts)",
-    "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
-    "Bots use the revenge bomb: in the after clip at least one ghost places one"
+    "A bomb dropped by a player facing an open corridor ends 3 cells further in that direction when it blasts (test in rules.test.ts)",
+    "A sliding bomb stops for good in front of a wall, brick, other bomb or a living player and blasts from the cell where it stopped (tests)",
+    "Knockouts and chain length are still credited to the player whose bomb started the chain, wherever the bombs slid to (test)",
+    "In the after clip bombs are seen gliding along corridors with a visible motion trail, away from the player who dropped them",
+    "Bots still play sensibly: they keep dropping bombs and do not mostly blow themselves up on their own sliding bombs"
   ],
   "rounds": [
     {
-      "verdict": "fix",
-      "score": 3,
-      "playerImpact": true,
-      "visible": false,
-      "criteria": [
-        {
-          "text": "A knocked-out player can move as a ghost and place exactly one revenge bomb with the action button before respawning (within 3 s of the knockout); a second press places nothing",
-          "met": true,
-          "evidence": "rules.ts moveGhost/dropRevengeBomb; rules.test.ts 'a ghost drifts at ghostSpeed...' and 'a fresh press places exactly one'; all 176 tests pass"
-        },
-        {
-          "text": "The revenge bomb's blast covers only its own tile (no arms) and knocks out an unprotected player standing on it",
-          "met": true,
-          "evidence": "config revengeRange 0; rules.test.ts 'burns only its own cell, without a shockwave, and the ghost's killer scores'"
-        },
-        {
-          "text": "A knockout by a revenge bomb raises the knockout count and score of the player who knocked the ghost out, not the ghost's (tested in rules.test.ts)",
-          "met": true,
-          "evidence": "rules.test.ts 'burns only its own cell...' asserts killer k gains ko and score 1, ghost g stays 0"
-        },
-        {
-          "text": "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
-          "met": false,
-          "evidence": "Only the armed ghost shows, in the last ~0.6 s of after/video.mp4: purple bot2 with a ~7px skull icon, partly behind the '+5 LEADER KO!' popup. No revenge bomb or purple blast appears anywhere in the clip; shot-1..3 match before"
-        },
-        {
-          "text": "Bots use the revenge bomb: in the after clip at least one ghost places one",
-          "met": false,
-          "evidence": "after/video.mp4 (12 s): the one knockout with a visible ghost (bot2) happens at about 11.3 s and the clip ends with the marker still shown, so no ghost places a bomb. The full-round test proves bots do it, not in this clip"
-        }
-      ],
-      "findings": [
-        "No revenge bomb or blast in the 12 s after clip: bot2 is knocked out at about tick 170 of 180 next to bot6, and ghostBotInput in rules.ts waits for a still/trapped target or the last 10 ticks of 45. Make ghost bots drop on the first legal tick with a rival on or next to their cell, so the purple bomb (and ideally its blast) lands before the clip ends; then preview again and check the frames after ",
-        "Armed-ghost marker is too small for a phone: in assets.ts raise REVENGE_ICON_R from 7 to about 12 and draw it as a recognisable bomb (fuse and spark), kept readable over the KO popups"
-      ],
-      "packagesTree": "cd6a9592ee8c9bc3b0f59c4fdfdbe6a2931170f5+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T00:31:06.279Z"
-    },
-    {
       "verdict": "pass",
-      "score": 3,
+      "score": 4,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "A knocked-out player can move as a ghost and place exactly one revenge bomb with the action button before respawning (within 3 s of the knockout); a second press places nothing",
+          "text": "A bomb dropped by a player facing an open corridor ends 3 cells further in that direction when it blasts (test in rules.test.ts)",
           "met": true,
-          "evidence": "rules.ts moveGhost/dropRevengeBomb; rules.test.ts ghost drift and 'a fresh press places exactly one'; game tests 178/178 pass"
+          "evidence": "rules.test.ts:232 'slides a cell per second in all four directions and blasts 3 cells further at its normal time'; 197/197 tests pass"
         },
         {
-          "text": "The revenge bomb's blast covers only its own tile (no arms) and knocks out an unprotected player standing on it",
+          "text": "A sliding bomb stops for good in front of a wall, brick, other bomb or a living player and blasts from the cell where it stopped (tests)",
           "met": true,
-          "evidence": "config revengeRange 0; rules.test.ts 'burns only its own cell, without a shockwave, and the ghost's killer scores'"
+          "evidence": "rules.test.ts:254 'stops for good at a wall, water, brick, bomb or living player, and blasts from there'; slideBombs in rules.ts"
         },
         {
-          "text": "A knockout by a revenge bomb raises the knockout count and score of the player who knocked the ghost out, not the ghost's (tested in rules.test.ts)",
+          "text": "Knockouts and chain length are still credited to the player whose bomb started the chain, wherever the bombs slid to (test)",
           "met": true,
-          "evidence": "rules.test.ts 'burns only its own cell...' asserts the killer gains ko and score, the ghost stays 0"
+          "evidence": "rules.test.ts:318 and :339 cover chains formed by sliding, credited to the first bomb's owner"
         },
         {
-          "text": "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
+          "text": "In the after clip bombs are seen gliding along corridors with a visible motion trail, away from the player who dropped them",
           "met": true,
-          "evidence": "after/video.mp4 last second: purple skull bomb over ghost bot2, then a purple skull bomb on a lit tile with 'REVENGE!'. The blast falls after the clip's end; assets.ts drawRevengeBlast and assets.test.ts 'draws the revenge blast in purple, the normal one in orange' prove its look"
+          "evidence": "after/video.mp4 about 7.4-9 s: bot8's bomb glides down the corridor away from bot8 with speed streaks and a chevron; after/shot-3 shows another sliding bomb with streaks at the left"
         },
         {
-          "text": "Bots use the revenge bomb: in the after clip at least one ghost places one",
+          "text": "Bots still play sensibly: they keep dropping bombs and do not mostly blow themselves up on their own sliding bombs",
           "met": true,
-          "evidence": "after/video.mp4 final ~0.4 s: ghost bot2 places a revenge bomb next to bot6, 'REVENGE!' popup"
+          "evidence": "rules.test.ts bot test passes; 6-seed 90 s sim: 1422 bombs after vs 1301 before, deaths without a rival killer 146/632 after vs 137/590 before (23% both)"
         }
       ],
-      "findings": [],
-      "packagesTree": "7f676792ecbbe095be044b4920f0c0061ea95b79+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T00:40:30.930Z"
+      "findings": [
+        "Non-blocking: in a 6-seed bot sim 71% of bombs never leave their cell and only 12% travel all 3 cells (bricks, and botInput's aim() in rules.ts turning bots to a closed cell). If a later round wants the slide to show more, make bots prefer drops that slide."
+      ],
+      "packagesTree": "6c5eb0de0b3424112c0cf955c315dd80cafe5a6e+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T01:15:34.397Z"
     }
   ]
 }
