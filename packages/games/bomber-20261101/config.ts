@@ -54,6 +54,9 @@ export const config = {
   revengeRange: 0, // blast arm length in cells: 0 = only the bomb's own tile
   ghostSpeed: 6, // px per tick a ghost drifts (over bricks and water too)
 
+  // Spilled bombs (a knocked-out player's unused bombs fall where they were hit)
+  spillFuseTicks: 4, // 0.25 s: a spilled bomb blasts this long after the knockout
+
   // Reactor bomb (neutral, sits on the centre cell)
   reactorRange: 2, // blast arm length in cells when a reactor appears
   reactorGrowTicks: 180, // every 12 s its range grows by 1

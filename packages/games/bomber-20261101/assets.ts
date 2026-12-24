@@ -1,7 +1,7 @@
 import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, isNarrow, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -37,6 +37,13 @@ const REVENGE_RING_GAP_LEAD = 14;
 const REVENGE_ICON_R = 12; // the bomb over the head of a ghost that still has one
 const REVENGE_FUSE_H = 15; // its fuse and spark reach this far above the body
 const REVENGE_SPARK = "#ffd21f";
+const SPILL_DARK = "#0b0e14"; // backing and edges: spilled bombs and their blasts lie in the fire of the knockout
+const SPILL_HOT = "#ff2a12"; // the rim of its body on a flash
+const SPILL_RING_R = C * 0.95; // px, the ring on a full fuse
+const SPILL_FLASHES = 14; // per second
+const SPILL_HALF_W = C * 0.36; // px, half the width of the blast's cross
+const SPILL_GLOW_SECS = 0.6; // its cross and shockwave last this long; the blast itself is gone a little sooner
+const SPILL_TEXT_LIFT = 30; // screen px: "SPILL +N" stays this far over the "+1 name" popup of the same knockout
 const TRAIL_GAP = 3; // px between a sliding bomb and its speed streaks
 const TRAIL_LEN = 28; // px, the middle streak at its longest
 const GUIDE_ALPHA = 0.32; // the local player's "a bomb would slide here" marks
@@ -66,15 +73,21 @@ type Ents = Record<string, Entity>;
 
 // Client-only effect state, fed by snapshots (never game state).
 let latest: Ents = {};
-interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; top?: boolean; push?: number }
+interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; layer?: Layer; lift?: number; push?: number }
+type Layer = "top" | "spill"; // `top` popups stay put, over the ghost markers and the rising ones; `spill` ones rise, over everything in the arena
 const POPUP_RISE = 28; // px per second
 const popupFont = (p: Popup): string => `bold ${p.size ?? 17}px Geist, system-ui, sans-serif`;
-const popups: Popup[] = []; // a `top` popup stays put, over the ghost markers and all other popups
+const popups: Popup[] = [];
+interface SpillBlast { x: number; y: number; up: number; down: number; left: number; right: number; color: string }
+const spillGlows = new Map<string, SpillBlast & { t0: number; shown: boolean }>(); // by blast id; outlives the blast. Starts when the blast is first drawn: entities lag behind the snapshots
+const spillBlastMarks: Array<{ blast: SpillBlast; t: number }> = []; // spill blasts of this frame without a glow (seen only after joining), t = 0..1
+const spillBombMarks: Entity[] = []; // spilled bombs of this frame; the overlay draws them and their blasts over fire, ghosts and chain numbers
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles and popups
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
 const reactorMarks: number[] = []; // range of the reactor drawn this frame; the overlay puts the number over the pressure timer
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
-let leader: string | null = null;
+let leader: string | null = null; // the spectator camera's top scorer
+let chainLeadId: string | null = null; // the chain leader (the bounty target), from the last snapshot: their bombs carry a red mark
 let flashStart = -Infinity;
 let pressureStart = -Infinity; // fx.time when the fuse pressure level last rose
 const chainHits: Array<{ killer: string; t: number }> = []; // recent chain knockouts: 5 within a second flash the screen
@@ -1107,6 +1120,32 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.arc(tipX, tipY, 2 + flick, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+  if (chainLeadId !== null && str(d.owner, "") === chainLeadId) drawLeaderBombMark(ctx, e.x, e.y, r, fx.time);
+}
+
+/** Red crosshair on a bomb of the chain leader: a ring just outside the body and four ticks pointing in. */
+function drawLeaderBombMark(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, time: number): void {
+  const ringR = r + 4 + Math.sin(time * Math.PI * 3); // beats with the leader's own ring
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([]);
+  ctx.lineCap = "butt";
+  // Dark below, red on top: the late fuse glows red as well.
+  for (const [color, width, extra] of [["#0b0e14", 6, 1.5], [LEADER_COLOR, 3, 0]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(x, y, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const from = ringR + 4 + extra, to = ringR - 8 - extra;
+      ctx.moveTo(x + dx * from, y + dy * from);
+      ctx.lineTo(x + dx * to, y + dy * to);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /** How far the reactor is on its way to the next +1 (0..1); a full ring once it has its maximum range. */
@@ -1285,6 +1324,156 @@ function drawRevengeBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void
   ctx.fill();
   ctx.stroke();
   drawSkull(ctx, e.x, e.y, r);
+  ctx.restore();
+}
+
+/** Size of a spilled bomb, in bomb radii: swells as the fuse runs out. */
+export function spillScale(fuse: number, fuseMax: number): number {
+  return 1.3 - 0.15 * clamp(fuse / Math.max(1, fuseMax), 0, 1);
+}
+
+/** Radius (px) of the warning ring around a spilled bomb of radius `r`: closes onto the swollen bomb at fuse 0. */
+export function spillRing(fuse: number, fuseMax: number, r: number = C * 0.38): number {
+  const end = r * spillScale(0, fuseMax);
+  return end + (SPILL_RING_R - end) * clamp(fuse / Math.max(1, fuseMax), 0, 1);
+}
+
+/** A bomb a knocked-out player spilled: in their colour with a white rim, flashing hot, inside a closing white ring. */
+function drawSpillBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const d = dataOf(e);
+  const fuseMax = Math.max(1, num(d.fuseMax, config.spillFuseTicks));
+  const fuse = num(d.fuse, fuseMax);
+  const r = e.r * spillScale(fuse, fuseMax);
+  const owner = str(d.owner, "");
+  const hot = (fx.time * SPILL_FLASHES) % 1 >= 0.5;
+  const circle = (radius: number) => {
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, radius, 0, Math.PI * 2);
+  };
+  ctx.save();
+  ctx.globalAlpha = 0.6;
+  ctx.fillStyle = SPILL_DARK;
+  circle(SPILL_RING_R + 4);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  const ring = spillRing(fuse, fuseMax, e.r);
+  ctx.strokeStyle = spillColor(owner);
+  ctx.lineWidth = 3;
+  circle(Math.max(0, ring - 4));
+  ctx.stroke();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 5;
+  circle(ring);
+  ctx.stroke();
+  if (hot) {
+    const g = ctx.createRadialGradient(e.x, e.y, r * 0.35, e.x, e.y, r);
+    g.addColorStop(0, "#ffffff");
+    g.addColorStop(1, SPILL_HOT);
+    ctx.fillStyle = g;
+  } else ctx.fillStyle = owner ? playerColor(owner) : "#1f2638";
+  ctx.lineWidth = 4;
+  circle(r);
+  ctx.fill();
+  ctx.stroke();
+  // The cap: still a bomb, not a ball.
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(e.x + r * 0.35, e.y - r * 1.2, r * 0.5, r * 0.4);
+  ctx.restore();
+}
+
+/** The colour of everything a knocked-out player spills. */
+function spillColor(victim: string): string {
+  return victim ? playerColor(victim) : "#ffffff";
+}
+
+function spillBlastOf(e: Entity): SpillBlast {
+  const d = dataOf(e);
+  return { x: e.x, y: e.y, up: num(d.up, 0), down: num(d.down, 0), left: num(d.left, 0), right: num(d.right, 0), color: spillColor(str(d.spill, "")) };
+}
+
+/** Leaves a spilled bomb's blast to the overlay. */
+function markSpillBlast(e: Entity, fx: Fx): void {
+  const glow = spillGlows.get(e.id);
+  if (!glow) spillBlastMarks.push({ blast: spillBlastOf(e), t: 1 - clamp(num(dataOf(e).ticksLeft, 0) / config.blastTicks, 0, 1) });
+  else if (!glow.shown) {
+    glow.shown = true;
+    glow.t0 = fx.time;
+  }
+}
+
+/** The outline of a blast's cross, all four arms in one path. */
+function crossPath(ctx: CanvasRenderingContext2D, b: SpillBlast): void {
+  const w = SPILL_HALF_W;
+  const x0 = b.x - b.left * C - w, x1 = b.x + b.right * C + w, y0 = b.y - b.up * C - w, y1 = b.y + b.down * C + w;
+  ctx.beginPath();
+  ctx.moveTo(b.x - w, y0);
+  for (const [x, y] of [
+    [b.x + w, y0], [b.x + w, b.y - w], [x1, b.y - w], [x1, b.y + w], [b.x + w, b.y + w], [b.x + w, y1],
+    [b.x - w, y1], [b.x - w, b.y + w], [x0, b.y + w], [x0, b.y - w], [b.x - w, b.y - w],
+  ] as const) ctx.lineTo(x, y);
+  ctx.closePath();
+}
+
+/**
+ * Blasts of spilled bombs, each at its time `t` (0..1): a white-hot cross with a thick outline in the victim's colour and
+ * a shockwave in that colour. The white goes first, so the players under it show again. Layer by layer, not blast by
+ * blast: the bombs of one victim go off side by side, and no cross may hide the outline of the next.
+ */
+function drawSpillBlasts(ctx: CanvasRenderingContext2D, list: ReadonlyArray<{ blast: SpillBlast; t: number }>): void {
+  ctx.save();
+  ctx.lineJoin = "round";
+  const line = (t: number) => clamp((1 - t) * 3, 0, 1); // solid until late: it has to stand out from fire
+  for (const { blast, t } of list) {
+    ctx.globalAlpha = 0.75 * line(t);
+    ctx.strokeStyle = SPILL_DARK;
+    ctx.lineWidth = 11;
+    crossPath(ctx, blast);
+    ctx.stroke();
+  }
+  for (const { blast, t } of list) {
+    ctx.globalAlpha = clamp((0.75 - t) / 0.4, 0, 1);
+    ctx.fillStyle = "#ffffff";
+    crossPath(ctx, blast);
+    ctx.fill();
+  }
+  for (const { blast, t } of list) {
+    ctx.globalAlpha = line(t);
+    ctx.strokeStyle = blast.color;
+    ctx.lineWidth = 5;
+    crossPath(ctx, blast);
+    ctx.stroke();
+  }
+  for (const { blast, t } of list.slice(-3)) { // the newest: more shockwaves at once hide the arena
+    const end = (Math.max(blast.up, blast.down, blast.left, blast.right) + 1.2) * C; // past the tips
+    const radius = C * 0.5 + (end - C * 0.5) * (1 - (1 - t) ** 2);
+    for (const [color, w, alpha] of [[SPILL_DARK, 9, 0.6], [blast.color, 5, 1]] as const) {
+      ctx.globalAlpha = alpha * line(t);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.arc(blast.x, blast.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/** Everything spilled, in arena coordinates over the finished frame: blasts, then bombs. */
+function drawSpills(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const blasts = spillBlastMarks.splice(0);
+  for (const [id, glow] of spillGlows) {
+    const t = (fx.time - glow.t0) / SPILL_GLOW_SECS;
+    if (t >= 1) spillGlows.delete(id);
+    else if (glow.shown) blasts.push({ blast: glow, t: Math.max(0, t) });
+  }
+  const bombs = spillBombMarks.splice(0);
+  if (!blasts.length && !bombs.length) return;
+  const origin = fx.camera.worldToScreen(0, 0);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(fx.camera.zoom, fx.camera.zoom);
+  if (blasts.length) drawSpillBlasts(ctx, blasts);
+  for (const e of bombs) drawSpillBomb(ctx, e, fx);
   ctx.restore();
 }
 
@@ -1478,9 +1667,11 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   else if (e.kind === "bomb") {
     if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
     else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
+    else if (dataOf(e).type === SPILL_BOMB) spillBombMarks.push(e);
     else drawBomb(ctx, e, fx);
   } else if (e.kind === "blast") {
     if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
+    else if (dataOf(e).spill !== undefined) markSpillBlast(e, fx);
     else drawBlast(ctx, e, fx);
   }
   else if (e.kind === "pickup") {
@@ -1504,9 +1695,24 @@ export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
 
 // --- snapshot effects ------------------------------------------------------------------------------------
 
-function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean, top?: boolean): void {
-  popups.push({ x, y, text, color, t0: fx.time, life, size, outline, top });
+function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean, layer?: Layer): void {
+  popups.push({ x, y, text, color, t0: fx.time, life, size, outline, layer });
   if (popups.length > 40) popups.shift();
+}
+
+/** "SPILL +N" over a knocked-out player whose `bombs` just fell; higher up when another one is already there. */
+function spillPopup(victim: Entity | undefined, bombs: readonly Entity[], color: string, fx: Fx): void {
+  const at = victim ?? bombs[0];
+  const x = centre(Math.floor(at.x / C)), y = centre(Math.floor(at.y / C)) - 48;
+  const near = popups.filter((p) => p.layer === "spill" && fx.time - p.t0 < 1 && Math.abs(p.x - x) < 4 * C && Math.abs(p.y - y) < C);
+  // Two at a time in one place: a third takes over from the oldest instead of growing a tower of texts.
+  let lift = SPILL_TEXT_LIFT + 32 * near.length;
+  if (near.length >= 2) {
+    lift = near[0].lift ?? lift;
+    popups.splice(popups.indexOf(near[0]), 1);
+  }
+  popup(x, y, `SPILL +${bombs.length}`, color, fx, 1.8, 28, true, "spill");
+  popups[popups.length - 1].lift = lift;
 }
 
 /** The bomb count of a finished chain, on the cell of its first bomb. */
@@ -1543,9 +1749,12 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latestAt = fx.time;
   for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
+  chainLeadId = null;
   for (const e of Object.values(next)) {
-    // A revenge bomb uses up none of the owner's, and the reactor has no owner.
-    if (e.kind !== "bomb" || dataOf(e).type === REVENGE_BOMB || dataOf(e).type === REACTOR_BOMB) continue;
+    if (e.kind === "player" && dataOf(e).lead === true) chainLeadId = e.id;
+    // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
+    const type = dataOf(e).type;
+    if (e.kind !== "bomb" || type === REVENGE_BOMB || type === REACTOR_BOMB || type === SPILL_BOMB) continue;
     const owner = str(dataOf(e).owner, "");
     liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
   }
@@ -1557,7 +1766,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (wEnt) fx.particles.emit({ x: wEnt.x, y: wEnt.y, count: 70, color: "#ffd54a", speed: 240, life: 1.3, size: 3, drag: 2 });
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; chainBadges.clear(); flashStart = -Infinity; pressureStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; chainBadges.clear(); spillGlows.clear(); flashStart = -Infinity; pressureStart = -Infinity; chainHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) pressureStart = fx.time;
 
   // Broken bricks: debris where a block turned into floor.
@@ -1570,8 +1779,15 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
   }
 
+  const spilled = new Map<string, Entity[]>(); // bombs that fell just now, by the player who held them
   for (const e of Object.values(next)) {
     if (prev[e.id]) continue;
+    if (e.kind === "bomb" && dataOf(e).type === SPILL_BOMB) {
+      const owner = str(dataOf(e).owner, "");
+      fx.particles.emit({ x: e.x, y: e.y, count: 12, color: owner ? playerColor(owner) : DUST_COLOR, speed: 190, life: 0.3, lifeJitter: 0.3, size: 4, drag: 3 });
+      spilled.set(owner, [...(spilled.get(owner) ?? []), e]);
+      continue; // it fell: nobody placed it, so no click
+    }
     if (e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
     if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
       fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
@@ -1587,6 +1803,14 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         fx.particles.emit({ x: e.x, y: e.y, count: 24, color: REVENGE_COLOR, speed: 130, life: 0.5, size: 4, drag: 3 });
         continue;
       }
+      if (d.spill !== undefined) {
+        const blast = spillBlastOf(e);
+        spillGlows.set(e.id, { ...blast, t0: fx.time, shown: false });
+        fx.sfx.play("explode", { volume: Math.min(1, 1.3 * vol), pitch: 0.55 }); // deeper than any other
+        fx.camera.shake(5 + 3 * vol, 0.3);
+        fx.particles.emit({ x: e.x, y: e.y, count: 30, color: blast.color, speed: 260, life: 0.6, size: 4, drag: 3 });
+        continue;
+      }
       fx.sfx.play("explode", { volume: vol, pitch: 0.9 + ((e.x + e.y) % 7) * 0.03 });
       if (vol > 0.6) fx.camera.shake(6 + 6 * vol, 0.35);
       fx.particles.emit({ x: e.x, y: e.y, count: 30, color: "#ffb238", speed: 220, life: 0.6, size: 4, drag: 3 });
@@ -1598,6 +1822,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       }
     }
   }
+
+  for (const [owner, bombs] of spilled) spillPopup(next[owner], bombs, spillColor(owner), fx);
 
   // A sliding bomb ran into something: dust at the side that hit. Not for one that was blocked before it moved,
   // nor for one about to go off anyway.
@@ -1705,8 +1931,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
       if (mine) fx.sfx.play("coin");
       const cells = num(b.koRange, 0) - num(a.koRange, 0);
-      if (cells > 0) popup(p.x, streakPopupY(p, b), `BLAST +${cells}`, STREAK_TEXT, fx, 2, 24, true, true);
-      else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, streakPopupY(p, b), "MAX BLAST", STREAK_TEXT, fx, 2, 24, true, true);
+      if (cells > 0) popup(p.x, streakPopupY(p, b), `BLAST +${cells}`, STREAK_TEXT, fx, 2, 24, true, "top");
+      else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, streakPopupY(p, b), "MAX BLAST", STREAK_TEXT, fx, 2, 24, true, "top");
     }
     if (pr.round === nr.round && num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
       chainBadge(num(b.chainCx, -1), num(b.chainCy, -1), num(b.chain, 0), fx);
@@ -1719,9 +1945,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
+    const steal = pr.round === nr.round && num(b.stealSeq, 0) > num(a.stealSeq, 0);
+    if (steal) popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true); // on top of the bounty
     if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
       // Under the bomb's tile: the popups of the knockout a moment ago are still rising above it.
-      popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, true);
+      popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, "top");
     }
     const unhit = num(b.unhitSeq, 0) > num(a.unhitSeq, 0);
     if (unhit) {
@@ -1730,7 +1958,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     if (num(b.torchKoSeq, 0) > num(a.torchKoSeq, 0)) {
       // On top of whatever else pops up over this player right now.
-      const up = bounty || unhit ? 112 : 84;
+      const up = steal ? 136 : bounty || unhit ? 112 : 84;
       popup(p.x, p.y - up, `TORCH x${config.torchKoFactor} · CHAIN ${num(b.chain, 0)}`, TORCH_COLOR, fx, 1.8, 22, true);
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: TORCH_COLOR, speed: 230, life: 0.9, size: 4, drag: 2 });
       fx.particles.emit({ x: p.x, y: p.y, count: 15, color: TORCH_RING_COLOR, speed: 290, life: 0.9, size: 3, drag: 2 });
@@ -1752,7 +1980,7 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
     const w = players.find((p) => p.id === rd.winner);
     if (w) return { x: w.x, y: w.y, focus: w.id };
   }
-  const bombs = list.filter((e) => e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB); // the reactor just stands there
+  const bombs = list.filter((e) => e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && dataOf(e).type !== SPILL_BOMB); // the reactor just stands there; a spilled bomb is gone before the camera arrives
   if (bombs.length) {
     let best: Entity[] = [];
     for (const b of bombs) {
@@ -1784,7 +2012,12 @@ const POPUP_MAX_PUSH = 80; // px a popup may move up to find a free place
 function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const z = fx.camera.zoom;
   const placed: Array<{ x: number; y: number; w: number; t0: number }> = [];
-  const order = popups.filter((p) => !p.top).sort((a, b) => b.t0 - a.t0 || b.y - a.y);
+  // "SPILL +N" keeps its place: rising popups that would run into it go.
+  for (const p of popups) if (p.layer === "spill") {
+    ctx.font = popupFont(p);
+    placed.push({ x: p.x * z, y: p.y * z - (fx.time - p.t0) * POPUP_RISE - (p.lift ?? 0), w: ctx.measureText(p.text).width, t0: -1 });
+  }
+  const order = popups.filter((p) => !p.layer).sort((a, b) => b.t0 - a.t0 || b.y - a.y);
   for (const p of order) {
     ctx.font = popupFont(p);
     const w = ctx.measureText(p.text).width;
@@ -1799,32 +2032,44 @@ function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
     else placed.push({ x: p.x * z, y: p.y * z - rise - (p.push ?? 0), w, t0: p.t0 });
   }
   // The large ones that stay put ("BLAST +1", "REVENGE!"): the newest one wins its place.
-  const still = popups.filter((p) => p.top).sort((a, b) => b.t0 - a.t0);
-  const kept: Array<{ x: number; y: number; w: number }> = [];
+  const still = popups.filter((p) => p.layer).sort((a, b) => b.t0 - a.t0);
+  const kept: Array<{ x: number; y: number; w: number; layer?: Layer }> = [];
   for (const p of still) {
     ctx.font = popupFont(p);
     const w = ctx.measureText(p.text).width;
-    const x = p.x * z, y = p.y * z;
-    if (kept.some((q) => Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < POPUP_GAP)) popups.splice(popups.indexOf(p), 1);
-    else kept.push({ x, y, w });
+    const x = p.x * z, y = p.y * z - (p.lift ?? 0);
+    if (kept.some((q) => q.layer === p.layer && Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < POPUP_GAP)) popups.splice(popups.indexOf(p), 1);
+    else kept.push({ x, y, w, layer: p.layer });
   }
 }
 
-/** Popups float up from where they happened and fade; `top` ones stay where they are and fade late. */
-function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, top: boolean): void {
+/** Top edge of the timer panel (58 px high): below the host's status line on narrow screens. */
+const timerTop = (fx: Fx) => (isNarrow(fx.camera.viewW, fx.camera.viewH) ? 62 : 8);
+
+/** Popups float up from where they happened and fade; `top` ones stay where they are; those of a layer fade late. */
+function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void {
   for (let i = popups.length - 1; i >= 0; i--) {
     const p = popups[i];
-    if ((p.top === true) !== top) continue;
+    if (p.layer !== layer) continue;
     const age = fx.time - p.t0;
     const left = 1 - age / (p.life ?? 1.4);
     const s = fx.camera.worldToScreen(p.x, p.y);
-    ctx.globalAlpha = clamp(top ? left * 2.5 : left, 0, 1);
-    const py = s.y - (top ? 0 : age * POPUP_RISE + (p.push ?? 0));
+    ctx.globalAlpha = clamp(layer ? left * 2.5 : left, 0, 1);
+    let py = s.y - (layer === "top" ? 0 : age * POPUP_RISE + (p.push ?? 0)) - (p.lift ?? 0);
+    if (layer === "spill") {
+      // Never under the timer and the sink countdown nor cut off at the side: it names what just happened.
+      const wide = wideLayout(fx.camera.viewW, fx.camera.viewH); // there the HUD is left of the arena
+      const free = Math.max(wide ? 0 : timerTop(fx) + 98, fx.camera.worldToScreen(0, C).y) + 16;
+      const lift = p.lift ?? 0;
+      if (s.y - lift < free + 28) py = fx.camera.worldToScreen(p.x, p.y + 48).y + 74 + (lift - SPILL_TEXT_LIFT) - age * 14; // top rows: under the bomb instead
+      const minX = (wide ? fx.camera.worldToScreen(0, 0).x : 0) + 72;
+      s.x = clamp(s.x, minX, Math.max(minX, fx.camera.viewW - 72));
+    }
     ctx.font = popupFont(p);
     if (p.outline) {
       ctx.lineJoin = "round";
-      ctx.lineWidth = top ? 6 : 5;
-      ctx.strokeStyle = top ? REVENGE_DARK : "rgba(0,0,0,0.85)";
+      ctx.lineWidth = layer ? 6 : 5;
+      ctx.strokeStyle = layer === "top" ? REVENGE_DARK : "rgba(0,0,0,0.85)";
       ctx.strokeText(p.text, s.x, py);
     } else {
       ctx.fillStyle = "rgba(0,0,0,0.6)";
@@ -2008,7 +2253,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawStreakPips(ctx, s.x, s.y, m.n, fx.camera.zoom);
   }
   streakMarks.length = 0;
-  drawPopups(ctx, fx, false);
+  drawPopups(ctx, fx);
   // Over the other popups: the bombs of the armed ghosts, then "REVENGE!".
   ctx.globalAlpha = 1;
   for (const m of ghostMarks) {
@@ -2020,14 +2265,16 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   ghostMarks.length = 0;
-  drawPopups(ctx, fx, true);
+  drawPopups(ctx, fx, "top");
   drawChainBadges(ctx, fx);
+  drawSpills(ctx, fx);
+  drawPopups(ctx, fx, "spill");
   ctx.globalAlpha = 1;
 
   // Timer + own knockouts: top centre (below the host's status line on narrow screens).
   const narrow = isNarrow(W, H);
   const wide = wideLayout(W, H);
-  const py = narrow ? 62 : 8;
+  const py = timerTop(fx);
   const play = rd.phase !== "results";
   const secs = Math.max(0, Math.ceil(num(rd.ticksLeft, 0) / config.tickHz));
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "RESULTS";
