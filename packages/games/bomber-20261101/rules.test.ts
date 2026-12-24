@@ -183,10 +183,12 @@ describe("bombs", () => {
 
   it("players cannot walk onto someone's bomb but can leave their own", () => {
     const w = arena({ a: [1, 1], b: [3, 1] });
+    setTile(w, 4, 1, "b"); // closed behind the bomb: a cannot kick it
     tick(w, { b: bomb });
     tick(w, { a: right }, 20);
     expect(cellOf(pl(w, "a").x)).toBe(2);
     expect(pl(w, "a").x).toBe(centre(2));
+    setTile(w, 4, 1, ".");
     tick(w, { b: right }, 8);
     expect(cellOf(pl(w, "b").x)).toBe(4);
   });
@@ -297,13 +299,22 @@ describe("sliding bombs", () => {
     expect(pl(w, "a").data.dead).toBe(true);
   });
 
-  it("leaves the placer's cell at once and blocks the next one, so walking after it goes nowhere", () => {
+  it("leaves the placer's cell at once and blocks the next one: walking after it goes nowhere while it cannot be kicked", () => {
     const w = arena({ a: [3, 5] });
     drop(w, "a", 3, 5, 1, 0);
+    setTile(w, 5, 5, "b"); // closed behind the bomb
     tick(w, { a: right }, per);
     expect([state(w).cell, pl(w, "a").x]).toEqual([[4, 5], centre(3)]);
+    setTile(w, 5, 5, ".");
+    tick(w, { a: right }); // it claims (5,5) and frees (4,5) before a moves
+    expect([state(w).cell, pl(w, "a").x]).toEqual([[5, 5], centre(3) + config.moveSpeed]);
+  });
+
+  it("walking on after a drop kicks the own bomb as soon as it lies ahead", () => {
+    const w = arena({ a: [3, 5] });
+    drop(w, "a", 3, 5, 1, 0);
     tick(w, { a: right });
-    expect(pl(w, "a").x).toBe(centre(3) + config.moveSpeed);
+    expect(state(w)).toEqual({ cell: [4, 5], at: [centre(3) + config.cell / per, centre(5)], slide: [1, 0, config.kickCells * config.kickTicksPerCell] });
   });
 
   it("revenge bombs do not slide", () => {
@@ -390,6 +401,289 @@ describe("sliding bombs", () => {
     put(w, "v", 13, 11);
     setTile(w, 5, 4, "b");
     expect(press(w)).toEqual({ dx: 0, dy: -1, action: true });
+  });
+});
+
+describe("kicking bombs", () => {
+  const go = (dx: number, dy: number): Input => ({ dx, dy, action: false });
+  const KICK_TICKS = config.kickCells * config.kickTicksPerCell;
+  const FUSE = 40; // of the bombs below, before a kick
+
+  function lay(w: World, cx: number, cy: number, extra: Partial<BombData> = {}): Entity<BombData> {
+    return spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner: "z", rootOwner: "z", fuse: FUSE, fuseMax: config.fuseTicks, range: 2, type: "normal", cx, cy, dx: 0, dy: 0, slide: 0, ...extra } });
+  }
+  const cell = (b: Entity<BombData>) => [b.data.cx, b.data.cy];
+  const at = (b: Entity<BombData>) => [b.x, b.y];
+  const mid = (cx: number, cy: number) => [centre(cx), centre(cy)];
+  const kicks = (b: Entity<BombData>) => b.data.kickSeq ?? 0;
+  /** Takes the reactor out: a kicked bomb comes to rest next to it and would set it off. */
+  function noReactor(w: World): void {
+    delete w.entities[REACTOR_ID];
+    rd(w).reactorIn = 1e9;
+  }
+
+  it("a rival's bomb goes 3 cells in 12 ticks in all four directions, at an even speed, and keeps its owner", () => {
+    expect([config.kickCells, KICK_TICKS]).toEqual([3, 12]);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const [cx, cy] = dx ? [5, 5] : [5, dy > 0 ? 3 : 9];
+      const w = arena({ a: [cx, cy] });
+      const b = lay(w, cx + dx, cy + dy);
+      const step = config.cell / config.kickTicksPerCell;
+      tick(w, { a: go(dx, dy) });
+      expect(b.data).toMatchObject({ cx: cx + dx, cy: cy + dy, dx, dy, slide: KICK_TICKS, owner: "z", rootOwner: "z", kickSeq: 1 });
+      for (let t = 1; t <= KICK_TICKS; t++) {
+        tick(w);
+        const n = 1 + Math.ceil(t / config.kickTicksPerCell);
+        expect({ t, cell: cell(b) }).toEqual({ t, cell: [cx + n * dx, cy + n * dy] });
+        expect(b.x).toBeCloseTo(centre(cx + dx) + dx * t * step, 9);
+        expect(b.y).toBeCloseTo(centre(cy + dy) + dy * t * step, 9);
+      }
+      const rest = { cell: [cx + 4 * dx, cy + 4 * dy], at: mid(cx + 4 * dx, cy + 4 * dy), slide: [0, 0, 0] };
+      for (let t = 0; t < 10; t++) {
+        expect({ cell: cell(b), at: at(b), slide: [b.data.dx, b.data.dy, b.data.slide] }).toEqual(rest);
+        tick(w);
+      }
+      expect(kicks(b)).toBe(1);
+    }
+  });
+
+  it("needs the push and the middle of the own cell; being off sideways is no obstacle", () => {
+    const w = arena({ a: [5, 5] });
+    const a = pl(w, "a");
+    const b = lay(w, 6, 5);
+    Object.assign(a.data, { fx: 1, fy: 0 });
+    tick(w, {}, 3); // only faces it
+    tick(w, { a: go(0.2, 0) }, 3); // inside the dead zone
+    tick(w, { a: go(0, 1) }); // walks past it
+    expect(kicks(b)).toBe(0);
+    put(w, "a", 5, 5);
+    a.x -= 8;
+    tick(w, { a: right });
+    expect([a.x, kicks(b)]).toEqual([centre(5) - 3, 0]);
+    tick(w, { a: right });
+    expect([a.x, kicks(b)]).toEqual([centre(5), 1]);
+
+    const v = arena({ a: [5, 5] });
+    pl(v, "a").y += 9;
+    const c = lay(v, 6, 5);
+    tick(v, { a: right });
+    expect([pl(v, "a").y, kicks(c)]).toEqual([centre(5) + 9, 1]);
+  });
+
+  it("a diagonal push kicks the way the player ends up facing", () => {
+    const w = arena({ a: [5, 5] });
+    const b = lay(w, 6, 5);
+    tick(w, { a: go(1, 1) }); // slips past downward
+    expect([pl(w, "a").data.fy, kicks(b)]).toEqual([1, 0]);
+    put(w, "a", 5, 5);
+    setTile(w, 5, 6, "b");
+    tick(w, { a: go(1, 1) }); // nowhere to slip: pushes right
+    expect([pl(w, "a").data.fx, kicks(b), b.data.dx]).toEqual([1, 1, 1]);
+  });
+
+  it("ghosts and shoved players do not kick", () => {
+    const w = arena({ g: [5, 5], a: [1, 11] });
+    Object.assign(pl(w, "g").data, { dead: true, respawn: 40, fx: 1, fy: 0 });
+    const b = lay(w, 6, 5);
+    tick(w, { g: right }, 8);
+    expect([cellOf(pl(w, "g").x), kicks(b)]).toEqual([6, 0]);
+
+    const v = arena({ a: [4, 5] });
+    Object.assign(pl(v, "a").data, { fx: 1, fy: 0 });
+    lay(v, 1, 5, { fuse: 1 }); // its arm ends on (3,5) and shoves a to (5,5)
+    const c = lay(v, 6, 5);
+    tick(v, {}, 5);
+    expect([pl(v, "a").x, kicks(c), cell(c)]).toEqual([centre(5), 0, [6, 5]]);
+  });
+
+  it("a sliding bomb glides on from where it is drawn, straight on, back or at a right angle", () => {
+    // The bomb claims (5,5) coming from the left and is drawn short of it when the kick comes.
+    for (const [px, py, dx, dy] of [[4, 5, 1, 0], [6, 5, -1, 0], [5, 4, 0, 1], [5, 6, 0, -1]]) {
+      const w = arena({ a: [13, 11] });
+      const b = lay(w, 4, 5, { dx: 1, dy: 0, slide: config.bombSlideTicks });
+      tick(w, {}, 5);
+      expect(cell(b)).toEqual([5, 5]);
+      expect(b.x).toBeCloseTo(centre(4) + (5 * config.cell) / config.bombSlideTicksPerCell, 9);
+      put(w, "a", px, py);
+      tick(w, { a: go(dx, dy) }); // the bomb's sixth tick, then the kick
+      const from = at(b);
+      expect(from[0]).toBeCloseTo(centre(4) + 16, 9);
+      expect([cell(b), kicks(b)]).toEqual([[5, 5], 1]);
+      const to = mid(5 + dx, 5 + dy);
+      for (let t = 1; t <= config.kickTicksPerCell; t++) {
+        tick(w);
+        expect(cell(b)).toEqual([5 + dx, 5 + dy]);
+        for (const k of [0, 1]) expect(b[k ? "y" : "x"]).toBeCloseTo(from[k] + ((to[k] - from[k]) * t) / config.kickTicksPerCell, 9);
+      }
+      expect(at(b)).toEqual(to);
+      tick(w, {}, 2 * config.kickTicksPerCell);
+      expect([cell(b), at(b), b.data.slide]).toEqual([[5 + 3 * dx, 5 + 3 * dy], mid(5 + 3 * dx, 5 + 3 * dy), 0]);
+    }
+  });
+
+  it("kicked mid-glide and blocked before it gets away, it glides to the middle of its own cell", () => {
+    const w = arena({ a: [13, 11], c: [11, 11] });
+    const b = lay(w, 4, 5, { dx: 1, dy: 0, slide: config.bombSlideTicks });
+    tick(w, {}, 5);
+    put(w, "a", 5, 6);
+    tick(w, { a: go(0, -1) });
+    expect(kicks(b)).toBe(1);
+    put(w, "c", 5, 4);
+    for (let t = 1; t <= config.kickTicksPerCell; t++) {
+      tick(w);
+      expect(cell(b)).toEqual([5, 5]);
+      expect(b.x).toBeCloseTo(centre(4) + 16 + 6 * t, 9);
+      expect(b.y).toBe(centre(5));
+    }
+    expect([at(b), b.data.slide]).toEqual([mid(5, 5), 0]);
+    put(w, "c", 11, 11);
+    tick(w, {}, 4);
+    expect(cell(b)).toEqual([5, 5]);
+  });
+
+  const closers: [string, (w: World, cx: number, cy: number) => void][] = [
+    ["brick", (w, cx, cy) => setTile(w, cx, cy, "b")],
+    ["wall", (w, cx, cy) => setTile(w, cx, cy, "#")],
+    ["water", (w, cx, cy) => setTile(w, cx, cy, WATER)],
+    ["bomb", (w, cx, cy) => { lay(w, cx, cy); }],
+    ["player", (w, cx, cy) => put(w, "c", cx, cy)],
+  ];
+
+  it("stops early and for good at a brick, wall, water, bomb or living player", () => {
+    for (const [name, close] of closers) {
+      const w = arena({ a: [3, 5], c: [11, 11] });
+      close(w, 7, 5);
+      const b = lay(w, 4, 5);
+      tick(w, { a: right });
+      tick(w, {}, 2 * config.kickTicksPerCell + 1);
+      expect({ name, cell: cell(b), at: at(b), slide: b.data.slide }).toEqual({ name, cell: [6, 5], at: mid(6, 5), slide: 0 });
+    }
+  });
+
+  it("with the cell behind it closed it is no kick: the fuse runs on, however long the push", () => {
+    for (const [name, close] of closers) {
+      const w = arena({ a: [3, 5], c: [11, 11] });
+      close(w, 5, 5);
+      const b = lay(w, 4, 5);
+      pl(w, "a").data.protect = 999;
+      pl(w, "c").data.protect = 999;
+      const before = { ...b.data };
+      tick(w, { a: right }, FUSE - 1);
+      expect({ name, ...b.data }).toEqual({ name, ...before, fuse: 1 }); // no cooldown, no count, no direction
+      tick(w, { a: right });
+      expect({ name, left: get(w, b.id) }).toEqual({ name, left: undefined });
+    }
+  });
+
+  it("blasts exactly kickFuseTicks after the kick, from its new cell, whether its fuse was long or short", () => {
+    expect(config.kickFuseTicks).toBe(2 * config.tickHz);
+    for (const fuse of [FUSE, 2]) {
+      const w = arena({ a: [3, 5] });
+      noReactor(w);
+      const b = lay(w, 4, 5, { fuse });
+      tick(w, { a: right });
+      expect([b.data.fuse, b.data.fuseMax]).toEqual([config.kickFuseTicks, config.kickFuseTicks]);
+      put(w, "a", 13, 11);
+      tick(w, {}, config.kickFuseTicks - 1);
+      expect([blasts(w).length, b.data.fuse]).toEqual([0, 1]);
+      tick(w);
+      expect(blasts(w).map((x) => [x.data.cx, x.data.cy, x.data.owner])).toEqual([[7, 5, "z"]]);
+    }
+  });
+
+  it("gets the full 2 s under fuse pressure too, until the next level cuts it", () => {
+    /** Kicks a bomb at this second of the round. */
+    const kickAt = (second: number) => {
+      const w = arena({ a: [3, 5] });
+      noSink(w);
+      noReactor(w);
+      rd(w).ticksLeft = Math.round((config.roundSeconds - second) * config.tickHz);
+      tick(w);
+      const b = lay(w, 4, 5, { fuse: 5 });
+      tick(w, { a: right });
+      put(w, "a", 13, 11);
+      return { w, b };
+    };
+    const { w, b } = kickAt(131);
+    expect(rd(w).fuse).toBeLessThan(config.kickFuseTicks);
+    expect([b.data.fuse, b.data.fuseMax]).toEqual([config.kickFuseTicks, config.kickFuseTicks]);
+    tick(w, {}, config.kickFuseTicks - 1);
+    expect(blasts(w).length).toBe(0);
+    tick(w);
+    expect(blasts(w).length).toBe(1);
+
+    const late = kickAt(149.6); // the next level comes at 150 s
+    const level = rd(late.w).level;
+    while (rd(late.w).level === level) tick(late.w);
+    expect([late.b.data.fuse, late.b.data.fuseMax]).toEqual([rd(late.w).fuse, rd(late.w).fuse]);
+  });
+
+  it("nobody kicks the same bomb again for kickCooldownTicks; another bomb can be kicked meanwhile", () => {
+    const kickAgain = (after: number) => {
+      const w = arena({ a: [3, 5], c: [13, 11] });
+      const b = lay(w, 4, 5);
+      tick(w, { a: right });
+      tick(w, {}, after - 1);
+      expect(cell(b)[1]).toBe(5);
+      put(w, "c", cell(b)[0] + (after > config.kickTicksPerCell ? 1 : 0), 5);
+      return { w, b };
+    };
+    // Tick 5 moves it to (6,5), tick 9 would to (7,5): c stands on (7,5) and pushes back left.
+    for (const [after, seq] of [[config.kickCooldownTicks - 1, 1], [config.kickCooldownTicks, 2]]) {
+      const { w, b } = kickAgain(after);
+      const fuse = b.data.fuse;
+      tick(w, { c: go(-1, 0) });
+      expect({ after, seq: kicks(b), fuse: b.data.fuse }).toEqual({ after, seq, fuse: seq === 2 ? config.kickFuseTicks : fuse - 1 });
+    }
+    const w = arena({ a: [3, 5] });
+    const [b, other] = [lay(w, 4, 5), lay(w, 3, 4)];
+    tick(w, { a: right });
+    tick(w, { a: go(0, -1) });
+    expect([kicks(b), kicks(other), cell(other)]).toEqual([1, 1, [3, 4]]);
+  });
+
+  it("the reactor does not move", () => {
+    const w = arena({ a: [REACTOR_CX - 1, REACTOR_CY] });
+    const before = { ...reactor(w)!.data };
+    tick(w, { a: right }, 20);
+    expect(reactor(w)!.data).toEqual({ ...before, grow: before.grow! - 20 });
+    expect(pl(w, "a").x).toBe(centre(REACTOR_CX - 1));
+  });
+
+  it("revenge and spilled bombs can be kicked and stay what they are", () => {
+    for (const [type, fuse, range] of [[REVENGE_BOMB, config.revengeFuseTicks, 0], [SPILL_BOMB, config.spillFuseTicks, 2]] as const) {
+      const w = arena({ a: [3, 5], z: [13, 11] });
+      noReactor(w);
+      const b = lay(w, 4, 5, { type, fuse, range, rootOwner: "a" });
+      tick(w, { a: right });
+      put(w, "a", 1, 11);
+      expect(b.data).toMatchObject({ type, range, owner: "z", rootOwner: "a", fuse: config.kickFuseTicks });
+      tick(w, {}, config.kickFuseTicks);
+      const d = blasts(w).map((x) => x.data);
+      expect(d.map((x) => [x.cx, x.cy, x.owner, x.revenge ?? false, x.spill ?? ""])).toEqual([[7, 5, "a", type === REVENGE_BOMB, type === SPILL_BOMB ? "z" : ""]]);
+    }
+  });
+
+  it("bombPath and dangerCells follow the kicked bomb at its own pace", () => {
+    const w = arena({ a: [3, 5] });
+    const b = lay(w, 4, 5);
+    const path = () => bombPath(w, rd(w), b.data);
+    const row = (...xs: number[]) => xs.map((x) => idx(x, 5));
+    expect(path()).toEqual(row(4));
+    tick(w, { a: right });
+    expect(path()).toEqual(row(4, 5, 6, 7));
+    const danger = dangerCells(w, rd(w));
+    for (const i of [...row(2, 8, 9), idx(5, 3), idx(7, 4)]) expect(danger.has(i)).toBe(true);
+    expect(danger.has(idx(10, 5))).toBe(false);
+    b.data.fuse = config.kickTicksPerCell + 2; // time for the steps on the next tick and 4 later, not 8 later
+    expect(path()).toEqual(row(4, 5, 6));
+    b.data.fuse--;
+    expect(path()).toEqual(row(4, 5));
+    b.data.fuse = config.kickFuseTicks;
+    tick(w, {}, config.kickTicksPerCell + 1);
+    expect(path()).toEqual(row(6, 7));
+    tick(w, {}, config.kickTicksPerCell);
+    expect(path()).toEqual(row(7));
   });
 });
 
@@ -1131,6 +1425,7 @@ describe("speed pickup", () => {
     const a = pl(w, "a");
     a.data.boost = 1000;
     setTile(w, 4, 1, "b");
+    setTile(w, 1, 6, "b"); // behind b's bomb: it cannot be kicked
     tick(w, { a: right });
     expect(a.x).toBeCloseTo(centre(1) + fast, 9);
     tick(w, { a: right }, 30);

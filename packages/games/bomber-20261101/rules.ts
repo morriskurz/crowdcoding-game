@@ -2,6 +2,9 @@
 // Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
 // A dropped bomb slides away in the direction its placer faces (their last movement input), one cell per second for
 // its whole fuse; a wall, brick, water, another bomb or a living player on the next cell stops it for good.
+// Kick: a living player who walks into a bomb (anyone's, lying or sliding; only the reactor is bolted down) kicks it 3
+// cells ahead, fast, stopped by the same things. Its fuse starts again at 2 s and nobody can kick it again for 8 ticks. It
+// still scores for its owner. With the cell behind it closed there is no kick: the fuse runs on.
 // A bomb burns for 3 s (less late in a round, see fuse pressure), then blasts a cross that stops at pillars and breaks the first brick it meets.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in a chain is
 // credited to the player whose bomb started it and scores them 1 point, however long the chain.
@@ -137,6 +140,9 @@ export interface BombData {
   dx: number; // slide direction (0/0 = not sliding)
   dy: number;
   slide: number; // ticks of sliding left (0 = at rest)
+  per?: number; // ticks per cell of the current slide, set by a kick (none = bombSlideTicksPerCell)
+  kickIn?: number; // ticks until this bomb can be kicked again (0 or none = now)
+  kickSeq?: number; // increments each time this bomb is kicked (client effect trigger)
   grow?: number; // reactor only: ticks until its range next grows (0 = at its maximum)
 }
 
@@ -292,8 +298,11 @@ export function crossCells(r: RoundData, cx: number, cy: number, range: number):
   return out;
 }
 
-/** A sliding bomb is at the start of a cell step: now it looks at the next cell. */
-const stepDue = (slide: number) => (config.bombSlideTicks - slide) % config.bombSlideTicksPerCell === 0;
+/** Ticks this bomb takes to cross a cell. */
+const perCell = (b: BombData) => b.per ?? config.bombSlideTicksPerCell;
+
+/** A sliding bomb is at the start of a cell step: now it looks at the next cell. Every slide is a whole number of steps. */
+const stepDue = (slide: number, per: number) => slide % per === 0;
 
 /** The cells from (cx, cy) on along (dx, dy), up to `steps` further and ending before the first closed one. */
 function slidePath(cx: number, cy: number, dx: number, dy: number, steps: number, open: (cx: number, cy: number) => boolean): number[] {
@@ -303,9 +312,9 @@ function slidePath(cx: number, cy: number, dx: number, dy: number, steps: number
 }
 
 /** Cell steps a bomb still tries before it blasts. */
-function stepsLeft(slide: number, fuse: number): number {
+function stepsLeft(slide: number, fuse: number, per: number): number {
   let n = 0;
-  for (let k = 0; k < slide && k + 1 < fuse; k++) if (stepDue(slide - k)) n++;
+  for (let k = 0; k < slide && k + 1 < fuse; k++) if (stepDue(slide - k, per)) n++;
   return n;
 }
 
@@ -314,7 +323,7 @@ function stepsLeft(slide: number, fuse: number): number {
  * resting cell last. A player on the way may stop it on any of them.
  */
 export function bombPath(w: World, r: RoundData, b: BombData, bombs = bombMap(w)): number[] {
-  return slidePath(b.cx, b.cy, b.dx, b.dy, stepsLeft(b.slide, b.fuse), (x, y) => tileAt(r, x, y) === "." && !bombs.has(idx(x, y)));
+  return slidePath(b.cx, b.cy, b.dx, b.dy, stepsLeft(b.slide, b.fuse, perCell(b)), (x, y) => tileAt(r, x, y) === "." && !bombs.has(idx(x, y)));
 }
 
 /** Cells hit by a bomb of this range going off on any of the given cells. */
@@ -602,7 +611,8 @@ function slide(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<Pla
   return used + Math.abs(next - pos);
 }
 
-function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, inp: Input | undefined): void {
+/** Moves a living player by their input; true when the input pushes them (then along their facing). */
+function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, inp: Input | undefined): boolean {
   const x0 = p.x, y0 = p.y;
   const dx = inp?.dx ?? 0, dy = inp?.dy ?? 0;
   const sx = Math.abs(dx) > config.stickDeadZone ? Math.sign(dx) : 0;
@@ -623,6 +633,35 @@ function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entit
   }
   p.vx = p.x - x0;
   p.vy = p.y - y0;
+  return sx !== 0 || sy !== 0;
+}
+
+/** Cells of the living players. */
+function livingCells(w: World): Set<number> {
+  const out = new Set<number>();
+  for (const p of bodies<PlayerData>(w, "player")) if (!p.data.dead) out.add(idx(cellOf(p.x), cellOf(p.y)));
+  return out;
+}
+
+/**
+ * Kicks the bomb a player pushes against: on the next cell they face, once they reached the middle of their own cell on
+ * that axis. With the cell behind the bomb closed nothing changes, or holding against it would keep the bomb alive.
+ */
+function kickBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
+  const { fx, fy } = p.data;
+  const cx = cellOf(p.x), cy = cellOf(p.y);
+  const b = bombs.get(idx(cx + fx, cy + fy))?.data;
+  if (!b || b.type === REACTOR_BOMB || (b.kickIn ?? 0) > 0) return;
+  if ((p.x - centre(cx)) * fx + (p.y - centre(cy)) * fy < 0) return; // still short of the middle
+  const x = b.cx + fx, y = b.cy + fy;
+  if (tileAt(r, x, y) !== "." || bombs.has(idx(x, y)) || livingCells(w).has(idx(x, y))) return;
+  b.dx = fx;
+  b.dy = fy;
+  b.per = config.kickTicksPerCell;
+  b.slide = config.kickCells * config.kickTicksPerCell;
+  b.fuse = b.fuseMax = config.kickFuseTicks; // players move after explodeBombs: the fuse first burns down next tick
+  b.kickIn = config.kickCooldownTicks;
+  b.kickSeq = (b.kickSeq ?? 0) + 1;
 }
 
 /** A ghost drifts over walls, bricks, bombs and water; only the arena's edge stops it. */
@@ -637,19 +676,20 @@ function moveGhost(p: Entity<PlayerData>, inp: Input | undefined): void {
 }
 
 /**
- * Slides the bombs dropped on earlier ticks, in entity order. At the start of each cell step (the first tick after
- * the drop, then every bombSlideTicksPerCell ticks) a bomb claims the next cell at once, or stops for good when that
+ * Slides the bombs dropped or kicked on earlier ticks, in entity order. At the start of each cell step (the first tick
+ * after the drop or kick, then every perCell ticks) a bomb claims the next cell at once, or stops for good when that
  * cell is closed: no floor, a bomb, or a living player. x/y then glide to the claimed cell's centre, which they
- * reach on the step's last tick.
+ * reach on the step's last tick. Also counts down the time until a kicked bomb can be kicked again.
  */
 function slideBombs(w: World, r: RoundData): void {
   const bombs = bombMap(w);
-  const taken = new Set<number>();
-  for (const p of bodies<PlayerData>(w, "player")) if (!p.data.dead) taken.add(idx(cellOf(p.x), cellOf(p.y)));
+  const taken = livingCells(w);
   for (const b of bodies<BombData>(w, "bomb")) {
     const d = b.data;
+    if (d.kickIn) d.kickIn--;
     if (d.slide <= 0) continue;
-    if (stepDue(d.slide)) {
+    const per = perCell(d);
+    if (stepDue(d.slide, per)) {
       const x = d.cx + d.dx, y = d.cy + d.dy;
       const next = idx(x, y);
       if (tileAt(r, x, y) === "." && !bombs.has(next) && !taken.has(next)) {
@@ -657,14 +697,18 @@ function slideBombs(w: World, r: RoundData): void {
         bombs.set(next, b);
         d.cx = x;
         d.cy = y;
-      } else d.slide = 1; // this is its last tick
+      } else {
+        // This is its last tick, unless it was kicked mid-glide: then it still glides to the centre of its own cell.
+        d.slide = b.x === centre(d.cx) && b.y === centre(d.cy) ? 1 : per;
+        d.dx = 0;
+        d.dy = 0;
+      }
     }
     d.slide--;
-    // Share of the step still to glide, from the counter: no float drift, and exactly 0 at the step's end.
-    const into = (config.bombSlideTicks - d.slide) % config.bombSlideTicksPerCell;
-    const back = d.slide > 0 && into > 0 ? 1 - into / config.bombSlideTicksPerCell : 0;
-    b.x = centre(d.cx) - d.dx * C * back;
-    b.y = centre(d.cy) - d.dy * C * back;
+    // From wherever it is drawn (a kick may catch it between two cells) in equal parts over the ticks left of this step.
+    const left = (d.slide % per) + 1;
+    b.x = left > 1 ? b.x + (centre(d.cx) - b.x) / left : centre(d.cx);
+    b.y = left > 1 ? b.y + (centre(d.cy) - b.y) / left : centre(d.cy);
     if (d.slide === 0) { d.dx = 0; d.dy = 0; }
   }
 }
@@ -1154,7 +1198,7 @@ function botInput(w: World, id: string, n: number): Input {
     rivalCells.add(idx(cellOf(p.x), cellOf(p.y)));
     if (p.data.protect <= 0) targets.add(idx(cellOf(p.x), cellOf(p.y)));
   }
-  const steps = stepsLeft(config.bombSlideTicks, r.fuse);
+  const steps = stepsLeft(config.bombSlideTicks, r.fuse, config.bombSlideTicksPerCell);
   const range = me.data.range + pressureRange(r.level); // reach of a bomb dropped now
   // Cells the bot can walk before that bomb goes off (it only has to cross the last cell's edge), at most 4.
   const run = Math.min(4, Math.floor((r.fuse * speedOf(me.data)) / C + 0.5));
@@ -1325,7 +1369,7 @@ export const rules: GameRules = {
         continue;
       }
       if (d.protect > 0) d.protect--;
-      movePlayer(r, bombs, p, inp);
+      if (movePlayer(r, bombs, p, inp)) kickBomb(w, r, bombs, p);
       if (d.boost > 0) d.boost--; // after the move: a pickup gives exactly speedBoostTicks fast moves
       const action = inp?.action ?? false;
       if (action && !d.held) dropBomb(w, r, bombs, p);
