@@ -1,76 +1,75 @@
 [
   {
     "id": "t1",
-    "title": "config: chain halves after 15 s, 32px chain badge",
+    "title": "config: own settings for the late-round longer blasts, apart from the fuse",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 1,
+    "actualMin": 1.4,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1
+        "minutes": 1.4
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: chain halves 15 s after the last knockout, lead passes on + tests",
+    "title": "assets: remove kick, rolling and short-fuse visuals, sounds and texts",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 8,
-    "actualMin": 2.6,
+    "estMin": 15,
+    "actualMin": 3.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.6
+        "minutes": 3.1
       }
     ]
   },
   {
     "id": "t3",
-    "title": "assets: leader ring and scoreboard marks drain with the chain's time left",
+    "title": "rules: bombs rest on their tile with a fixed 3 s fuse; kick, slide and fuse shortening removed, bots adapted + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 8,
-    "actualMin": 3,
+    "estMin": 20,
+    "actualMin": 16.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 3
+        "minutes": 16.1
       }
     ]
   },
   {
     "id": "t4",
-    "title": "assets: 32px chain badge with countdown in the HUD",
+    "title": "config: delete the unused kick, slide and fuse-shortening numbers",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 12,
-    "actualMin": 5.7,
+    "estMin": 3,
+    "actualMin": 1.2,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 5.7
+        "minutes": 1.2
       }
     ]
   }

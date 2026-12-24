@@ -16,19 +16,13 @@ export const config = {
   stickDeadZone: 0.3,
 
   // Bombs
-  fuseTicks: 45, // 3 s
+  fuseTicks: 45, // 3 s, the same for every bomb a living player drops, all round long
   blastRange: 2, // cells per arm at round start
   maxBlastRange: 6, // pickups never push the range past this
   bombsPerPlayer: 1, // bombs a player holds at the start of a round
   extraBombTicks: 300, // 20 s after a player's bomb blasts they earn one more bomb, kept until the round ends
   maxBombsHeld: 2, // a player never holds more bombs than this
   blastTicks: 8, // how long a blast burns (and kills) after it goes off
-  bombSlideTicksPerCell: 15, // a placed bomb slides one cell per second in the direction its placer faced
-  bombSlideTicks: 45, // it slides for 3 s (its whole fuse), unless a wall, brick, bomb or player stops it first
-  kickCells: 3, // a living player walking into a bomb kicks it up to this many cells ahead
-  kickTicksPerCell: 4, // a kicked bomb crosses a cell in this many ticks: much faster than a dropped one
-  kickFuseTicks: 30, // 2 s: a kick resets the fuse of the bomb to this
-  kickCooldownTicks: 8, // the same bomb cannot be kicked again for 0.5 s (rounded up to whole ticks)
 
   // Pickups dropped by broken bricks
   pickupChance: 0.12,
@@ -84,13 +78,10 @@ export const config = {
   sinkMaxRings: 3, // rings that can sink per round (a 7 x 5 core island always remains)
   shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away
 
-  // Fuse pressure
-  pressureStartSeconds: 90, // seconds into a round when fuse pressure starts (level 1)
-  pressureStepSeconds: 20, // every this many seconds after the start the level rises by 1
-  pressureFuseSeconds: 2, // fuse of every bomb at level 1
-  pressureFuseStepSeconds: 0.25, // fuse lost per further level
-  pressureFuseMinSeconds: 0.5, // fuse never gets shorter than this
-  pressureRangeStep: 1, // extra blast cells per level above 1 (level 1 adds none)
+  // Longer blasts late in a round
+  blastGrowStartSeconds: 110, // seconds into a round when all normal bombs first reach further
+  blastGrowEverySeconds: 20, // and again every this many seconds
+  blastGrowCells: 1, // cells added to every blast arm each time
 
   // Round loop
   roundSeconds: 180,

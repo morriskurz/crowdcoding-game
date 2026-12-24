@@ -39,17 +39,10 @@ const SPILL_RING_R = C * 0.95; // px, the ring on a full fuse
 const SPILL_FLASHES = 14; // per second
 const SPILL_HALF_W = C * 0.36; // px, half the width of the blast's cross
 const SPILL_GLOW_SECS = 0.6; // its cross and shockwave last this long; the blast itself is gone a little sooner
-const TRAIL_GAP = 3; // px between a sliding bomb and its speed streaks
-const TRAIL_LEN = 28; // px, the middle streak at its longest
-const KICK_TRAIL_LEN = C * 1.4; // the same behind a kicked bomb
-const KICK_SECS = 0.3; // the star where a bomb was kicked
-const KICK_STAR_R = C * 0.62; // px, its long spikes
-const KICK_COLOR = "#ffe23a";
-const GUIDE_ALPHA = 0.32; // the local player's "a bomb would slide here" marks
-const DUST_COLOR = "#d5d9e0"; // puff where a sliding bomb is stopped
-const PRESSURE_COLOR = "#ff7a2e"; // the "new level" announcement of the fuse pressure
-const PRESSURE_URGENT_COLOR = "#fca5a5"; // the status line in the last seconds before a step, like the round clock
-const PRESSURE_URGENT_SECS = 10;
+const DUST_COLOR = "#d5d9e0"; // sparks of a spilled bomb without an owner
+const BLAST_GROW_COLOR = "#ff7a2e"; // the announcement of longer blasts
+const BLAST_GROW_URGENT_COLOR = "#fca5a5"; // the status line in the last seconds before a step, like the round clock
+const BLAST_GROW_URGENT_SECS = 10;
 const REACTOR_COLOR = "#7cff3a"; // the neutral bomb in the middle: glow, charge ring, reach hint, respawn marker
 const REACTOR_HOT = "#ffb020"; // its ring and glow once it is fully charged
 const REACTOR_R = 20; // px, its metal casing: always bigger than a bomb, as wide as its cell
@@ -96,8 +89,6 @@ const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit directi
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
 interface Shatter { x: number; y: number; r: number; seq: number; t0: number; shown: boolean }
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
-interface Kick { x: number; y: number; dx: number; dy: number; seq: number; t0: number; shown: boolean }
-const kicks = new Map<string, Kick>(); // fresh kicks by bomb id. Starts when the bomb is first drawn kicked: entities lag behind the snapshots
 const halvings = new Map<string, number>(); // fx.time at which each player's chain was last halved: pulses the HUD's badge
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
@@ -570,95 +561,10 @@ export function bombPips(bombs: number, live: number, extraIn: number): { ready:
   return { ready, out: bombs - ready, charge };
 }
 
-/** Ticks per cell of a bomb's slide if it was kicked, else undefined. */
-const kickPer = (d: Record<string, unknown>): number | undefined => num(d.per, 0) || undefined;
-
-/** Ticks of a whole slide: of a kick with `per` ticks per cell, else of a drop. */
-const slideTicks = (per: number | undefined): number => (per ? config.kickCells * per : config.bombSlideTicks);
-
-export interface Streak { x0: number; y0: number; x1: number; y1: number; alpha: number; mid: boolean }
-
-/**
- * Speed streaks behind a sliding bomb, relative to its centre: from the edge (x0, y0) to the tail (x1, y1).
- * Null at rest, and on the tick of the drop or kick: the bomb has not moved yet and may be blocked right away.
- * `per`: ticks per cell of a kicked bomb, whose streaks are longer; none for a dropped one.
- */
-export function bombTrail(dx: number, dy: number, slide: number, r: number = C * 0.38, time = 0, per?: number): Streak[] | null {
-  const full = slideTicks(per);
-  if (slide <= 0 || slide >= full || (dx === 0 && dy === 0)) return null;
-  const travelled = ((full - slide) * C) / (per ?? config.bombSlideTicksPerCell);
-  const start = per ? C * 0.6 : 0; // a kick is over soon: its streaks do not have to grow from nothing
-  const max = per ? KICK_TRAIL_LEN : TRAIL_LEN;
-  return [-1, 0, 1].map((k) => {
-    const side = k * r * 0.62;
-    const from = Math.sqrt(r * r - side * side) + TRAIL_GAP;
-    const wave = 0.85 + 0.15 * Math.sin(time * 16 + k * 2.1); // each streak stretches and shrinks in its own beat
-    const to = from + Math.min(start + travelled, (k === 0 ? max : max * 0.8) * wave);
-    return {
-      x0: -dx * from - dy * side, y0: -dy * from + dx * side,
-      x1: -dx * to - dy * side, y1: -dy * to + dx * side,
-      alpha: per ? 0.95 : k === 0 ? 0.6 : 0.65, mid: k === 0,
-    };
-  });
-}
-
-/** Cells a bomb dropped at (cx, cy) with this fuse (ticks) would slide through now: open floor without a blocker, at most the fuse's worth. */
-export function slideGuide(tiles: string, blocked: ReadonlySet<number>, cx: number, cy: number, dx: number, dy: number, fuse: number = config.fuseTicks): Array<[number, number]> {
-  const cells: Array<[number, number]> = [];
-  if (dx === 0 && dy === 0) return cells;
-  const max = Math.min(Math.floor(config.bombSlideTicks / config.bombSlideTicksPerCell), Math.ceil((fuse - 1) / config.bombSlideTicksPerCell));
-  for (let k = 1; k <= max; k++) {
-    const x = cx + dx * k, y = cy + dy * k;
-    if (x < 0 || y < 0 || x >= COLS || y >= ROWS) break;
-    const i = y * COLS + x;
-    if (tiles[i] !== "." || blocked.has(i)) break;
-    cells.push([x, y]);
-  }
-  return cells;
-}
-
-/** An open arrowhead with its tip at (x, y), pointing along the unit direction (dx, dy). */
-function chevronPath(ctx: CanvasRenderingContext2D, x: number, y: number, dx: number, dy: number, half: number): void {
-  ctx.beginPath();
-  ctx.moveTo(x - dx * half - dy * half, y - dy * half + dx * half);
-  ctx.lineTo(x, y);
-  ctx.lineTo(x - dx * half + dy * half, y - dy * half - dx * half);
-}
-
 /** Which way a player faces; before the first input: down, as in the rules. */
 function facing(d: Record<string, unknown>): { dx: number; dy: number } {
   const dx = num(d.fx, 0), dy = num(d.fy, 0);
   return dx === 0 && dy === 0 ? { dx: 0, dy: 1 } : { dx, dy };
-}
-
-/** Faint marks on the floor where a bomb the local player drops now would slide; none without a ready bomb. */
-function drawSlideGuide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
-  if (!playing() || bombPips(num(d.bombs, config.bombsPerPlayer), liveBombs.get(e.id) ?? 0, 0).ready === 0) return;
-  const cx = Math.floor(e.x / C), cy = Math.floor(e.y / C);
-  const blocked = new Set<number>(); // what stops a bomb: other bombs and living players
-  for (const o of Object.values(latest)) {
-    const od = dataOf(o);
-    if (o.kind === "bomb") blocked.add(num(od.cy, Math.floor(o.y / C)) * COLS + num(od.cx, Math.floor(o.x / C)));
-    else if (o.kind === "player" && o.id !== e.id && od.dead !== true) blocked.add(Math.floor(o.y / C) * COLS + Math.floor(o.x / C));
-  }
-  if (blocked.has(cy * COLS + cx)) return;
-  const { dx, dy } = facing(d);
-  ctx.save();
-  ctx.globalAlpha = GUIDE_ALPHA;
-  ctx.strokeStyle = "#ffffff";
-  ctx.fillStyle = "#ffffff";
-  ctx.lineWidth = 3;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  const fuse = num(dataOf(latest["round"]).fuse, config.fuseTicks);
-  for (const [x, y] of slideGuide(tilesOf(latest["round"]), blocked, cx, cy, dx, dy, fuse)) {
-    ctx.beginPath();
-    ctx.arc(centre(x) - (dx * C) / 2, centre(y) - (dy * C) / 2, 2, 0, Math.PI * 2);
-    ctx.fill();
-    chevronPath(ctx, centre(x) + dx * 3, centre(y) + dy * 3, dx, dy, 6);
-    ctx.stroke();
-  }
-  ctx.restore();
 }
 
 /** Space kept free above the head for whatever sits there now (rings); pips and name stack on top of it. */
@@ -716,7 +622,7 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
   ctx.restore();
 }
 
-/** Distance from the body's edge to the streak pips: clear of the facing notch and the leader's ring. */
+/** Distance from the body's edge to the streak pips: clear of the body's outline and the leader's ring. */
 function streakDrop(d: Record<string, unknown>): number {
   if (d.shield === true) return shieldGap(d) + 11;
   if (d.lead === true) return 21;
@@ -1150,7 +1056,6 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.restore();
     return;
   }
-  if (e.id === fx.me) drawSlideGuide(ctx, e, d);
   startShatter(e, d, fx);
   const boost = num(d.boost, 0);
   if (boost > 0) drawBoost(ctx, e, boost, fx);
@@ -1199,21 +1104,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.setLineDash([]);
   }
   if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
-  // Eyes and a notch on the rim show the facing: a dropped bomb slides that way.
-  const face = facing(d);
-  const lx = face.dx, ly = face.dy;
-  const tip = r + 3, base = r - 5; // the tip ends below the bomb pips
-  ctx.beginPath();
-  ctx.moveTo(e.x + face.dx * base - face.dy * 6, e.y + face.dy * base + face.dx * 6);
-  ctx.lineTo(e.x + face.dx * tip, e.y + face.dy * tip);
-  ctx.lineTo(e.x + face.dx * base + face.dy * 6, e.y + face.dy * base - face.dx * 6);
-  ctx.closePath();
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = "#0b0e14";
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.fillStyle = "#ffffff";
-  ctx.fill();
+  // The eyes look the way the player faces.
+  const { dx: lx, dy: ly } = facing(d);
   for (const ex of [-5.2, 5.2]) {
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
@@ -1231,114 +1123,6 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
-/** A sliding bomb's streaks (white in the middle, the owner's colour beside it) and a chevron ahead of it. */
-function drawBombSlide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, time: number): void {
-  const dx = num(d.dx, 0), dy = num(d.dy, 0);
-  const streaks = bombTrail(dx, dy, num(d.slide, 0), e.r, time);
-  if (!streaks) return;
-  const color = playerColor(str(d.owner, ""));
-  ctx.save();
-  for (const s of streaks) {
-    ctx.fillStyle = s.mid ? "#ffffff" : color;
-    ctx.globalAlpha = s.alpha;
-    // Wedges of growing length on top of each other: solid at the bomb, thin and faint at the tail.
-    for (const share of [0.4, 0.7, 1]) {
-      ctx.beginPath();
-      ctx.moveTo(e.x + s.x0 - dy * 3.2, e.y + s.y0 + dx * 3.2);
-      ctx.lineTo(e.x + s.x0 + (s.x1 - s.x0) * share, e.y + s.y0 + (s.y1 - s.y0) * share);
-      ctx.lineTo(e.x + s.x0 + dy * 3.2, e.y + s.y0 - dx * 3.2);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-  ctx.globalAlpha = 1;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  const ahead = e.r + 10 + Math.sin(time * 10);
-  for (const [style, w] of [["#0b0e14", 5.5], ["#ffffff", 2.8]] as const) {
-    ctx.strokeStyle = style;
-    ctx.lineWidth = w;
-    chevronPath(ctx, e.x + dx * ahead, e.y + dy * ahead, dx, dy, 5);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/** A kicked bomb's streaks: bold wedges in the owner's colour around a white core. Nothing for any other bomb. */
-function drawKickTrail(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, time: number): void {
-  const per = kickPer(d);
-  const dx = num(d.dx, 0), dy = num(d.dy, 0);
-  const streaks = per ? bombTrail(dx, dy, num(d.slide, 0), e.r, time, per) : null;
-  if (!streaks) return;
-  const owner = str(d.owner, "");
-  ctx.save();
-  for (const [color, half, share] of [[owner ? playerColor(owner) : KICK_COLOR, 6.5, 1], ["#ffffff", 3.2, 0.8]] as const) {
-    ctx.fillStyle = color;
-    for (const s of streaks) {
-      ctx.globalAlpha = s.alpha;
-      ctx.beginPath();
-      ctx.moveTo(e.x + s.x0 - dy * half, e.y + s.y0 + dx * half);
-      ctx.lineTo(e.x + s.x0 + (s.x1 - s.x0) * share, e.y + s.y0 + (s.y1 - s.y0) * share);
-      ctx.lineTo(e.x + s.x0 + dy * half, e.y + s.y0 - dx * half);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-  ctx.restore();
-}
-
-/** Stretches what is drawn next along the way of a kicked bomb, until the caller restores the context. */
-function stretchKicked(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
-  const dx = num(d.dx, 0), dy = num(d.dy, 0);
-  if (!kickPer(d) || num(d.slide, 0) <= 0 || (dx === 0 && dy === 0)) return;
-  ctx.translate(e.x, e.y);
-  ctx.scale(dx !== 0 ? 1.2 : 0.88, dy !== 0 ? 1.2 : 0.88);
-  ctx.translate(-e.x, -e.y);
-}
-
-/** Starts a kick's star and sparks at the side the kick came from, in the first frame that shows the bomb kicked. */
-function startKick(e: Entity, fx: Fx): void {
-  const k = kicks.get(e.id);
-  if (!k || k.shown || num(dataOf(e).kickSeq, 0) < k.seq) return;
-  Object.assign(k, { x: e.x - k.dx * e.r, y: e.y - k.dy * e.r, t0: fx.time, shown: true });
-  const jet = { x: k.x, y: k.y, angle: Math.atan2(k.dy, k.dx), spread: 1.5, life: 0.35, drag: 2 };
-  fx.particles.emit({ ...jet, count: 12, color: KICK_COLOR, speed: 300, size: 5 });
-}
-
-/** Kick stars, in arena coordinates over the finished frame: white with a yellow rim. */
-function drawKicks(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  if (!kicks.size) return;
-  const origin = fx.camera.worldToScreen(0, 0);
-  ctx.save();
-  ctx.translate(origin.x, origin.y);
-  ctx.scale(fx.camera.zoom, fx.camera.zoom);
-  ctx.lineJoin = "round";
-  for (const [id, k] of kicks) {
-    const t = Math.max(0, (fx.time - k.t0) / KICK_SECS);
-    if (t >= (k.shown ? 1 : 2)) { kicks.delete(id); continue; } // never drawn: the bomb is off screen
-    if (!k.shown) continue;
-    const size = KICK_STAR_R * (0.7 + 0.3 * Math.min(1, t * 4));
-    const turn = Math.atan2(k.dy, k.dx);
-    ctx.globalAlpha = Math.min(1, (1 - t) * 2.5);
-    ctx.beginPath();
-    for (let i = 0; i < 16; i++) {
-      const a = turn + (i * Math.PI) / 8;
-      const len = size * (i % 2 ? 0.42 : i % 4 ? 0.72 : 1);
-      const x = k.x + Math.cos(a) * len, y = k.y + Math.sin(a) * len;
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    for (const [color, w] of [["#0b0e14", 8], [KICK_COLOR, 5]] as const) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = w;
-      ctx.stroke();
-    }
-    ctx.fillStyle = "#ffffff";
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
 function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const fuseMax = Math.max(1, num(d.fuseMax, config.fuseTicks));
@@ -1348,11 +1132,8 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const s = 1 + 0.08 * Math.sin(fx.time * rate) + (1 - left) * 0.08;
   const r = e.r * s;
   const late = left < 1 / 3;
-  if (kickPer(d)) drawKickTrail(ctx, e, d, fx.time);
-  else drawBombSlide(ctx, e, d, fx.time);
   if (late) drawGlow(ctx, e.x, e.y, r * 2.4, "#ff3b1f", 0.35 + 0.35 * pulse(fx.time, 0.2));
   ctx.save();
-  stretchKicked(ctx, e, d);
   ctx.fillStyle = "rgba(0,0,0,0.35)";
   ctx.beginPath();
   ctx.ellipse(e.x, e.y + r * 0.9, r * 0.9, r * 0.3, 0, 0, Math.PI * 2);
@@ -1551,8 +1332,6 @@ function drawRevengeBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void
     ctx.lineWidth = w;
     ctx.strokeRect(x0 + 1, y0 + 1, C - 2, C - 2);
   }
-  drawKickTrail(ctx, e, dataOf(e), fx.time);
-  stretchKicked(ctx, e, dataOf(e));
   drawGlow(ctx, e.x, e.y, r * 2, REVENGE_COLOR, 0.4 + 0.4 * beat);
   const g = ctx.createRadialGradient(e.x - r * 0.4, e.y - r * 0.4, r * 0.1, e.x, e.y, r);
   g.addColorStop(0, "#dcb0ff");
@@ -1607,8 +1386,6 @@ function drawSpillBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.lineWidth = 5;
   circle(ring);
   ctx.stroke();
-  drawKickTrail(ctx, e, d, fx.time);
-  stretchKicked(ctx, e, d);
   if (hot) {
     const g = ctx.createRadialGradient(e.x, e.y, r * 0.35, e.x, e.y, r);
     g.addColorStop(0, "#ffffff");
@@ -1877,7 +1654,6 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   if (e.kind === "player") measureName(ctx, e, fx);
   if (e.kind === "player") drawPlayer(ctx, e, fx);
   else if (e.kind === "bomb") {
-    startKick(e, fx);
     if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
     else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
     else if (dataOf(e).type === SPILL_BOMB) spillBombMarks.push(e);
@@ -2023,7 +1799,7 @@ const GRID_COST = 40; // px a place off the event's axes counts as further away
 const UNSTABLE_COST = 120; // the same for a place that something is about to walk into
 
 /** Importance of the events. The local player's own beat others of the same rank, never those above. */
-const RANK = { winner: 9, bounty: 8, pressure: 7, chain: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2, bomb: 1 } as const;
+const RANK = { winner: 9, bounty: 8, blastGrow: 7, chain: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2, bomb: 1 } as const;
 
 interface Point { x: number; y: number }
 export interface Box { x: number; y: number; w: number; h: number }
@@ -2065,17 +1841,14 @@ function recordBody(e: Entity, fx: Fx): void {
   startFrame(fx);
   const d = dataOf(e);
   const r = e.r;
-  let vx = num(e.vx, 0), vy = num(e.vy, 0);
+  const still = e.kind === "bomb"; // bombs never move
+  const vx = still ? 0 : num(e.vx, 0), vy = still ? 0 : num(e.vy, 0);
   const add = (left: number, top: number, right: number, bottom: number) => {
     bodies.push({ id: e.id, x: e.x - left, y: e.y - top, w: left + right, h: top + bottom, vx, vy });
   };
-  if (e.kind === "bomb") {
-    const sliding = num(d.slide, 0) > 0;
-    const per = kickPer(d) ?? config.bombSlideTicksPerCell;
-    vx = sliding ? (num(d.dx, 0) * C) / per : 0;
-    vy = sliding ? (num(d.dy, 0) * C) / per : 0;
+  if (still) {
     const swollen = r * 1.16;
-    const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === SPILL_BOMB ? SPILL_RING_R + 5 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : swollen + (sliding ? 14 : 8);
+    const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === SPILL_BOMB ? SPILL_RING_R + 5 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : swollen + 8;
     add(side, Math.max(side, swollen * 1.05 + 18), side, side); // the fuse sticks out at the top
     return;
   }
@@ -2211,7 +1984,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart, shatters, kicks, halvings]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart, shatters, halvings]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
     // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
@@ -2236,11 +2009,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); kicks.clear(); halvings.clear(); flashStart = -Infinity; chainHits.length = 0; }
-  if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity) && typeof nr.fuse === "number") {
-    const level = num(nr.level, 0), blast = pressureBlast(level);
-    const text = level === 1 ? "SHORT FUSES!" : `FUSE ${fuseText(nr.fuse)}`;
-    offerText(fx, RANK.pressure, blast > 0 ? `${text} · BLAST +${blast}` : text, PRESSURE_COLOR, scene.width / 2, C);
+  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); halvings.clear(); flashStart = -Infinity; chainHits.length = 0; }
+  if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) {
+    offerText(fx, RANK.blastGrow, `BLAST +${num(nr.level, 0) * config.blastGrowCells}`, BLAST_GROW_COLOR, scene.width / 2, C);
   }
 
   // Halved chains: chainSeq stays, unlike when a shorter chain replaces a longer one.
@@ -2306,28 +2077,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   for (const [owner, bombs] of spilled) {
     const at = next[owner] ?? bombs[0];
     offerText(fx, RANK.spill, `SPILL +${bombs.length}`, spillColor(owner), at.x, at.y, isMe(owner) || isMe(str(dataOf(bombs[0]).rootOwner, "")));
-  }
-
-  // A bomb was kicked, or a sliding one ran into something: dust at the side that hit. Not for one that was blocked before
-  // it moved or came to the end of its slide, nor for one about to go off anyway.
-  for (const e of Object.values(next)) {
-    const q = e.kind === "bomb" ? prev[e.id] : undefined;
-    if (!q) continue;
-    const a = dataOf(q), b = dataOf(e);
-    const seq = num(b.kickSeq, 0);
-    if (seq > num(a.kickSeq, 0)) {
-      kicks.set(e.id, { x: e.x, y: e.y, dx: num(b.dx, 0), dy: num(b.dy, 0), seq, t0: fx.time, shown: false });
-      fx.sfx.play("hit", { volume: 0.9 * nearMe(next, e.x, e.y, fx), pitch: 0.6 });
-      continue;
-    }
-    const was = num(a.slide, 0), per = kickPer(a);
-    const passed = num(a.fuse, 0) - num(b.fuse, 0); // ticks between the snapshots
-    if (was <= Math.max(0, passed) || was >= slideTicks(per) || num(b.slide, 0) > 0 || num(b.fuse, 0) <= 1) continue;
-    fx.particles.emit({
-      x: e.x + num(a.dx, 0) * e.r, y: e.y + num(a.dy, 0) * e.r, count: per ? 16 : 9, color: DUST_COLOR,
-      speed: per ? 90 : 55, life: 0.5, size: per ? 4.5 : 3.5, drag: 2, additive: false,
-    });
-    if (str(b.owner, "") === fx.me) fx.sfx.play("click", { volume: 0.25, pitch: 0.6 });
   }
 
   for (const e of Object.values(prev)) {
@@ -2448,14 +2197,6 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
 
 // --- HUD -------------------------------------------------------------------------------------------------
 
-/** Fuse ticks as seconds to the nearest quarter: "2.0s", "1.75s", "1.5s". */
-function fuseText(ticks: number): string {
-  const quarters = Math.round((ticks / config.tickHz) * 4);
-  return `${(quarters / 4).toFixed(quarters % 2 === 0 ? 1 : 2)}s`;
-}
-
-const pressureBlast = (level: number) => Math.max(0, level - 1) * config.pressureRangeStep;
-
 const secsOf = (ticks: number): number => Math.max(0, Math.ceil(ticks / config.tickHz));
 
 export interface Status { text: string; short?: string; color?: string; urgent: boolean }
@@ -2476,12 +2217,9 @@ export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> |
   if (ring <= config.sinkWarnTicks) return { text: `RING SINKS ${secsOf(ring)}`, color: "#ff5a47", urgent: true };
   const boost = num(me?.boost, 0);
   if (boost > 0) return { text: `SPEED ${(boost / config.tickHz).toFixed(1)}s`, color: SPEED_COLOR, urgent: false };
-  const fuses = due(rd.nextIn);
-  const first = num(rd.level, 0) === 0;
-  if (secsOf(fuses) <= PRESSURE_URGENT_SECS) {
-    return { text: `${first ? "SHORT" : "SHORTER"} FUSES IN ${secsOf(fuses)}`, color: PRESSURE_URGENT_COLOR, urgent: true };
-  }
-  const calm = ([["Ring sinks", ring], [first ? "Short fuses" : "Shorter fuses", fuses], ["Reactor", reactor ? Infinity : due(rd.reactorIn)]] as Array<[string, number]>)
+  const grow = due(rd.nextIn);
+  if (secsOf(grow) <= BLAST_GROW_URGENT_SECS) return { text: `LONGER BLASTS IN ${secsOf(grow)}`, color: BLAST_GROW_URGENT_COLOR, urgent: true };
+  const calm = ([["Ring sinks", ring], ["Longer blasts", grow], ["Reactor", reactor ? Infinity : due(rd.reactorIn)]] as Array<[string, number]>)
     .reduce((a, b) => (b[1] < a[1] ? b : a));
   return { text: calm[1] < Infinity ? `${calm[0]} in ${secsOf(calm[1])}s` : "", urgent: false };
 }
@@ -2610,7 +2348,6 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
   ghostMarks.length = 0;
   drawSpills(ctx, fx);
-  drawKicks(ctx, fx);
   const layout = hudLayout(W, H);
   drawEventText(ctx, fx, layout.arena);
   ctx.globalAlpha = 1;
