@@ -35,5 +35,16 @@
         "minutes": 1.2
       }
     ]
+  },
+  {
+    "id": "t3",
+    "title": "assets: the ring countdown is not hidden by the reactor countdown",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 6,
+    "done": false
   }
 ]
