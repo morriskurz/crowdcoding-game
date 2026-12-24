@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, chainBadgeShown, chainBadgeText, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureLine, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale } from "./assets.js";
+import { bombPips, bombTrail, chainBadgeShown, chainBadgeText, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureLine, reactorCharge, reactorNumberShown, reactorReach, slideGuide, spectateTarget, spillRing, spillScale } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -481,12 +481,12 @@ describe("bomb pips", () => {
 });
 
 describe("popups where a lot happens at once", () => {
-  /** "+N KO" popups on screen after knockouts at the given times, all at (or `dx` apart from) the same spot. */
+  /** "+1 <scorer>" popups on screen after knockouts at the given times, all at (or `dx` apart from) the same spot. */
   function shown(times: number[], at: number, dx = 0): string[] {
     const texts: string[] = [];
     const ctx: any = new Proxy({} as Record<string, unknown>, {
-      get(t, prop) {
-        if (prop === "fillText") return (s: string) => { if (/^\+\d+ KO$/.test(s) && t.fillStyle === "#ffd54a") texts.push(s); };
+      get(_t, prop) {
+        if (prop === "fillText") return (s: string) => { if (/^\+1 P\d+$/.test(s)) texts.push(s); };
         if (prop === "measureText") return () => ({ width: 50 });
         return () => undefined;
       },
@@ -496,7 +496,9 @@ describe("popups where a lot happens at once", () => {
     onSnapshot({ round: round("results") }, { round: round("play") }, mockFx(times[0]));
     times.forEach((t, i) => {
       const id = `c${i}`;
-      onSnapshot({ [id]: ent(id, "player", { ko: 0 }, 300 + i * dx, 300) }, { [id]: ent(id, "player", { ko: i + 1 }, 300 + i * dx, 300) }, mockFx(t));
+      const fx = mockFx(t);
+      fx.names = { k: `P${i + 1}` };
+      onSnapshot({ [id]: ent(id, "player", { deaths: 0 }, 300 + i * dx, 300) }, { [id]: ent(id, "player", { deaths: 1, killer: "k" }, 300 + i * dx, 300) }, fx);
       drawOverlay(ctx, mockFx(t));
     });
     texts.length = 0;
@@ -505,8 +507,8 @@ describe("popups where a lot happens at once", () => {
   }
 
   it("lets a new popup replace an older one it would cover, and keeps those further away", () => {
-    expect(shown([5000, 5000.2], 5000.3)).toEqual(["+2 KO"]);
-    expect(shown([5010, 5010.2], 5010.3, 120)).toEqual(["+1 KO", "+2 KO"]);
+    expect(shown([5000, 5000.2], 5000.3)).toEqual(["+1 P2"]);
+    expect(shown([5010, 5010.2], 5010.3, 120)).toEqual(["+1 P1", "+1 P2"]);
   });
 
   it("never stacks a crowd of popups into a tower", () => {
@@ -779,12 +781,11 @@ describe("chain leader", () => {
     expect(badge(0)).toBeUndefined();
   });
 
-  it("pops up the leader bounty when bountySeq rises, clear of the KO popup", () => {
+  it("pops up the leader bounty when bountySeq rises", () => {
     const from = { bountySeq: 0, ko: 0, chainSeq: 0, score: 0 };
     const hit = change(from, { bountySeq: 1, ko: 1, chainSeq: 1, chain: 2, score: 6 }, 3000, "a");
     const bounty = find(hit.texts, "+5 LEADER KO! x2")!;
     expect(bounty).toBeDefined();
-    expect(find(hit.texts, "+1 KO")!.y - bounty.y).toBeGreaterThanOrEqual(24);
     expect(find(hit.texts, "2 chain")).toBeUndefined();
     expect(hit.sounds).toContain("powerup");
     const plain = change(from, { ...from, ko: 1, score: 1 }, 3010, "a");
@@ -844,15 +845,13 @@ describe("chain leader", () => {
     expect(marks({ a: false, b: true })).toEqual([0, 1]);
   });
 
-  it("pops up the stolen chain when stealSeq rises, clear of the other popups of that moment", () => {
+  it("pops up the stolen chain when stealSeq rises, clear of the bounty popup of that moment", () => {
     const from = { stealSeq: 0, steal: 0, bountySeq: 0, ko: 0, score: 0 };
     const to = { stealSeq: 1, steal: 2, bountySeq: 1, ko: 1, score: 6, chain: 4 };
     const { texts } = change(from, to, 3050);
     const stolen = texts.find((t) => t.s === "+2 CHAIN STOLEN")!;
     expect(stolen.style).toBe(RED);
-    for (const other of ["+1 KO", "LEADER KO"]) {
-      expect(Math.abs(find(texts, other)!.y - stolen.y)).toBeGreaterThanOrEqual(24);
-    }
+    expect(Math.abs(find(texts, "LEADER KO")!.y - stolen.y)).toBeGreaterThanOrEqual(24);
   });
 
   it("pops up no stolen chain without a rise or across a round change", () => {
@@ -1271,10 +1270,22 @@ describe("knockout streak", () => {
     expect(y({ lead: true })).toBeGreaterThanOrEqual(100 + 14 + 11 + 8.5); // ring's outer edge plus the pip
   });
 
-  it("pops up only the +N KO for the scorer, no text for the longer blast", () => {
+  it("shows a knockout as one text, +1 and the scorer's name at the victim, and keeps the scorer's coin sound", () => {
+    const { prev, next } = scenario(1, 0);
+    const fx = mockFx(5990);
+    fx.me = "k";
+    fx.names = { k: "Kim" };
+    onSnapshot(prev, next, fx);
+    const c = recCtx();
+    drawOverlay(c.ctx, fx);
+    expect(c.texts.filter((t) => /^\+|KO/.test(t.s)).map((t) => t.s)).toEqual(["+1 Kim"]);
+    expect(fx.sfx.play.mock.calls.map(([n]: any[]) => n)).toContain("coin");
+  });
+
+  it("pops up no text at the scorer, neither for the KO nor for the longer blast", () => {
     const from = { ko: 0, koRange: 0, range: 2, bombs: 1 };
     const hit = change(from, { ko: 1, koRange: 1, range: 3, bombs: 2 }, 6000);
-    expect(hit.all).toContain("+1 KO");
+    expect(hit.all).not.toContain("KO");
     expect(hit.all).not.toContain("BLAST");
     const max = { ko: 3, koRange: 3, range: config.koRangeMax, bombs: 1 };
     expect(change(max, { ...max, ko: 4 }, 6100).all).not.toContain("BLAST");
@@ -1503,6 +1514,18 @@ describe("reactor", () => {
     const e = reactor(3, 90);
     const short = { ...e, data: { ...(e.data as object), fuse: 5 } } as Entity;
     expect(frame({ round: round(), [REACTOR_ID]: short }).arcs).toEqual(frame({ round: round(), [REACTOR_ID]: e }).arcs);
+  });
+
+  it("hides its number while a living player on its cell or the one below has a name there", () => {
+    const at = (dx: number, dy: number, data: Record<string, unknown> = {}) => ent("p", "player", data, X + dx * C, Y + dy * C);
+    const shown = (p: Entity) => inCell(frame({ round: round(), [REACTOR_ID]: reactor(3, 90), p }));
+    for (const dy of [0, 1]) {
+      expect(reactorNumberShown([at(0, dy)])).toBe(false);
+      expect(shown(at(0, dy))).toEqual([]);
+      expect(reactorNumberShown([at(0, dy, { dead: true })])).toBe(true);
+    }
+    for (const [dx, dy] of [[0, -1], [0, 2], [1, 0], [-1, 1]]) expect(reactorNumberShown([at(dx, dy)])).toBe(true);
+    expect(shown(at(0, 2))).toEqual(["3"]); // back once they leave
   });
 
   it("fills its ring as the next +1 comes closer, and shows a full orange one at the maximum", () => {

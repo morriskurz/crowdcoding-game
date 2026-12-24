@@ -1740,7 +1740,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       popup(p.x, p.y + 32, "STREAK LOST", STREAK_LOST_COLOR, fx, 1.2, 14, true); // below the ghost: the KO popups rise above it
     }
     const koUp = num(b.ko, 0) > num(a.ko, 0);
-    // A knockout hands over a bomb too, but has its own popups.
+    // A knockout hands over a bomb too, but has its own popup at the victim.
     const bombUp = !koUp && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity);
     if (bombUp) {
       popup(p.x, p.y - 52, "+1 BOMB", "#ffb02e", fx, 1.2, 18, true);
@@ -1748,15 +1748,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
     if (gain > 0) scoreFountain(p, gain, fx);
-    if (koUp) {
-      popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
-      if (mine) fx.sfx.play("coin");
-    }
+    if (koUp && mine) fx.sfx.play("coin"); // the text of a knockout is the "+1 name" at the victim
     if (pr.round === nr.round && num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
       chainBadge(p.id, num(b.chainCx, -1), num(b.chainCy, -1), num(b.chain, 0), fx);
     }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
-    // Above the "+N KO" popup of the same moment; both rise at the same speed.
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
       popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true);
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
@@ -1892,6 +1888,14 @@ export function chainBadgeShown(count: number, points: number, cx: number, cy: n
   return !players.some((p) => dataOf(p).dead !== true && Math.floor(p.x / C) === cx && Math.floor(p.y / C) === cy);
 }
 
+/** Whether the reactor shows its range: not while a living player on its cell or the one below has a name there. */
+export function reactorNumberShown(players: readonly Entity[]): boolean {
+  return !players.some((p) => {
+    const cy = Math.floor(p.y / C);
+    return dataOf(p).dead !== true && Math.floor(p.x / C) === REACTOR_CX && (cy === REACTOR_CY || cy === REACTOR_CY + 1);
+  });
+}
+
 /** Chain numbers: plain white with their points in small gold, still, solid until they fade at the end. */
 function drawChainBadges(ctx: CanvasRenderingContext2D, players: readonly Entity[], fx: Fx): void {
   const px = config.chainBadgePx;
@@ -2022,7 +2026,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillRect(0, 0, W, H);
   }
   ctx.globalAlpha = 1;
-  for (const range of reactorMarks) {
+  if (reactorNumberShown(players)) for (const range of reactorMarks) {
     const s = fx.camera.worldToScreen(centre(REACTOR_CX), centre(REACTOR_CY));
     reactorNumber(ctx, range, s.x, s.y, REACTOR_NUMBER_PX * fx.camera.zoom);
   }
