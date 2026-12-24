@@ -1,45 +1,52 @@
 {
-  "intent": "There is exactly one bonus on top of the 1 point per knockout: knock out the player with the red ring for 5 extra points. The doubled-points hunt, the survival bonus and the stolen chain are gone with everything they drew, so players only have to look for one red ring.",
+  "intent": "Bombs are no longer obstacles you just bump into: walk into a bomb, yours or a rival's, and it shoots three cells ahead of you with a fresh 2 second fuse, so players can clear their escape route or fire bombs at rivals. The neutral reactor in the middle is bolted down and cannot be kicked; the bomb's colour still shows who scores with it.",
   "accept": [
-    "A knockout scores 1 point, knocking out the red-ringed leader scores 5 more, and nothing else ever changes a score: no doubled points after a leader knockout, no points for surviving as leader (rules tests)",
-    "Knocking out the leader no longer adds chain length to the scorer; the leader still loses their chain and the ring moves on",
-    "The red ring on the leader is plain, without a progress arc; no crosshair badge beside a player's head, no red crosshair on bombs, no 'KO x2' countdown in the HUD, no UNTOUCHED or CHAIN STOLEN text",
-    "The leader knockout text shows the full number of points gained (+6), and every score in the state and on the scoreboard is a whole number (test over a simulated round)"
+    "A living player who walks into a bomb (own or rival's, resting or sliding) sends it up to 3 cells in the direction they face, clearly faster than a dropped bomb slides; a wall, brick, water, bomb or player on the way stops it early",
+    "A kick sets that bomb's fuse to 2 seconds, and its fuse display restarts",
+    "The same bomb cannot be kicked again within 0.5 s of a kick, while another bomb can",
+    "A bomb with a closed cell right behind it is not kicked and keeps its fuse, so pushing it against a wall never delays the blast",
+    "A kick is recognisable on the board without any text (impact burst and fast motion streaks), and bots kick bombs too, so it happens in ordinary play"
   ],
   "rounds": [
     {
       "verdict": "pass",
-      "score": 3,
+      "score": 4,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "A knockout scores 1 point, knocking out the red-ringed leader scores 5 more, and nothing else ever changes a score: no doubled points after a leader knockout, no points for surviving as leader (rules tests)",
+          "text": "A living player who walks into a bomb (own or rival's, resting or sliding) sends it up to 3 cells in the direction they face, clearly faster than a dropped bomb slides; a wall, brick, water, bomb or player on the way stops it early",
           "met": true,
-          "evidence": "rules.ts knockOut: score++ plus leaderBountyPoints only if the victim leads; tickLeader pays nothing. Tests I ran green: 'knocking the leader out gives exactly 6 points', 'the next ordinary knockout right after gives exactly 1', 'surviving as leader is worth nothing', and the whole-round check score"
+          "evidence": "rules.ts kickBomb + rules.test.ts 'kicking bombs': 3 cells in 12 ticks in all four directions, rival's and own bombs, resting and sliding, stops at brick/wall/water/bomb/player (dropped bomb: 15 ticks per cell). after/video.mp4 ~14.4-14.7 s: bot4 kicks a bomb left along the bottom row; dust shows wh"
         },
         {
-          "text": "Knocking out the leader no longer adds chain length to the scorer; the leader still loses their chain and the ring moves on",
+          "text": "A kick sets that bomb's fuse to 2 seconds, and its fuse display restarts",
           "met": true,
-          "evidence": "rules.ts knockOut: the steal/recordChain block is removed. Test 'knocking the leader out gives exactly 6 points and leaves the scorer's chain alone; the lead passes on' checks scorer chain 1 unchanged, victim chain 0 and lead false, lead moves to b."
+          "evidence": "rules.ts sets fuse = fuseMax = kickFuseTicks (30 ticks = 2 s); test 'blasts exactly kickFuseTicks after the kick' for long and short fuses. drawBomb derives pulse and red glow from fuse/fuseMax, so the display restarts with it."
         },
         {
-          "text": "The red ring on the leader is plain, without a progress arc; no crosshair badge beside a player's head, no red crosshair on bombs, no 'KO x2' countdown in the HUD, no UNTOUCHED or CHAIN STOLEN text",
+          "text": "The same bomb cannot be kicked again within 0.5 s of a kick, while another bomb can",
           "met": true,
-          "evidence": "after/shot-2 and shot-3: bot4 wears a plain red ring and its bomb is a normal bomb; before/shot-2 and shot-3 show the arc on the ring and a red crosshair on that bomb. Not on screen in either clip: head badge, 'KO x2', UNTOUCHED, CHAIN STOLEN; the diff deletes drawHuntBadge, the statusLine hunt entr"
+          "evidence": "rules.test.ts 'nobody kicks the same bomb again for kickCooldownTicks; another bomb can be kicked meanwhile': refused after 7 ticks, allowed after 8 (0.53 s), second bomb kicked on the next tick."
         },
         {
-          "text": "The leader knockout text shows the full number of points gained (+6), and every score in the state and on the scoreboard is a whole number (test over a simulated round)",
+          "text": "A bomb with a closed cell right behind it is not kicked and keeps its fuse, so pushing it against a wall never delays the blast",
           "met": true,
-          "evidence": "assets.ts onSnapshot offers `+${1 + leaderBountyPoints} LEADER KO!`; test expects '+6 LEADER KO!' (no leader knockout occurs in the clip). Whole numbers: the full-round rules test asserts Number.isInteger(score) at every tick, and the board prints String(score) of it."
+          "evidence": "rules.test.ts 'with the cell behind it closed it is no kick: the fuse runs on, however long the push', for brick, wall, water, bomb and player."
+        },
+        {
+          "text": "A kick is recognisable on the board without any text (impact burst and fast motion streaks), and bots kick bombs too, so it happens in ordinary play",
+          "met": true,
+          "evidence": "after/video.mp4: white-yellow star at the kicked side at about 9.3, 14.4, 14.7, 16.5 and 17.4 s, wide streaks in the owner's colour behind the bomb at 14.6 s; no text. All by bots in ordinary play; the bot test requires kicks on over 15% of placed bombs. The three still shots miss the kicks. None in"
         }
       ],
       "findings": [
-        "older: name tags overlap when players stand close: 'bot7' and 'bot8' are drawn over each other beside the reactor in shot-3, and 'bot3' lies over bot0's body in shot-1 (same in the before shots). Placement is in nameStyle/placeName in assets.ts.",
-        "minor, not blocking: the comment above drawBubbleRim in assets.ts still mentions 'the x2 on the left', which this feature removed."
+        "minor: in a crowded corner the kick star (drawKicks in assets.ts, drawn over the finished frame) covers the kicker's face for about 0.3 s, e.g. bot4 at 14.4 s; a smaller KICK_STAR_R would help. Not blocking.",
+        "older: names of players standing close together overlap (bot3/bot5/bot11 in the lower right; before/shot-3 bot3/bot5), drawn by the name code in assets.ts.",
+        "older: SPILL / CHAIN / LEADER KO texts still sit on the field over bricks (before/shot-3 '+6 LEADER KO', after/shot-3 'SPILL +2'), drawn by drawEventText in assets.ts."
       ],
-      "packagesTree": "95ead841b26f48e6c205c68a6a042fb9790f3b11+e646035b3e373c36182511726df86abfc3453bf1",
-      "at": "2026-12-24T13:22:07.163Z"
+      "packagesTree": "25c2d140fd1cf7aa20c7e62ba02b8ef7de18d4a5+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T13:58:45.151Z"
     }
   ]
 }

@@ -25,6 +25,10 @@ export const config = {
   blastTicks: 8, // how long a blast burns (and kills) after it goes off
   bombSlideTicksPerCell: 15, // a placed bomb slides one cell per second in the direction its placer faced
   bombSlideTicks: 45, // it slides for 3 s (its whole fuse), unless a wall, brick, bomb or player stops it first
+  kickCells: 3, // a living player walking into a bomb kicks it up to this many cells ahead
+  kickTicksPerCell: 4, // a kicked bomb crosses a cell in this many ticks: much faster than a dropped one
+  kickFuseTicks: 30, // 2 s: a kick resets the fuse of the bomb to this
+  kickCooldownTicks: 8, // the same bomb cannot be kicked again for 0.5 s (rounded up to whole ticks)
 
   // Pickups dropped by broken bricks
   pickupChance: 0.12,

@@ -1,57 +1,76 @@
 [
   {
     "id": "t1",
-    "title": "assets: only the plain red leader ring remains, all other bonus visuals removed",
+    "title": "config: kick distance, speed, fuse and cooldown",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 3,
+    "actualMin": 1.1,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 1.1
+      }
+    ]
+  },
+  {
+    "id": "t2",
+    "title": "rules: walking into a bomb kicks it 3 cells, resets its fuse to 2 s, 0.5 s cooldown per bomb + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "actualMin": 4.3,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 4.3
+      }
+    ]
+  },
+  {
+    "id": "t3",
+    "title": "rules: bots kick bombs out of their way and at rivals + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "actualMin": 4.4,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 4.4
+      }
+    ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: kick impact burst, fast streaks behind a kicked bomb, thump sound",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 15,
-    "actualMin": 2.5,
+    "actualMin": 4.4,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.5
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "rules: the leader bounty is the only bonus; hunt, survival bonus and chain steal removed",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 12,
-    "actualMin": 1.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.5
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "config: drop the values of the removed bonuses",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 3,
-    "actualMin": 0.8,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 0.8
+        "minutes": 4.4
       }
     ]
   }
