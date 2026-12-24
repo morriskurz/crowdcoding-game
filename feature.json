@@ -1,9 +1,9 @@
 {
-  "id": "40",
-  "spec": "Replace the five chain visuals with one 32px white chain-count badge over each bomb origin for 3s; remove the chain popup, sparkle burst, splash ring, gold crown, and knockout indicator.",
+  "id": "41",
+  "spec": "At 90s, all bombs fuse to 2s. Then every 20s, blast radius +1 and fuse -0.25s, down to a minimum of 0.5s. A timer is shown center-screen.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/40-bomber-20261101",
+  "branch": "f/41-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-24T02:48:16.183Z"
+  "updatedAt": "2026-12-24T03:44:28.195Z"
 }
