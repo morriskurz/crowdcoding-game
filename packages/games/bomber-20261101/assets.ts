@@ -34,7 +34,7 @@ const SPILL_HOT = "#ff2a12"; // the rim of its body on a flash
 const SPILL_RING_R = C * 0.95; // px, the ring on a full fuse
 const SPILL_FLASHES = 14; // per second
 const SPILL_HALF_W = C * 0.36; // px, half the width of the blast's cross
-const SPILL_GLOW_SECS = 0.6; // its cross and shockwave last this long; the blast itself is gone a little sooner
+const SPILL_GLOW_SECS = 0.6; // its cross lasts this long; the blast itself is gone a little sooner
 const TRAIL_GAP = 3; // px between a sliding bomb and its speed streaks
 const TRAIL_LEN = 28; // px, the middle streak at its longest
 const KICK_TRAIL_LEN = C * 1.4; // the same behind a kicked bomb
@@ -66,6 +66,11 @@ const SHIELD_GAP_LEAD = 14;
 const SHATTER_SECS = 0.55; // a broken bubble's ring and shards
 const SHATTER_SHARDS = 9;
 
+const KO_RING_SECS = 0.4; // the white ring where a player was knocked out
+const KO_RING_R0 = 8; // px, its radius at the start
+const KO_RING_R = 24; // px, at the end: just outside the body
+const KO_RING_DARK = "#0b0e14"; // its thin edge, to stand out from white-hot fire
+
 export const scene: Scene = {
   width: COLS * C,
   height: ROWS * C,
@@ -94,6 +99,7 @@ interface Shatter { x: number; y: number; r: number; seq: number; t0: number; sh
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
 interface Kick { x: number; y: number; dx: number; dy: number; seq: number; t0: number; shown: boolean }
 const kicks = new Map<string, Kick>(); // fresh kicks by bomb id. Starts when the bomb is first drawn kicked: entities lag behind the snapshots
+const koRings = new Map<string, { x: number; y: number; t0: number }>(); // fresh knockouts by the victim's id
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -404,7 +410,7 @@ function worldOnScreen(): { x: number; y: number; w: number; h: number } {
   return { x: (scene.width - w) / 2, y: (scene.height - h) / 2, w, h };
 }
 
-/** Closed in, the sea and the shockwaves reach past the arena's place, under the HUD: cut them off there. */
+/** Closed in, the sea and effects at its edge reach past the arena's place, under the HUD: cut them off there. */
 function clipToArena(ctx: CanvasRenderingContext2D): void {
   if (closeUp <= 1) return;
   const { x, y, w, h } = worldOnScreen();
@@ -1061,6 +1067,33 @@ function drawShatters(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.restore();
 }
 
+/** A white ring around everyone just knocked out, in arena coordinates over the fire: opens fast, then fades. */
+function drawKoRings(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  if (!koRings.size) return;
+  const origin = fx.camera.worldToScreen(0, 0);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(fx.camera.zoom, fx.camera.zoom);
+  clipToArena(ctx);
+  for (const [id, k] of koRings) {
+    const t = Math.max(0, (fx.time - k.t0) / KO_RING_SECS);
+    if (t >= 1) { koRings.delete(id); continue; }
+    const width = 5 - 3 * t;
+    const fade = Math.min(1, (1 - t) * 2);
+    ctx.beginPath();
+    ctx.arc(k.x, k.y, KO_RING_R0 + (KO_RING_R - KO_RING_R0) * (1 - (1 - t) ** 3), 0, Math.PI * 2);
+    ctx.globalAlpha = 0.6 * fade;
+    ctx.strokeStyle = KO_RING_DARK;
+    ctx.lineWidth = width + 3;
+    ctx.stroke();
+    ctx.globalAlpha = fade;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const color = playerColor(e.id);
@@ -1590,9 +1623,8 @@ function crossPath(ctx: CanvasRenderingContext2D, b: SpillBlast): void {
 }
 
 /**
- * Blasts of spilled bombs, each at its time `t` (0..1): a white-hot cross with a thick outline in the victim's colour and
- * a shockwave in that colour. The white goes first, so the players under it show again. Layer by layer, not blast by
- * blast: the bombs of one victim go off side by side, and no cross may hide the outline of the next.
+ * Blasts of spilled bombs, each at its time `t` (0..1): a white-hot cross with a thick outline in the victim's
+ * colour. The white goes first, so the players under it show again. Layer by layer, not blast by blast: the bombs of one victim go off side by side, and no cross may hide the outline of the next.
  */
 function drawSpillBlasts(ctx: CanvasRenderingContext2D, list: ReadonlyArray<{ blast: SpillBlast; t: number }>): void {
   ctx.save();
@@ -1617,18 +1649,6 @@ function drawSpillBlasts(ctx: CanvasRenderingContext2D, list: ReadonlyArray<{ bl
     ctx.lineWidth = 5;
     crossPath(ctx, blast);
     ctx.stroke();
-  }
-  for (const { blast, t } of list.slice(-1)) { // the newest only: several shockwaves at once hide the arena
-    const end = (Math.max(blast.up, blast.down, blast.left, blast.right) + 1.2) * C; // past the tips
-    const radius = C * 0.5 + (end - C * 0.5) * (1 - (1 - t) ** 2);
-    for (const [color, w, alpha] of [[SPILL_DARK, 9, 0.6], [blast.color, 5, 1]] as const) {
-      ctx.globalAlpha = alpha * line(t);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = w;
-      ctx.beginPath();
-      ctx.arc(blast.x, blast.y, radius, 0, Math.PI * 2);
-      ctx.stroke();
-    }
   }
   ctx.restore();
 }
@@ -2031,7 +2051,9 @@ function recordBody(e: Entity, fx: Fx): void {
 function obstaclesOnScreen(fx: Fx): Obstacle[] {
   const z = fx.camera.zoom;
   const pad = 2; // rounding of the camera
-  const list = [...bodies, ...nameTags.values()].map((b) => {
+  const side = KO_RING_R + 4; // with its line at its widest, so the text need not move as it opens
+  const rings = [...koRings.values()].map((k) => ({ x: k.x - side, y: k.y - side, w: 2 * side, h: 2 * side, vx: 0, vy: 0 }));
+  const list = [...bodies, ...nameTags.values(), ...rings].map((b) => {
     const s = fx.camera.worldToScreen(b.x, b.y);
     return { x: s.x - pad, y: s.y - pad, w: b.w * z + 2 * pad, h: b.h * z + 2 * pad, vx: b.vx * z, vy: b.vy * z };
   });
@@ -2113,18 +2135,6 @@ function nearMe(next: Readonly<Ents>, x: number, y: number, fx: Fx): number {
   return clamp(1 - dist / 700, 0.25, 1);
 }
 
-/** Upward fountain over a bomber whose score just rose by `gain`: its own colour mixed with gold sparks. */
-function scoreFountain(p: Entity, gain: number, fx: Fx): void {
-  const count = clamp(Math.round(config.scoreBurstCount + (gain - 1) * config.scoreBurstPerPoint), config.scoreBurstCount, config.scoreBurstMaxCount);
-  const gold = Math.round(count * config.scoreBurstGoldShare);
-  const jet = {
-    x: p.x, y: p.y, angle: -Math.PI / 2, spread: 1.1, speedJitter: 0.4, shrink: false,
-    life: config.scoreBurstLife, gravity: config.scoreBurstGravity, drag: 0.1,
-  };
-  fx.particles.emit({ ...jet, count: count - gold, color: playerColor(p.id), speed: config.scoreBurstSpeed, size: config.scoreBurstSize });
-  fx.particles.emit({ ...jet, count: gold, color: "#ffd54a", speed: config.scoreBurstSpeed * 1.15, size: config.scoreBurstSize * 0.7 });
-}
-
 /** A shield left the field. Whoever stands there and carries one only now took it; else it ran out, or sank. */
 function shieldGone(e: Entity, prev: Readonly<Ents>, next: Readonly<Ents>, fx: Fx): void {
   const taker = Object.values(next).find((p) =>
@@ -2142,7 +2152,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart, shatters, kicks]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart, shatters, kicks, koRings]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
     // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
@@ -2167,7 +2177,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); kicks.clear(); flashStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); kicks.clear(); koRings.clear(); flashStart = -Infinity; chainHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity) && typeof nr.fuse === "number") {
     const level = num(nr.level, 0), blast = pressureBlast(level);
     const text = level === 1 ? "SHORT FUSES!" : `FUSE ${fuseText(nr.fuse)}`;
@@ -2295,7 +2305,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       if (mine) fx.camera.shake(5, 0.25);
     }
     if (num(b.deaths, 0) > num(a.deaths, 0)) {
-      fx.particles.emit({ x: p.x, y: p.y, count: 40, color: playerColor(p.id), speed: 220, life: 0.9, size: 3, drag: 2 });
+      if (b.drowned !== true) koRings.set(p.id, { x: p.x, y: p.y, t0: fx.time }); // the splash tells a drowning
       fx.sfx.play(mine ? "die" : "hurt", { volume: mine ? 1 : 0.45 * nearMe(next, p.x, p.y, fx) });
       if (mine) fx.camera.shake(12, 0.5);
       const killer = str(b.killer, "");
@@ -2318,9 +2328,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (mine && !koUp && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity)) {
       offerText(fx, RANK.bomb, "+1 BOMB", "#ffb02e", p.x, p.y, true);
     }
-    // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
-    const gain = num(b.score, 0) - num(a.score, 0);
-    if (gain > 0) scoreFountain(p, gain, fx);
     if (koUp && mine) fx.sfx.play("coin");
     // The bomb count of a finished chain, at the cell of its first bomb.
     const links = num(b.chain, 0), cx = num(b.chainCx, -1), cy = num(b.chainCy, -1);
@@ -2331,7 +2338,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
       // All the knockout gives: its own point and the bounty.
       offerText(fx, RANK.bounty, `+${1 + config.leaderBountyPoints} LEADER KO!`, LEADER_COLOR, p.x, p.y, mine || p.id === myHunter);
-      fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
     if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
@@ -2463,6 +2469,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
   ghostMarks.length = 0;
   drawSpills(ctx, fx);
+  drawKoRings(ctx, fx);
   drawKicks(ctx, fx);
   const layout = hudLayout(W, H);
   drawEventText(ctx, fx, layout.arena);
