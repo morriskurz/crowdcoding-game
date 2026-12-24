@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureTimer, slideGuide, torchTimer } from "./assets.js";
+import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureTimer, reactorCharge, reactorReach, slideGuide, spectateTarget, torchTimer } from "./assets.js";
 import { config } from "./config.js";
-import { REVENGE_BOMB, ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -1496,5 +1496,148 @@ describe("fuse pressure timer", () => {
     expect(near.length).toBeGreaterThan(0);
     for (const t of near) expect(t.alpha).toBeLessThanOrEqual(0.6);
     expect(c.texts.find((t) => t.s === "SHORT FUSES!")!.y).toBeLessThan(200);
+  });
+});
+
+describe("reactor", () => {
+  const GREEN = "#7cff3a", HOT = "#ffb020";
+  const C = config.cell;
+  const X = (REACTOR_CX + 0.5) * C, Y = (REACTOR_CY + 0.5) * C;
+  const FLOOR = ".".repeat(config.cols * config.rows);
+  const reactor = (range: number, grow: number) =>
+    ent(REACTOR_ID, "bomb", { type: REACTOR_BOMB, owner: "", range, grow, fuse: 1e6, fuseMax: 1e6, cx: REACTOR_CX, cy: REACTOR_CY, dx: 0, dy: 0, slide: 0 }, X, Y);
+  const round = (more: Record<string, unknown> = {}) => {
+    const r = roundEnt();
+    Object.assign(r.data as object, { reactorIn: 0, ...more });
+    return r;
+  };
+
+  /** Records stroked arcs, floor rects, texts and evenodd clips. */
+  function recCtx() {
+    const arcs: { x: number; y: number; r: number; from: number; to: number; style: string }[] = [];
+    const rects: { x: number; y: number; w: number; h: number; style: string; alpha: number }[] = [];
+    const texts: { s: string; x: number; y: number }[] = [];
+    const clips: { x: number; y: number }[] = [];
+    let cur = { x: 0, y: 0, r: 0, from: 0, to: 0 };
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { cur = { x, y, r, from, to }; };
+        if (prop === "stroke") return () => { arcs.push({ ...cur, style: String(t.strokeStyle) }); };
+        if (prop === "clip") return () => { clips.push({ x: cur.x, y: cur.y }); };
+        if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { rects.push({ x, y, w, h, style: String(t.fillStyle), alpha: Number(t.globalAlpha) }); };
+        if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x, y }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, arcs, rects, texts, clips };
+  }
+  /** Draws a whole frame of these entities. */
+  function frame(ents: Ents, time = 9000) {
+    const c = recCtx();
+    const fx = mockFx(time);
+    onSnapshot(null, ents, fx);
+    drawBackground(c.ctx, fx);
+    for (const e of Object.values(ents)) drawEntity(c.ctx, e, fx);
+    drawOverlay(c.ctx, fx);
+    return c;
+  }
+  const inCell = (c: ReturnType<typeof frame>) => c.texts.filter((t) => Math.hypot(t.x - X, t.y - Y) < 5).map((t) => t.s);
+  /** The part of the green or orange progress ring that is filled, 0 without one. */
+  const filled = (c: ReturnType<typeof frame>, color: string) =>
+    Math.max(0, ...c.arcs.filter((a) => a.style === color && a.from === -Math.PI / 2).map((a) => (a.to - a.from) / (Math.PI * 2)));
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("is green with its range on it, unlike a bomb, and looks the same whatever its fuse", () => {
+    for (const range of [2, 5]) {
+      const c = frame({ round: round(), [REACTOR_ID]: reactor(range, 90) });
+      expect(inCell(c)).toEqual([String(range)]);
+      expect(c.arcs.map((a) => a.style)).toContain(GREEN);
+      expect(c.arcs.map((a) => a.style)).not.toContain("#d6c7a1"); // no fuse cord
+    }
+    const bomb = frame({ round: round(), b: ent("b", "bomb", { owner: "a", fuse: 25, fuseMax: 45 }, X, Y) });
+    expect(inCell(bomb)).toEqual([]);
+    expect(bomb.arcs.map((a) => a.style)).not.toContain(GREEN);
+    expect(bomb.arcs.map((a) => a.style)).toContain("#d6c7a1");
+    const e = reactor(3, 90);
+    const short = { ...e, data: { ...(e.data as object), fuse: 5 } } as Entity;
+    expect(frame({ round: round(), [REACTOR_ID]: short }).arcs).toEqual(frame({ round: round(), [REACTOR_ID]: e }).arcs);
+  });
+
+  it("fills its ring as the next +1 comes closer, and shows a full orange one at the maximum", () => {
+    const T = config.reactorGrowTicks, MAX = config.reactorMaxRange;
+    expect(reactorCharge(2, T)).toEqual({ share: 0, full: false });
+    expect(reactorCharge(2, T / 4)).toEqual({ share: 0.75, full: false });
+    expect(reactorCharge(MAX, 0)).toEqual({ share: 1, full: true });
+    const at = (range: number, grow: number) => frame({ round: round(), [REACTOR_ID]: reactor(range, grow) });
+    expect(filled(at(2, T), GREEN)).toBe(0);
+    expect(filled(at(2, T / 4), GREEN)).toBeCloseTo(0.75);
+    expect(filled(at(MAX, 0), HOT)).toBeCloseTo(1);
+    expect(filled(at(MAX, 0), GREEN)).toBe(0);
+  });
+
+  it("hints its reach over bricks, up to walls, water and the border", () => {
+    expect(reactorReach(FLOOR, 2).map((a) => a.length)).toEqual([2, 2, 2, 2]);
+    expect(reactorReach(FLOOR, 6).map((a) => a.length)).toEqual([6, 6, 5, 5]); // the last cell up and down is the border
+    const put = (cx: number, cy: number, t: string) => { const i = cy * config.cols + cx; return FLOOR.slice(0, i) + t + FLOOR.slice(i + 1); };
+    expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, "#"), 4)[0]).toHaveLength(1);
+    expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, WATER), 4)[0]).toHaveLength(1);
+    expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, "b"), 4)[0]).toHaveLength(4);
+
+    const wash = (ents: Ents) => frame(ents).rects.filter((r) => r.style === GREEN && r.w === C && r.h === C);
+    const cells = wash({ round: round(), [REACTOR_ID]: reactor(3, 90) });
+    expect(cells).toHaveLength(12);
+    for (const r of cells) expect(r.alpha).toBeLessThanOrEqual(0.12);
+    expect(wash({ round: round() })).toEqual([]);
+  });
+
+  it("counts down to the next one on its cell, during play only", () => {
+    const T = config.reactorRespawnTicks;
+    const wait = (reactorIn: number, more: Record<string, unknown> = {}) => frame({ round: round({ reactorIn, ...more }) });
+    expect(inCell(wait(T))).toEqual([String(T / config.tickHz)]);
+    expect(inCell(wait(16))).toEqual(["2"]);
+    expect(inCell(wait(15))).toEqual(["1"]);
+    expect(filled(wait(T), GREEN)).toBe(0);
+    expect(filled(wait(T / 5), GREEN)).toBeCloseTo(0.8);
+    for (const none of [wait(0), wait(100, { phase: "results" })]) {
+      expect(inCell(none)).toEqual([]);
+      expect(none.arcs.map((a) => a.style)).not.toContain(GREEN);
+    }
+  });
+
+  it("keeps the calm pressure digits off the reactor and its respawn marker", () => {
+    const pressure = { level: 0, fuse: 45, nextIn: 900, ticksLeft: 2000 };
+    expect(frame({ round: round(pressure), [REACTOR_ID]: reactor(2, 90) }).clips).toEqual([{ x: X, y: Y }]);
+    expect(frame({ round: round({ ...pressure, reactorIn: 60 }) }).clips).toEqual([{ x: X, y: Y }]);
+    expect(frame({ round: round(pressure) }).clips).toEqual([]);
+    // The last seconds before a step are shown whole.
+    expect(frame({ round: round({ ...pressure, nextIn: 60 }), [REACTOR_ID]: reactor(2, 90) }).clips).toEqual([]);
+  });
+
+  it("does not draw the spectator camera, alone or next to bombs", () => {
+    const p = ent("p", "player", { ko: 1 }, 60, 60);
+    const near = ent("b", "bomb", { owner: "p" }, X + C, Y);
+    onSnapshot(null, { round: round() }, mockFx(9100));
+    expect(spectateTarget([reactor(2, 90), p], {}, mockFx(9100))).toEqual({ x: 60, y: 60, focus: "p" });
+    expect(spectateTarget([reactor(2, 90), near, p], {}, mockFx(9100))).toEqual({ x: X + C, y: Y, focus: "p" });
+  });
+
+  it("appears without the click of an own bomb, for spectators too", () => {
+    const fx = mockFx(9200); // me is ""
+    onSnapshot({ round: round() }, { round: round(), [REACTOR_ID]: reactor(2, 90) }, fx);
+    expect(fx.sfx.play).not.toHaveBeenCalled();
+  });
+
+  it("stands on open floor before the first tiles arrive", () => {
+    const c = frame({ round: ent("round", "round", { phase: "play", round: 1 }) });
+    const wallAt = (cx: number, cy: number) => c.rects.some((r) => r.style === "#2c3557" && r.x === cx * C && r.y === cy * C);
+    for (const dx of [-1, 0, 1]) expect(wallAt(REACTOR_CX + dx, REACTOR_CY)).toBe(false);
+    expect(wallAt(REACTOR_CX - 3, REACTOR_CY)).toBe(true);
   });
 });

@@ -1,86 +1,54 @@
 {
-  "intent": "Halfway through a round the bombs turn frantic: from 90 s on every bomb has a 2 s fuse, and every 20 s after that all blasts reach one cell further and fuses lose another quarter second (never below 0.5 s). A big see-through countdown in the middle of the screen tells every player when the next step hits and how short the fuse is now.",
+  "intent": "A neutral reactor bomb sits on the centre cell of the arena and never goes off by itself. Its blast range starts at 2 and grows by 1 every 12 s up to 6. Any player's blast that reaches it sets it off as part of that player's chain: the reactor's knockouts and chain length go to them. 25 s after it blew up a fresh reactor appears at the centre.",
   "accept": [
-    "Until 90 s of a round have passed, bombs keep their 3 s fuse and normal blast range; a test shows a bomb placed after 90 s has a 2 s fuse and a bomb already lying is cut down to 2 s",
-    "Every 20 s after that (110 s, 130 s, ...) newly placed bombs reach 1 cell further and their fuse is 0.25 s shorter, never under 0.5 s; a test checks at least two steps and the floor",
-    "A new round starts again with the normal fuse and range",
-    "A large translucent timer is drawn in the centre of the screen during play: before 90 s it counts down to the short fuses, afterwards it shows the current fuse length and counts down to the next step; it is visible in the after clip and absent in the before clip",
-    "The centre timer does not hide the player or bombs under it (it is see-through) and is not shown on the results screen"
+    "At round start a reactor bomb stands on the centre cell with range 2; it is drawn clearly different from player bombs and shows its current range",
+    "Its range grows by 1 every 12 s up to 6, and it never explodes on its own fuse",
+    "A player's blast reaching the reactor detonates it in the same tick; players knocked out by the reactor's blast count as knockouts for that player and the reactor counts as a bomb of their chain",
+    "After detonation the centre is empty (a visible countdown marker) and a new reactor with range 2 appears there 25 s later",
+    "In the preview clip the reactor is visible at the centre and bots set it off at least once"
   ],
   "rounds": [
     {
-      "verdict": "fix",
+      "verdict": "pass",
       "score": 3,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "Until 90 s of a round have passed, bombs keep their 3 s fuse and normal blast range; a test shows a bomb placed after 90 s has a 2 s fuse and a bomb already lying is cut down to 2 s",
+          "text": "At round start a reactor bomb stands on the centre cell with range 2; it is drawn clearly different from player bombs and shows its current range",
           "met": true,
-          "evidence": "rules.test.ts 'at 90 s a lying bomb is cut to 2 s and new ones start with 2 s, at the same range' and 'pressureAt: ...'; 231 tests pass"
+          "evidence": "after/shot-1: green glowing lugged casing with a '2' on the centre cell, unlike the black round player bombs; before/shot-1 has nothing there"
         },
         {
-          "text": "Every 20 s after that (110 s, 130 s, ...) newly placed bombs reach 1 cell further and their fuse is 0.25 s shorter, never under 0.5 s; a test checks at least two steps and the floor",
+          "text": "Its range grows by 1 every 12 s up to 6, and it never explodes on its own fuse",
           "met": true,
-          "evidence": "rules.test.ts 'pressureAt' checks levels at 110/130/150/170 s and the 0.5 s floor; 'at 110 s lying and new bombs reach a cell further'; rules.ts pressureAt/dropBomb"
+          "evidence": "rules.ts tickReactor and explodeBombs skip the fuse; rules.test.ts 'never goes off by itself; its range grows every 180 ticks up to 6' (252/252 tests pass)"
         },
         {
-          "text": "A new round starts again with the normal fuse and range",
+          "text": "A player's blast reaching the reactor detonates it in the same tick; players knocked out by the reactor's blast count as knockouts for that player and the reactor counts as a bomb of their chain",
           "met": true,
-          "evidence": "rules.test.ts 'a new round starts with the normal fuse and range'"
+          "evidence": "rules.test.ts 'a blast sets it off in the same tick, as one more bomb of that player's chain' (victim killer a, ko 1, chain 2); after/video.mp4 at about 9.5 s shows a chain-2 blast through the centre"
         },
         {
-          "text": "A large translucent timer is drawn in the centre of the screen during play: before 90 s it counts down to the short fuses, afterwards it shows the current fuse length and counts down to the next step; it is visible in the after clip and absent in the before clip",
+          "text": "After detonation the centre is empty (a visible countdown marker) and a new reactor with range 2 appears there 25 s later",
           "met": true,
-          "evidence": "after/shot-1..3: 'SHORT FUSES IN' 1:28, 1:24, 1:20 in the centre; absent in before/shot-1..3; post-90 s state covered by assets.test.ts 'fuse pressure timer'"
+          "evidence": "after/shot-3: dashed marker with '24' on the centre cell; rules.test.ts 'a new one stands 375 play ticks after the old one blew up'"
         },
         {
-          "text": "The centre timer does not hide the player or bombs under it (it is see-through) and is not shown on the results screen",
-          "met": false,
-          "evidence": "countdown (alpha 0.28) is see-through and hidden on results (assets.test.ts), but the level announcement in drawPressureTimer is drawn at alpha 0.9 with a dark outline across the centre; rendering it with the same font and position over before/shot-2 covers bot4, bot7 and a bomb"
+          "text": "In the preview clip the reactor is visible at the centre and bots set it off at least once",
+          "met": true,
+          "evidence": "after/video.mp4: reactor at the centre from the first frame, set off at about 9.5 s, countdown 25 then 24 afterwards"
         }
       ],
       "findings": [
-        "The 1.5 s level announcement hides players and bombs exactly when fuses get shorter (on a following phone camera it lands on your own bomber): in packages/games/bomber-20261101/assets.ts drawPressureTimer, move the announcement to the upper part of the screen below the HUD (about y = viewH * 0.22, clear of 'Ring sinks in') and/or lower its alpha from 0.9 to about 0.5; update the alpha/position exp"
+        "Non-blocking: the reactor's explosion looks like an ordinary orange blast, so the payoff is easy to miss on a phone; in assets.ts give it its own green/hot flash, shake and a short 'REACTOR!' popup naming the player who set it off.",
+        "Non-blocking: the huge 'SHORT FUSES IN' timer sits right behind the reactor and its '2', competing with it; in assets.ts drawPressureTimer move the calm timer off centre or fade it further while the reactor or its marker is there.",
+        "Non-blocking: the respawn countdown (15 px, dim) is barely readable at phone size; in assets.ts drawReactorRespawn enlarge and brighten it.",
+        "Non-blocking: bots set it off soon after it appears, so range growth is rarely seen; consider a short arming time or slower bot targeting in rules.ts/config.ts.",
+        "Check the preview's ocr gate failure; its cause was not determined in this review."
       ],
-      "packagesTree": "aa6c415394ecf8d20c71aaa4fa41f3af4f3ca8db+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T03:39:06.931Z"
-    },
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "Until 90 s of a round have passed, bombs keep their 3 s fuse and normal blast range; a test shows a bomb placed after 90 s has a 2 s fuse and a bomb already lying is cut down to 2 s",
-          "met": true,
-          "evidence": "rules.test.ts covers the cut of a lying bomb to 2 s and 2 s fuses for new bombs at 90 s, plus pressureAt; rules.ts unchanged by the t4 fix; 233 tests pass"
-        },
-        {
-          "text": "Every 20 s after that (110 s, 130 s, ...) newly placed bombs reach 1 cell further and their fuse is 0.25 s shorter, never under 0.5 s; a test checks at least two steps and the floor",
-          "met": true,
-          "evidence": "rules.test.ts checks pressureAt at 110/130/150/170 s with the 0.5 s floor, and lying and new bombs reaching a cell further at 110 s"
-        },
-        {
-          "text": "A new round starts again with the normal fuse and range",
-          "met": true,
-          "evidence": "rules.test.ts \"a new round starts with the normal fuse and range\""
-        },
-        {
-          "text": "A large translucent timer is drawn in the centre of the screen during play: before 90 s it counts down to the short fuses, afterwards it shows the current fuse length and counts down to the next step; it is visible in the after clip and absent in the before clip",
-          "met": true,
-          "evidence": "after/shot-1..3 show SHORT FUSES IN 1:28, 1:24, 1:20 translucent in the centre; absent in before/shot-1..3; the post-90 s state is covered by assets.test.ts"
-        },
-        {
-          "text": "The centre timer does not hide the player or bombs under it (it is see-through) and is not shown on the results screen",
-          "met": true,
-          "evidence": "after/shot-1..3: bots, bombs and bricks stay readable through the countdown. assets.ts drawPressureNews now draws the level announcement in the upper screen at peak alpha 0.6 (not the centre); assets.test.ts checks position and alpha on five screen sizes and no overlap with other HUD text; timer and"
-        }
-      ],
-      "findings": [],
-      "packagesTree": "84eafe5971b7983f1248539a7bf410f09fc1ba46+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T03:43:57.921Z"
+      "packagesTree": "5fa3e6560d851b8fe618c540d9b7f1a240a5a5b4+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T04:48:10.454Z"
     }
   ]
 }

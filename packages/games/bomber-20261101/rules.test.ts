@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SPEED_PICKUP, TORCH_PICKUP,
-  REVENGE_BOMB, SHOVE_TICKS, WATER, bombPath, crossCells, dangerCells, ringOf, warnedRing, pressureAt,
+  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, SHOVE_TICKS, WATER, bombPath, crossCells, dangerCells, ringOf, warnedRing, pressureAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -16,16 +16,19 @@ const right: Input = { dx: 1, dy: 0, action: false };
 
 const rd = (w: World) => get<RoundData>(w, ROUND_ID)!.data;
 const pl = (w: World, id: string) => get<PlayerData>(w, id)!;
-const bombs = (w: World) => bodies<BombData>(w, "bomb");
+/** The bombs players and ghosts placed, without the reactor. */
+const bombs = (w: World) => bodies<BombData>(w, "bomb").filter((b) => b.data.type !== REACTOR_BOMB);
+const reactor = (w: World) => get<BombData>(w, REACTOR_ID);
 const blasts = (w: World) => bodies<BlastData>(w, "blast");
 
-/** Walls and pillars only: no bricks, so tests place what they need. */
+/** Walls, pillars and the open cells around the reactor only: no bricks, so tests place what they need. */
 function openTiles(): string {
   let s = "";
   for (let y = 0; y < config.rows; y++) {
     for (let x = 0; x < config.cols; x++) {
       const wall = x === 0 || y === 0 || x === config.cols - 1 || y === config.rows - 1 || (x % 2 === 0 && y % 2 === 0);
-      s += wall ? "#" : ".";
+      const plaza = y === REACTOR_CY && Math.abs(x - REACTOR_CX) <= 1;
+      s += wall && !plaza ? "#" : ".";
     }
   }
   return s;
@@ -231,23 +234,23 @@ describe("sliding bombs", () => {
 
   it("slides a cell per second in all four directions and blasts 3 cells further at its normal time", () => {
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const w = arena({ a: [7, 5] });
-      drop(w, "a", 7, 5, dx, dy);
-      expect(state(w)).toEqual({ cell: [7, 5], at: [centre(7), centre(5)], slide: [dx, dy, config.bombSlideTicks] });
+      const w = arena({ a: [5, 5] });
+      drop(w, "a", 5, 5, dx, dy);
+      expect(state(w)).toEqual({ cell: [5, 5], at: [centre(5), centre(5)], slide: [dx, dy, config.bombSlideTicks] });
       put(w, "a", 1, 11);
       for (let t = 1; t < config.fuseTicks; t++) {
         tick(w);
         const cells = Math.ceil(t / per); // changes on ticks 1, 16 and 31
         const s = state(w);
-        expect({ t, cell: s.cell }).toEqual({ t, cell: [7 + dx * cells, 5 + dy * cells] });
-        expect(s.at[0]).toBeCloseTo(centre(7) + (dx * t * config.cell) / per, 9);
+        expect({ t, cell: s.cell }).toEqual({ t, cell: [5 + dx * cells, 5 + dy * cells] });
+        expect(s.at[0]).toBeCloseTo(centre(5) + (dx * t * config.cell) / per, 9);
         expect(s.at[1]).toBeCloseTo(centre(5) + (dy * t * config.cell) / per, 9);
         if (t % per === 0) expect(s.at).toEqual([centre(s.cell[0]), centre(s.cell[1])]);
       }
       tick(w);
       expect(bombs(w)).toEqual([]);
       const b = blasts(w)[0];
-      expect([b.data.cx, b.data.cy, b.x, b.y]).toEqual([7 + 3 * dx, 5 + 3 * dy, centre(7 + 3 * dx), centre(5 + 3 * dy)]);
+      expect([b.data.cx, b.data.cy, b.x, b.y]).toEqual([5 + 3 * dx, 5 + 3 * dy, centre(5 + 3 * dx), centre(5 + 3 * dy)]);
     }
   });
 
@@ -765,7 +768,7 @@ describe("knockouts", () => {
       const w = chain3(3);
       expect(pl(w, "a").data.mult).toBeGreaterThan(0);
       tick(w, {}, config.blastTicks + 1);
-      put(w, "a", 7, 7);
+      put(w, "a", 11, 7);
       tick(w, { a: bomb });
       put(w, "a", 13, 11);
       bombs(w)[0].data.fuse = 1;
@@ -1539,7 +1542,7 @@ describe("fuse pressure", () => {
 
   it("a bot counts on the longer blast and the shorter fuse of its next bomb", () => {
     const presses = (secs: number, v: [number, number], shut: Array<[number, number]> = []): boolean => {
-      const w = arena({ bot: [5, 5], v });
+      const w = arena({ bot: [5, 3], v });
       noSink(w);
       for (const [x, y] of shut) setTile(w, x, y, "#");
       tickTo(w, secs);
@@ -1550,13 +1553,13 @@ describe("fuse pressure", () => {
       }
       return false;
     };
-    // A wall above keeps the bomb at (5,5): a rival 4 cells away is in reach with 2 extra cells only.
-    expect(presses(80, [9, 5], [[5, 4]])).toBe(false);
-    expect(presses(130, [9, 5], [[5, 4]])).toBe(true);
-    // The only way out is the corner (7,6), 3 steps away: too far for the 1 s fuse at 170 s.
-    const lane: Array<[number, number]> = [[5, 4], [5, 6], [4, 5], [8, 5], [7, 4]];
-    expect(presses(80, [7, 5], lane)).toBe(true);
-    expect(presses(170, [7, 5], lane)).toBe(false);
+    // A wall above keeps the bomb at (5,3): a rival 4 cells away is in reach with 2 extra cells only.
+    expect(presses(80, [9, 3], [[5, 2]])).toBe(false);
+    expect(presses(130, [9, 3], [[5, 2]])).toBe(true);
+    // The only way out is the corner (7,4), 3 steps away: too far for the 1 s fuse at 170 s.
+    const lane: Array<[number, number]> = [[5, 2], [5, 4], [4, 3], [8, 3], [7, 2]];
+    expect(presses(80, [7, 3], lane)).toBe(true);
+    expect(presses(170, [7, 3], lane)).toBe(false);
   });
 });
 
@@ -1790,12 +1793,12 @@ describe("shockwave", () => {
   });
 
   it("a player inside another blast of the chain burns there instead of being shoved", () => {
-    const w = arena({ a: [5, 5], b: [7, 5], v: [8, 5] });
+    const w = arena({ a: [5, 3], b: [7, 3], v: [8, 3] });
     tick(w, { a: bomb, b: bomb });
     put(w, "a", 9, 9);
     put(w, "b", 11, 9);
     bombs(w).find((x) => x.data.owner === "b")!.data.fuse = 1; // b's first, so a's arm then runs its full range
-    setTile(w, 9, 5, WATER);
+    setTile(w, 9, 3, WATER);
     tick(w);
     expect([pl(w, "v").data.dead, pl(w, "v").data.drowned, pl(w, "b").data.chain]).toEqual([true, false, 2]);
   });
@@ -2067,15 +2070,15 @@ describe("revenge bomb", () => {
     setTile(w, 7, 5, "b");
     setTile(w, 9, 5, WATER);
     due(w, "k", 11, 5, 99);
-    for (const [cx, cy] of [[7, 5], [6, 6], [9, 5], [11, 5]]) {
+    for (const [cx, cy] of [[7, 5], [4, 4], [9, 5], [11, 5]]) {
       g.x = centre(cx);
       g.y = centre(cy);
       tick(w, { g: bomb });
       expect({ cx, cy, n: bombs(w).length, open: g.data.revenge > 0 }).toEqual({ cx, cy, n: 1, open: true });
       tick(w);
     }
-    g.x = centre(6);
-    g.y = centre(6);
+    g.x = centre(4);
+    g.y = centre(4);
     tick(w, { g: bomb });
     g.x = centre(5);
     g.y = centre(5);
@@ -2159,7 +2162,7 @@ describe("revenge bomb", () => {
   it("a chain that reaches it sets it off for the chain's owner, without counting it", () => {
     const w = haunted();
     tick(w, { g: bomb });
-    due(w, "v", 7, 5);
+    due(w, "v", 5, 7);
     tick(w);
     expect(bombs(w).length).toBe(0);
     expect(blasts(w).map((b) => [b.data.owner, b.data.revenge ?? false])).toEqual([["v", false], ["v", true]]);
@@ -2301,6 +2304,177 @@ describe("revenge bomb", () => {
       expect(data(w, "g").revengeSeq).toBe(0);
       tick(w, { g: ghost(w) });
       expect(data(w, "g").revengeSeq).toBe(1);
+    });
+  });
+});
+
+describe("reactor", () => {
+  const CX = REACTOR_CX, CY = REACTOR_CY;
+
+  /** a's bomb at (7,4), in reach of the reactor, goes off in the last tick run; a is far away by then. */
+  function trigger(w: World): void {
+    put(w, "a", CX, CY - 2);
+    tick(w, { a: bomb });
+    put(w, "a", 1, 1);
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+  }
+
+  it("a new round has one on open floor in the centre, with range 2", () => {
+    const fresh = (w: World) => {
+      expect([CX, CY]).toEqual([7, 6]);
+      expect(reactor(w)).toMatchObject({ kind: "bomb", x: centre(CX), y: centre(CY) });
+      expect(reactor(w)!.data).toMatchObject({ type: REACTOR_BOMB, owner: "", rootOwner: "", range: config.reactorRange, cx: CX, cy: CY, dx: 0, dy: 0, slide: 0, grow: config.reactorGrowTicks });
+      expect(config.reactorRange).toBe(2);
+      for (const x of [CX - 1, CX, CX + 1]) expect(tileAt(rd(w), x, CY)).toBe(".");
+      expect(rd(w).reactorIn).toBe(0);
+    };
+    for (let seed = 1; seed <= 20; seed++) {
+      const w = createWorld(seed);
+      rules.init!(w);
+      fresh(w);
+      tick(w, {}, 200);
+      expect(reactor(w)!.data.range).toBe(3);
+      rd(w).ticksLeft = 1;
+      tick(w);
+      expect([rd(w).phase, rd(w).reactorIn]).toEqual(["results", 0]);
+      for (let t = 1; t < config.resultsSeconds * config.tickHz; t++) {
+        tick(w);
+        expect(reactor(w)).toBeUndefined();
+      }
+      tick(w);
+      expect(rd(w).round).toBe(2);
+      fresh(w);
+    }
+    expect(BOMB_TYPES.some((t) => t.name === REACTOR_BOMB)).toBe(false);
+  });
+
+  it("never goes off by itself; its range grows every 180 ticks up to 6, whatever the fuse pressure", () => {
+    const w = arena({});
+    const { fuse, fuseMax } = reactor(w)!.data;
+    for (let t = 1; t < config.roundSeconds * config.tickHz; t++) {
+      tick(w);
+      const range = Math.min(6, 2 + Math.floor(t / 180));
+      const grow = range < 6 ? 180 - (t % 180) : 0;
+      const d = reactor(w)!.data;
+      expect({ t, range: d.range, grow: d.grow, fuse: d.fuse, fuseMax: d.fuseMax }).toEqual({ t, range, grow, fuse, fuseMax });
+    }
+    expect(rd(w).level).toBeGreaterThan(1);
+    expect([blasts(w), bodies(w, "pickup").filter((k) => k.data.type === TORCH_PICKUP)]).toEqual([[], []]);
+  });
+
+  it("blocks walkers", () => {
+    const w = arena({ a: [5, 6] });
+    tick(w, { a: right }, 30);
+    expect(pl(w, "a").x).toBe(centre(CX - 1));
+  });
+
+  it("a blast sets it off in the same tick, as one more bomb of that player's chain", () => {
+    const w = arena({ a: [1, 1], v: [9, 6] }); // v: in the reactor's cross only
+    trigger(w);
+    expect(reactor(w)).toBeUndefined();
+    expect(blasts(w).map((b) => [b.data.owner, b.data.cx, b.data.cy])).toEqual([["a", CX, CY - 2], ["a", CX, CY]]);
+    expect(blasts(w)[1].data).toMatchObject({ left: 2, right: 2, down: 2 });
+    const a = pl(w, "a").data, v = pl(w, "v").data;
+    expect([v.dead, v.killer, a.ko, a.chain, a.chainSeq]).toEqual([true, "a", 1, 2, 1]);
+    expect([a.chainCx, a.chainCy]).toEqual([CX, CY - 2]);
+    expect(bodies<PickupData>(w, "pickup").filter((k) => k.data.type === TORCH_PICKUP).map((k) => [k.data.cx, k.data.cy])).toEqual([[CX, CY - 2]]);
+  });
+
+  it("its shockwave belongs to that player too", () => {
+    const w = arena({ a: [1, 1], v: [CX, CY + 3] });
+    setTile(w, CX, CY + 4, WATER);
+    trigger(w);
+    const a = pl(w, "a").data;
+    expect([pl(w, "v").data.drowned, pl(w, "v").data.killer, a.ko, a.chain]).toEqual([true, "a", 1, 3]);
+  });
+
+  it("a new one stands 375 play ticks after the old one blew up, also under a player, who can walk off", () => {
+    const w = arena({ a: [1, 1], v: [13, 11] });
+    noSink(w);
+    trigger(w);
+    expect(config.reactorRespawnTicks).toBe(375);
+    expect([rd(w).reactorIn, reactor(w)]).toEqual([375, undefined]);
+    tick(w, {}, 374);
+    expect([rd(w).reactorIn, reactor(w)]).toEqual([1, undefined]);
+    put(w, "v", CX, CY);
+    tick(w);
+    expect(rd(w).reactorIn).toBe(0);
+    expect(reactor(w)!.data).toMatchObject({ range: 2, cx: CX, cy: CY, grow: 180 });
+    tick(w, { v: right }, 8);
+    expect(pl(w, "v").x).toBe(centre(CX + 1));
+  });
+
+  it("waits for another bomb to leave the centre cell", () => {
+    const w = arena({ a: [1, 1] });
+    trigger(w);
+    tick(w, {}, config.blastTicks);
+    put(w, "a", CX, CY);
+    tick(w, { a: bomb });
+    put(w, "a", 1, 1);
+    rd(w).reactorIn = 1;
+    tick(w, {}, 5);
+    expect([rd(w).reactorIn, reactor(w), bombs(w).length]).toEqual([1, undefined, 1]);
+    delete w.entities[bombs(w)[0].id];
+    tick(w);
+    expect([rd(w).reactorIn, reactor(w)?.data.range]).toEqual([0, 2]);
+  });
+
+  it("a revenge blast, which belongs to no chain, leaves it alone", () => {
+    const w = arena({ a: [1, 1] });
+    spawn<BlastData>(w, { kind: "blast", x: centre(CX), y: centre(CY), r: 1, data: { owner: "a", ticksLeft: 3, cx: CX, cy: CY, up: 0, down: 0, left: 0, right: 0, revenge: true } });
+    tick(w, {}, 5);
+    expect([reactor(w)?.data.rootOwner, pl(w, "a").data.chainSeq]).toEqual(["", 0]);
+  });
+
+  it("its cross is danger only while something may set it off", () => {
+    const w = arena({ a: [1, 1] });
+    expect(dangerCells(w, rd(w)).size).toBe(0);
+    tick(w, { a: bomb }); // out of reach
+    expect(dangerCells(w, rd(w)).has(idx(CX, CY))).toBe(false);
+    expect(dangerCells(w, rd(w)).has(idx(CX + 2, CY))).toBe(false);
+    delete w.entities[bombs(w)[0].id];
+    tick(w);
+    put(w, "a", CX, CY - 2);
+    tick(w, { a: bomb });
+    const danger = dangerCells(w, rd(w));
+    for (const i of crossCells(rd(w), CX, CY, 2)) expect(danger.has(i)).toBe(true);
+    expect(danger.has(idx(CX + 2, CY))).toBe(true);
+  });
+
+  describe("bots", () => {
+    /** The bot's input on its bombing turn (every 7th tick for n = 0), at (7,4) facing the pillar left of it. */
+    const turn = (w: World): Input => {
+      noSink(w);
+      Object.assign(pl(w, "bot").data, { fx: -1, fy: 0 });
+      w.tick = 700;
+      return rules.bot!(w, "bot", 0);
+    };
+
+    it("set it off on an unprotected rival in its cross, not without one", () => {
+      const at = (v: [number, number]) => arena({ bot: [CX, CY - 2], v });
+      const own = crossCells(rd(at([1, 1])), CX, CY - 2, config.blastRange);
+      expect([own.includes(idx(CX, CY)), own.includes(idx(CX + 2, CY))]).toEqual([true, false]);
+      expect(turn(at([CX + 2, CY]))).toEqual({ dx: 0, dy: 0, action: true });
+      expect(turn(at([13, 11])).action).toBe(false); // nobody in its cross: let it grow
+      const safe = at([CX + 2, CY]);
+      pl(safe, "v").data.protect = 10;
+      expect(turn(safe).action).toBe(false);
+      const gone = at([CX + 2, CY]);
+      delete gone.entities[REACTOR_ID];
+      expect(turn(gone).action).toBe(false);
+    });
+
+    it("do not drop a bomb when the only cell out of its reach lies in the reactor's cross", () => {
+      const drops = (range: number): boolean => {
+        const w = arena({ bot: [CX, CY - 2], v: [CX, CY - 4] }); // v: in reach of the bot's own bomb
+        // A dead-end lane up to (7,1), 3 cells away: the one cell the bomb itself does not reach.
+        for (const y of [1, 3, 5]) for (const x of [CX - 1, CX + 1]) setTile(w, x, y, "#");
+        reactor(w)!.data.range = range;
+        return turn(w).action;
+      };
+      expect(drops(4)).toBe(true); // the reactor's arm ends at (7,2)
+      expect(drops(5)).toBe(false);
     });
   });
 });
