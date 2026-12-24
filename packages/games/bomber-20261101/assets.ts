@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
+import { crossCells, GOLD_ID, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -63,6 +63,22 @@ const SHIELD_GAP_LEAD = 14;
 const SHATTER_SECS = 0.55; // a broken bubble's ring and shards
 const SHATTER_SHARDS = 9;
 
+const GOLD_COLOR = "#ffc928"; // golden tile: its glow, the claimer's rays and sparkles, sparks
+const GOLD_LIGHT = "#fff1a6";
+const GOLD_DARK = "#4a2a00"; // edges and the track of the capture border
+const GOLD_PLATE = 38; // px, the plate in its 40 px cell
+const GOLD_GLOW_SECS = 2; // one slow pulse of its glow
+const GOLD_POP_SECS = 0.45; // a new tile lands and flashes this long
+const GOLD_FRAME = 24.5; // px from the tile's centre to the middle of the capture border: outside the cell and the player on it
+const GOLD_WARN_COLOR = "#ff4a0a"; // wash over the cells its blast is about to hit
+const GOLD_WARN_EDGE = "#ffd08a"; // the outline of those cells: also reads on bricks, which are orange themselves
+const GOLD_BLAST: ReadonlyArray<[number, string]> = [[0.9, "#ffc400"], [0.66, "#ffeb8c"], [0.4, "#ffffff"]];
+const GOLD_RAY_GAP = 13; // px the rays reach beyond a claimer's body; more when a shield or the leader's ring sits there
+const GOLD_RAY_GAP_WIDE = 20;
+const GOLD_RAY_GAP_BOTH = 25;
+const GOLD_ENDING_TICKS = 15; // the rays blink for the last second
+const GOLD_CLAIM_SECS = 0.5; // the ring of a claim
+
 export const scene: Scene = {
   width: COLS * C,
   height: ROWS * C,
@@ -90,6 +106,8 @@ const splashStart = new Map<string, { t: number; x: number; y: number }>(); // w
 interface Shatter { x: number; y: number; r: number; seq: number; t0: number; shown: boolean }
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
 const halvings = new Map<string, number>(); // fx.time at which each player's chain was last halved: pulses the HUD's badge
+let goldBorn = -Infinity; // fx.time at which the golden tile on the field appeared (-Infinity: before we joined)
+const claims = new Map<string, number>(); // fx.time of each player's last claim of a golden tile
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -478,6 +496,269 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.restore();
   drawReactorReach(ctx, tiles);
   drawReactorRespawn(ctx, fx);
+  drawGoldTile(ctx, fx); // here and not in drawEntity: it is floor, whatever the order of the entities
+}
+
+// --- golden tile -----------------------------------------------------------------------------------------
+
+interface GoldTile { cx: number; cy: number; ttl: number }
+
+/** The golden tile of a snapshot. Its cell counts, never the entity's x/y: the id is reused, so those may glide. */
+function goldOf(ents: Readonly<Ents>): GoldTile | null {
+  const e = ents[GOLD_ID];
+  if (!e) return null;
+  const d = dataOf(e);
+  return { cx: num(d.cx, Math.floor(e.x / C)), cy: num(d.cy, Math.floor(e.y / C)), ttl: num(d.ttl, config.goldLifeTicks) };
+}
+
+/** Whether `b` is another tile than `a`: a new one may take the old one's place within a tick. */
+export const isNewGold = (a: GoldTile | null, b: GoldTile): boolean => !a || a.cx !== b.cx || a.cy !== b.cy || b.ttl > a.ttl;
+
+/** Ticks since the last snapshot, at most one: makes tick counters run smoothly. */
+const sinceTick = (time: number): number => clamp((time - latestAt) * config.tickHz, 0, 1);
+
+let goldArt: { plate: Sprite; hot: Sprite; rays: Sprite } | null = null;
+function goldSprites(): NonNullable<typeof goldArt> {
+  if (goldArt) return goldArt;
+  /** A flat bevelled plate with an inlaid diamond: no side face like a brick's, and square unlike pickups and bombs. */
+  const plate = (edge: string, light: string, shade: string, c0: string, c1: string, c2: string) => sprite((g) => {
+    const o = (C - GOLD_PLATE) / 2, w = GOLD_PLATE, b = 4;
+    g.fillStyle = edge;
+    g.fillRect(0, 0, C, C);
+    const grad = g.createLinearGradient(o, o, o + w, o + w);
+    grad.addColorStop(0, c0);
+    grad.addColorStop(0.5, c1);
+    grad.addColorStop(1, c2);
+    g.fillStyle = grad;
+    g.fillRect(o, o, w, w);
+    const face = (color: string, pts: ReadonlyArray<readonly [number, number]>) => {
+      g.fillStyle = color;
+      g.beginPath();
+      pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+      g.closePath();
+      g.fill();
+    };
+    const i = o, j = o + w;
+    face(light, [[i, i], [j, i], [j - b, i + b], [i + b, i + b], [i + b, j - b], [i, j]]);
+    face(shade, [[j, j], [i, j], [i + b, j - b], [j - b, j - b], [j - b, i + b], [j, i]]);
+    const m = C / 2, r = 10.5;
+    face(shade, [[m, m - r - 1.5], [m + r + 1.5, m], [m, m + r + 1.5], [m - r - 1.5, m]]);
+    face(c0, [[m, m - r], [m + r, m], [m, m + r], [m - r, m]]);
+    face(c1, [[m, m - r + 4], [m + r - 4, m], [m, m + r - 4], [m - r + 4, m]]);
+  });
+  const S = 80;
+  goldArt = {
+    plate: plate("#6b3d00", "#fffbd6", "#c47a00", "#fff0a0", "#ffcf30", "#f5a800"),
+    hot: plate("#5a0f00", "#ffd9a0", "#b32000", "#ffb070", "#ff5a1e", "#e83200"),
+    // A sun: pointed rays, unlike the round auras and rings.
+    rays: makeSprite(S * SPRITE, S * SPRITE, (g) => {
+      const m = (S * SPRITE) / 2;
+      g.beginPath();
+      for (let k = 0; k < 24; k++) {
+        const a = (k * Math.PI) / 12, r = m * (k % 2 ? 0.7 : 0.95);
+        g.lineTo(m + Math.cos(a) * r, m + Math.sin(a) * r);
+      }
+      g.closePath();
+      g.lineJoin = "round";
+      g.strokeStyle = GOLD_DARK;
+      g.lineWidth = m * 0.09;
+      g.stroke();
+      const grad = g.createRadialGradient(m, m, m * 0.5, m, m, m * 0.95);
+      grad.addColorStop(0, "#fffbe0");
+      grad.addColorStop(0.45, "#ffdf57");
+      grad.addColorStop(1, "#ffae00");
+      g.fillStyle = grad;
+      g.fill();
+    }),
+  };
+  return goldArt;
+}
+
+/** How much of the golden tile's capture is done (0..1): the longest stand of a living player. */
+export function goldShare(ents: Readonly<Ents>, part = 0): number {
+  let best = 0;
+  for (const e of Object.values(ents)) if (e.kind === "player" && dataOf(e).dead !== true) best = Math.max(best, num(dataOf(e).goldHold, 0));
+  return best > 0 ? clamp((best + part) / config.goldCaptureTicks, 0, 1) : 0;
+}
+
+/** 0..1..0 pulses of the warning, `t` seconds into it: from 0.8 a second to 2 in the last moment. Soft, never a strobe. */
+const goldPulse = (t: number): number => 0.5 - 0.5 * Math.cos((0.8 * t + 0.2 * t * t) * Math.PI * 2);
+
+/** The cells the golden tile is about to burn: a hot wash inside one bright outline. */
+function drawGoldWarning(ctx: CanvasRenderingContext2D, rd: RoundData, tile: GoldTile, beat: number): void {
+  const cells = crossCells(rd, tile.cx, tile.cy, config.goldBlastRange);
+  const inside = new Set(cells);
+  ctx.fillStyle = GOLD_WARN_COLOR;
+  ctx.globalAlpha = 0.42 + 0.3 * beat;
+  for (const i of cells) ctx.fillRect((i % COLS) * C, Math.floor(i / COLS) * C, C, C);
+  ctx.fillStyle = GOLD_WARN_EDGE;
+  ctx.globalAlpha = 0.65 + 0.35 * beat;
+  const w = 3;
+  for (const i of cells) {
+    const x = (i % COLS) * C, y = Math.floor(i / COLS) * C;
+    if (!inside.has(i - COLS)) ctx.fillRect(x, y, C, w);
+    if (!inside.has(i + COLS)) ctx.fillRect(x, y + C - w, C, w);
+    if (!inside.has(i - 1)) ctx.fillRect(x, y, w, C);
+    if (!inside.has(i + 1)) ctx.fillRect(x + C - w, y, w, C);
+  }
+}
+
+/** Path along the first `share` of a square around (x, y), clockwise from the top centre. */
+function framePath(ctx: CanvasRenderingContext2D, x: number, y: number, half: number, share: number): void {
+  let left = share * 8 * half;
+  let px = x, py = y - half;
+  ctx.beginPath();
+  ctx.moveTo(px, py);
+  for (const [tx, ty] of [[x + half, y - half], [x + half, y + half], [x - half, y + half], [x - half, y - half], [x, y - half]] as const) {
+    if (left <= 0) break;
+    const len = Math.abs(tx - px) + Math.abs(ty - py), k = Math.min(1, left / len);
+    ctx.lineTo(px + (tx - px) * k, py + (ty - py) * k);
+    left -= len;
+    px = tx;
+    py = ty;
+  }
+}
+
+/** The golden tile on its cell, with the warning around it and the border that fills while somebody stands on it. */
+function drawGoldTile(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const tile = goldOf(latest);
+  if (!tile) return;
+  const x = centre(tile.cx), y = centre(tile.cy);
+  const art = goldSprites();
+  const beat = pulse(fx.time, GOLD_GLOW_SECS);
+  const rd = playing();
+  const warned = tile.ttl <= config.goldWarnTicks;
+  const t = warned ? (config.goldWarnTicks - tile.ttl + sinceTick(fx.time)) / config.tickHz : 0;
+  const hotBeat = warned ? goldPulse(t) : 0;
+  const heat = clamp((t * config.tickHz) / config.goldWarnTicks, 0, 1);
+  ctx.save();
+  clipToArena(ctx);
+  if (warned && rd && tilesOf(latest["round"])) drawGoldWarning(ctx, rd, tile, hotBeat);
+  ctx.globalAlpha = 1;
+  drawGlow(ctx, x, y, C * (1.9 + 0.4 * beat), "#ff9d0a", 0.6 + 0.3 * beat);
+  // It lands: from twice its size, white-hot at first, while a square wave runs outward.
+  const age = fx.time - goldBorn;
+  const pop = age >= 0 && age < GOLD_POP_SECS ? 1 - age / GOLD_POP_SECS : 0;
+  const size = C * (1 + 0.9 * pop * pop);
+  ctx.drawImage(art.plate as CanvasImageSource, x - size / 2, y - size / 2, size, size);
+  if (warned) {
+    ctx.globalAlpha = clamp(0.25 + 0.45 * heat + 0.3 * hotBeat, 0, 1);
+    ctx.drawImage(art.hot as CanvasImageSource, x - C / 2, y - C / 2, C, C);
+    ctx.globalAlpha = 1;
+  } else {
+    // A shine that sweeps over the polished plate.
+    const sweep = ((fx.time / GOLD_GLOW_SECS) % 1) * 2 - 0.5; // off the plate for half of the time
+    if (sweep > -0.2 && sweep < 1.2) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x - GOLD_PLATE / 2, y - GOLD_PLATE / 2, GOLD_PLATE, GOLD_PLATE);
+      ctx.clip();
+      ctx.globalAlpha = 0.75;
+      ctx.fillStyle = "#ffffff";
+      const sx = x - C + sweep * 2 * C - 4;
+      ctx.beginPath();
+      ctx.moveTo(sx + C / 2, y - C / 2);
+      ctx.lineTo(sx + C / 2 + 9, y - C / 2);
+      ctx.lineTo(sx - C / 2 + 9, y + C / 2);
+      ctx.lineTo(sx - C / 2, y + C / 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  if (pop > 0) {
+    ctx.fillStyle = "#ffffff";
+    ctx.globalAlpha = 0.85 * pop;
+    ctx.fillRect(x - size / 2, y - size / 2, size, size);
+    const half = C * (0.5 + 1.3 * (1 - pop * pop));
+    ctx.globalAlpha = pop;
+    ctx.strokeStyle = GOLD_LIGHT;
+    ctx.lineWidth = 2 + 5 * pop;
+    ctx.strokeRect(x - half, y - half, 2 * half, 2 * half);
+  }
+  const share = goldShare(latest, sinceTick(fx.time));
+  if (share <= 0 && pop <= 0 && !warned) {
+    // Calls from afar: a square ripple runs outward once per pulse.
+    const k = (fx.time / GOLD_GLOW_SECS) % 1, half = C * (0.5 + 0.75 * k);
+    ctx.globalAlpha = 0.9 * (1 - k) ** 1.5;
+    ctx.strokeStyle = GOLD_LIGHT;
+    ctx.lineWidth = 4 - 2.5 * k;
+    ctx.strokeRect(x - half, y - half, 2 * half, 2 * half);
+  }
+  if (share > 0) {
+    ctx.globalAlpha = 1;
+    ctx.lineCap = "butt";
+    ctx.lineJoin = "miter";
+    ctx.strokeStyle = GOLD_DARK;
+    ctx.lineWidth = 9;
+    ctx.strokeRect(x - GOLD_FRAME, y - GOLD_FRAME, 2 * GOLD_FRAME, 2 * GOLD_FRAME);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 5.5;
+    framePath(ctx, x, y, GOLD_FRAME, share);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+const goldRayGap = (d: Record<string, unknown>): number =>
+  d.lead === true && d.shield === true ? GOLD_RAY_GAP_BOTH : d.lead === true || d.shield === true ? GOLD_RAY_GAP_WIDE : GOLD_RAY_GAP;
+
+/** How solid a claimer's rays are: they blink (slow and smooth) for the last second. */
+const goldAlpha = (gold: number, time: number): number => (gold > GOLD_ENDING_TICKS ? 1 : 0.6 + 0.4 * Math.cos(time * Math.PI * 4));
+
+/** The claimer's sun of golden rays, under the body and every ring: the player's own colour stays free. */
+function drawGoldRays(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const r = (e.r + goldRayGap(d) + 1.5 * pulse(fx.time, 1)) / 0.95;
+  ctx.save();
+  ctx.globalAlpha = goldAlpha(num(d.gold, 0), fx.time);
+  drawGlow(ctx, e.x, e.y, r * 1.5, "#ffae00", 0.5);
+  ctx.translate(e.x, e.y);
+  ctx.rotate(fx.time * 0.8);
+  ctx.drawImage(goldSprites().rays as CanvasImageSource, -r, -r, 2 * r, 2 * r);
+  ctx.restore();
+}
+
+/** Four-pointed sparkles that rise on both sides of a claimer, clear of the face. */
+function drawGoldSparkles(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const side = e.r + goldRayGap(d) - 2;
+  const solid = goldAlpha(num(d.gold, 0), fx.time);
+  ctx.save();
+  ctx.lineJoin = "round";
+  for (let k = 0; k < 6; k++) {
+    const t = (fx.time * 0.9 + k * 0.39) % 1;
+    const x = e.x + (k % 2 ? 1 : -1) * (side - (k % 3) * 5 + 2 * Math.sin(t * 6 + k)), y = e.y + 14 - 46 * t;
+    const s = 6.5 * Math.sin(Math.PI * Math.min(1, 0.15 + t));
+    ctx.globalAlpha = solid * Math.min(1, (1 - t) * 3);
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4, q = i % 2 ? s * 0.36 : s;
+      ctx.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = GOLD_DARK;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.fillStyle = GOLD_LIGHT;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** The one ring that bursts from a player who just claimed the tile. */
+function drawClaim(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const t = (fx.time - (claims.get(e.id) ?? -Infinity)) / GOLD_CLAIM_SECS;
+  if (t < 0 || t >= 1) return;
+  const r = e.r + 60 * (1 - (1 - t) ** 2);
+  ctx.save();
+  drawGlow(ctx, e.x, e.y, e.r * 4, GOLD_COLOR, 0.9 * (1 - t));
+  for (const [color, w] of [[GOLD_COLOR, 12], [GOLD_LIGHT, 5]] as const) {
+    ctx.globalAlpha = 1 - t;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w * (1 - 0.6 * t);
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
@@ -625,7 +906,7 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
 /** Distance from the body's edge to the streak pips: clear of the body's outline and the leader's ring. */
 function streakDrop(d: Record<string, unknown>): number {
   if (d.shield === true) return shieldGap(d) + 11;
-  if (d.lead === true) return 21;
+  if (d.lead === true || num(d.gold, 0) > 0) return 21;
   return 13;
 }
 
@@ -1057,6 +1338,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     return;
   }
   startShatter(e, d, fx);
+  drawClaim(ctx, e, fx);
+  if (num(d.gold, 0) > 0) drawGoldRays(ctx, e, d, fx);
   const boost = num(d.boost, 0);
   if (boost > 0) drawBoost(ctx, e, boost, fx);
   const shoved = num(d.shoved, 0);
@@ -1118,6 +1401,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   }
   if (d.shield === true) drawBubbleRim(ctx, e, d);
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
+  if (num(d.gold, 0) > 0) drawGoldSparkles(ctx, e, d, fx);
   drawPips(ctx, e, d);
   markStreak(e, d);
   ctx.restore();
@@ -1521,10 +1805,11 @@ function drawBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const cx = e.x, cy = e.y;
   const up = num(d.up, 0), down = num(d.down, 0), left = num(d.left, 0), right = num(d.right, 0);
   const wob = 1 + 0.06 * Math.sin(fx.time * 40 + cx);
-  const layers: Array<[number, string]> = [[0.9, "#ff4d1a"], [0.62, "#ffa62b"], [0.32, "#fff3b0"]];
+  const gold = d.gold === true; // nobody's: from an unclaimed golden tile
+  const layers: ReadonlyArray<[number, string]> = gold ? GOLD_BLAST : [[0.9, "#ff4d1a"], [0.62, "#ffa62b"], [0.32, "#fff3b0"]];
   ctx.save();
   ctx.globalAlpha = 0.25 + 0.75 * life;
-  drawGlow(ctx, cx, cy, C * 1.6, "#ff7a1a", 0.8 * life);
+  drawGlow(ctx, cx, cy, C * (gold ? 2.2 : 1.6), gold ? GOLD_COLOR : "#ff7a1a", 0.8 * life);
   for (const [share, color] of layers) {
     const w = C * share * (0.55 + 0.45 * life) * wob;
     ctx.fillStyle = color;
@@ -1668,6 +1953,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
     else if (dataOf(e).type === SHIELD_PICKUP) drawShieldPickup(ctx, e, fx);
     else drawPickup(ctx, e, fx);
   }
+  // Kind "gold" is floor: drawBackground draws it.
 }
 
 // --- names -----------------------------------------------------------------------------------------------
@@ -1860,7 +2146,7 @@ function recordBody(e: Entity, fx: Fx): void {
     add(side, armed ? headTop(d, r) : side, side, side);
     return;
   }
-  const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0);
+  const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0, num(d.gold, 0) > 0 ? r + goldRayGap(d) + 4 : 0);
   add(side, headTop(d, r), side, side);
   const streak = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
   if (streak > 0) {
@@ -1984,7 +2270,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart, shatters, halvings]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart, shatters, halvings, claims]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
     // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
@@ -1993,7 +2279,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     const owner = str(dataOf(e).owner, "");
     liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
   }
+  const tile = goldOf(next), newTile = tile !== null && prev !== null && isNewGold(goldOf(prev), tile);
+  if (newTile) goldBorn = fx.time;
+  else if (!prev || !tile) goldBorn = -Infinity;
   if (!prev) return;
+  if (newTile) fx.particles.emit({ x: centre(tile.cx), y: centre(tile.cy), count: 30, color: GOLD_COLOR, speed: 190, life: 0.7, size: 4, drag: 3 });
   const pr = dataOf(prev["round"]), nr = dataOf(next["round"]);
   const isMe = (id: string) => id !== "" && id === fx.me;
   const nameOf = (id: string) => fx.names?.[id] ?? "player";
@@ -2009,7 +2299,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); halvings.clear(); flashStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); halvings.clear(); claims.clear(); flashStart = -Infinity; chainHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) {
     offerText(fx, RANK.blastGrow, `BLAST +${num(nr.level, 0) * config.blastGrowCells}`, BLAST_GROW_COLOR, scene.width / 2, C);
   }
@@ -2062,13 +2352,14 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         fx.particles.emit({ x: e.x, y: e.y, count: 30, color: blast.color, speed: 260, life: 0.6, size: 4, drag: 3 });
         continue;
       }
-      fx.sfx.play("explode", { volume: vol, pitch: 0.9 + ((e.x + e.y) % 7) * 0.03 });
+      const gold = d.gold === true;
+      fx.sfx.play("explode", { volume: vol, pitch: gold ? 0.7 : 0.9 + ((e.x + e.y) % 7) * 0.03 });
       if (vol > 0.6) fx.camera.shake(6 + 6 * vol, 0.35);
-      fx.particles.emit({ x: e.x, y: e.y, count: 30, color: "#ffb238", speed: 220, life: 0.6, size: 4, drag: 3 });
+      fx.particles.emit({ x: e.x, y: e.y, count: 30, color: gold ? GOLD_LIGHT : "#ffb238", speed: 220, life: 0.6, size: 4, drag: 3 });
       const arms: Array<[number, number, number]> = [[0, -1, num(d.up, 0)], [0, 1, num(d.down, 0)], [-1, 0, num(d.left, 0)], [1, 0, num(d.right, 0)]];
       for (const [dx, dy, n] of arms) {
         for (let k = 1; k <= n; k++) {
-          fx.particles.emit({ x: e.x + dx * k * C, y: e.y + dy * k * C, count: 8, color: k === n ? "#ff4d1a" : "#ff9a2e", speed: 90, vx: dx * 120, vy: dy * 120, life: 0.45, size: 4, drag: 3 });
+          fx.particles.emit({ x: e.x + dx * k * C, y: e.y + dy * k * C, count: 8, color: gold ? GOLD_COLOR : k === n ? "#ff4d1a" : "#ff9a2e", speed: 90, vx: dx * 120, vy: dy * 120, life: 0.45, size: 4, drag: 3 });
         }
       }
     }
@@ -2120,6 +2411,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       shatters.set(p.id, { x: p.x, y: p.y, r: p.r + SHIELD_GAP, seq: num(b.shieldSeq, 0), t0: fx.time, shown: false });
       fx.sfx.play("hit", { volume: mine ? 1 : 0.45 * nearMe(next, p.x, p.y, fx), pitch: 1.6 });
       if (mine) fx.camera.shake(5, 0.25);
+    }
+    if (pr.round === nr.round && num(b.goldSeq, 0) > num(a.goldSeq, 0)) {
+      claims.set(p.id, fx.time);
+      fx.particles.emit({ x: p.x, y: p.y, count: 44, color: GOLD_COLOR, speed: 260, life: 0.7, size: 4.5, drag: 3 });
+      fx.sfx.play("powerup", { volume: mine ? 1 : 0.4 * nearMe(next, p.x, p.y, fx), pitch: 1.3 });
     }
     if (num(b.deaths, 0) > num(a.deaths, 0)) {
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: playerColor(p.id), speed: 220, life: 0.9, size: 3, drag: 2 });
