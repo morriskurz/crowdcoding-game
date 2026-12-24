@@ -94,6 +94,11 @@ export const config = {
   blastGrowEverySeconds: 20, // and again every this many seconds
   blastGrowCells: 1, // cells added to every blast arm each time
 
+  // Craters (after the last ring sank, the island itself falls apart)
+  craterStartSeconds: 90, // seconds into a round when the first crater opens
+  craterEveryTicks: 225, // and another one every 15 s until the round ends
+  craterWarnTicks: 15, // the tile cracks for the last 1 s before it opens
+
   // Round loop
   roundSeconds: 180,
   resultsSeconds: 5,
