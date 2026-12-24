@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SPEED_PICKUP, TORCH_PICKUP,
-  SHOVE_TICKS, WATER, crossCells, dangerCells, ringOf, warnedRing,
+  REVENGE_BOMB, SHOVE_TICKS, WATER, crossCells, dangerCells, ringOf, warnedRing,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -1522,6 +1522,231 @@ describe("chain leader", () => {
     expect(rd(w).round).toBe(2);
     expect(leaders(w)).toEqual([]);
     expect([data(w, "b").leadTicks, data(w, "c").hunt]).toEqual([0, 0]);
+  });
+});
+
+describe("revenge bomb", () => {
+  const data = (w: World, id: string) => pl(w, id).data;
+
+  /** Burns `victim` where they stand with a one-tick, one-cell blast of `owner`. */
+  function hit(w: World, victim: string, owner: string): void {
+    const p = pl(w, victim);
+    const cx = cellOf(p.x), cy = cellOf(p.y);
+    const b = spawn<BlastData>(w, { kind: "blast", x: p.x, y: p.y, r: 1, data: { owner, ticksLeft: 2, cx, cy, up: 0, down: 0, left: 0, right: 0 } });
+    tick(w);
+    expect(p.data.dead).toBe(true);
+    b.data.ticksLeft = 1; // gone at the start of the next tick
+  }
+
+  /** "g" is a ghost at (5,5), knocked out by "k" at (1,1); "v" stands at (9,9). */
+  function haunted(): World {
+    const w = arena({ k: [1, 1], g: [5, 5], v: [9, 9] });
+    noSink(w);
+    hit(w, "g", "k");
+    return w;
+  }
+
+  /** A normal bomb of `owner` about to go off next tick. */
+  function due(w: World, owner: string, cx: number, cy: number, fuse = 1): void {
+    spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner, rootOwner: owner, fuse, fuseMax: config.fuseTicks, range: 2, type: "normal", cx, cy } });
+  }
+
+  it("every knockout opens the window: blast, shove and sinking ring", () => {
+    expect(data(haunted(), "g").revenge).toBe(config.revengeWindowTicks);
+
+    const ring = arena({ a: [1, 1] });
+    rd(ring).sinkIn = 1;
+    tick(ring);
+    expect([data(ring, "a").drowned, data(ring, "a").revenge]).toEqual([true, config.revengeWindowTicks]);
+
+    const shoved = arena({ a: [1, 1], v: [8, 5] });
+    setTile(shoved, 9, 5, WATER);
+    due(shoved, "a", 5, 5);
+    tick(shoved); // shoved before the players' turn: the ghost already spends this tick
+    expect([data(shoved, "v").drowned, data(shoved, "v").revenge]).toEqual([true, config.revengeWindowTicks - 1]);
+  });
+
+  it("the window counts down, and is closed after the respawn with the bomb unplaced", () => {
+    const w = haunted();
+    tick(w, {}, 5);
+    expect(data(w, "g").revenge).toBe(config.revengeWindowTicks - 5);
+    tick(w, {}, config.respawnTicks - 5);
+    expect([data(w, "g").dead, data(w, "g").revenge, data(w, "g").revengeSeq]).toEqual([false, 0, 0]);
+    tick(w, { g: bomb });
+    expect(bombs(w).map((b) => b.data.type)).toEqual(["normal"]);
+  });
+
+  it("a new round closes the window", () => {
+    const w = haunted();
+    rd(w).ticksLeft = 1;
+    tick(w);
+    expect(rd(w).phase).toBe("results");
+    expect(data(w, "g").revenge).toBeGreaterThan(0);
+    rd(w).ticksLeft = 1;
+    tick(w);
+    expect([rd(w).phase, data(w, "g").revenge]).toEqual(["play", 0]);
+  });
+
+  it("a ghost drifts at ghostSpeed over bricks, pillars, bombs and water, picking up nothing", () => {
+    const w = haunted();
+    setTile(w, 6, 5, "b");
+    setTile(w, 7, 5, WATER);
+    due(w, "k", 8, 5, 99);
+    spawn<PickupData>(w, { kind: "pickup", x: centre(5), y: centre(5), r: 1, data: { type: SPEED_PICKUP, cx: 5, cy: 5, ttl: 0 } });
+    const g = pl(w, "g");
+    tick(w, { g: right });
+    expect([g.x, g.y, g.vx, g.vy]).toEqual([centre(5) + config.ghostSpeed, centre(5), config.ghostSpeed, 0]);
+    tick(w, { g: right }, 24);
+    expect([g.x, g.y]).toEqual([centre(5) + 25 * config.ghostSpeed, centre(5)]);
+    expect(cellOf(g.x)).toBeGreaterThan(8);
+    expect([g.data.boost, bodies(w, "pickup").length]).toEqual([0, 1]);
+    tick(w, { g: { dx: 0.2, dy: -1, action: false } }); // dx is inside the dead zone
+    expect([g.vx, g.vy]).toEqual([0, -config.ghostSpeed]);
+  });
+
+  it("a ghost stays inside the arena, and stops there", () => {
+    for (const s of [-1, 1]) {
+      const w = haunted();
+      const g = pl(w, "g");
+      g.x = centre(s < 0 ? 1 : config.cols - 2);
+      g.y = centre(s < 0 ? 1 : config.rows - 2);
+      tick(w, { g: { dx: s, dy: s, action: false } }, 20);
+      const { w: aw, h: ah } = rules.arena!;
+      expect([g.x, g.y]).toEqual(s < 0 ? [config.playerR, config.playerR] : [aw - config.playerR, ah - config.playerR]);
+      expect([g.vx, g.vy]).toEqual([0, 0]);
+      expect(g.data.dead).toBe(true);
+    }
+  });
+
+  it("a fresh press places exactly one", () => {
+    const w = haunted();
+    tick(w, { g: bomb });
+    expect(bombs(w).length).toBe(1);
+    expect(bombs(w)[0].data).toEqual({
+      owner: "g", rootOwner: "k", fuse: config.revengeFuseTicks, fuseMax: config.revengeFuseTicks,
+      range: config.revengeRange, type: REVENGE_BOMB, cx: 5, cy: 5,
+    });
+    expect([data(w, "g").revenge, data(w, "g").revengeSeq]).toEqual([0, 1]);
+    pl(w, "g").x = centre(7);
+    tick(w);
+    tick(w, { g: bomb });
+    expect([bombs(w).length, data(w, "g").revengeSeq]).toEqual([1, 1]);
+    expect(BOMB_TYPES.some((t) => t.name === REVENGE_BOMB)).toBe(false);
+  });
+
+  it("not on a brick, pillar, water or bomb: the ghost keeps it, and needs a new press elsewhere", () => {
+    const w = haunted();
+    const g = pl(w, "g");
+    setTile(w, 7, 5, "b");
+    setTile(w, 9, 5, WATER);
+    due(w, "k", 11, 5, 99);
+    for (const [cx, cy] of [[7, 5], [6, 6], [9, 5], [11, 5]]) {
+      g.x = centre(cx);
+      g.y = centre(cy);
+      tick(w, { g: bomb });
+      expect({ cx, cy, n: bombs(w).length, open: g.data.revenge > 0 }).toEqual({ cx, cy, n: 1, open: true });
+      tick(w);
+    }
+    g.x = centre(6);
+    g.y = centre(6);
+    tick(w, { g: bomb });
+    g.x = centre(5);
+    g.y = centre(5);
+    tick(w, { g: bomb }); // still held
+    expect(bombs(w).length).toBe(1);
+    tick(w);
+    tick(w, { g: bomb });
+    expect(bombs(w).filter((b) => b.data.type === REVENGE_BOMB).length).toBe(1);
+  });
+
+  it("burns only its own cell, without a shockwave, and the ghost's killer scores", () => {
+    const w = haunted();
+    joinPlayer(w, rules, "n", "n");
+    joinPlayer(w, rules, "s", "s");
+    put(w, "v", 5, 5);
+    put(w, "n", 6, 5);
+    put(w, "s", 5, 6);
+    setTile(w, 4, 5, "b");
+    const { ko, score } = data(w, "k");
+    tick(w, { g: bomb });
+    tick(w, {}, config.revengeFuseTicks - 1);
+    expect([blasts(w).length, data(w, "v").dead]).toEqual([0, false]);
+    tick(w);
+    expect(blasts(w).map((b) => b.data)).toEqual([
+      { owner: "k", ticksLeft: config.blastTicks, cx: 5, cy: 5, up: 0, down: 0, left: 0, right: 0, revenge: true },
+    ]);
+    tick(w, {}, config.blastTicks);
+    expect([data(w, "v").dead, data(w, "v").killer]).toEqual([true, "k"]);
+    for (const [id, cx, cy] of [["n", 6, 5], ["s", 5, 6]] as const) {
+      expect([data(w, id).dead, data(w, id).shoved, pl(w, id).x, pl(w, id).y]).toEqual([false, 0, centre(cx), centre(cy)]);
+    }
+    expect(tileAt(rd(w), 4, 5)).toBe("b");
+    expect([data(w, "k").ko - ko, data(w, "k").score - score]).toEqual([1, 1]);
+    expect([data(w, "g").ko, data(w, "g").score]).toEqual([0, 0]);
+  });
+
+  it("the killer caught by it scores nothing; a protected player survives it", () => {
+    const w = haunted();
+    put(w, "k", 5, 5);
+    put(w, "v", 5, 5);
+    data(w, "v").protect = 99;
+    const { ko, score } = data(w, "k");
+    tick(w, { g: bomb });
+    tick(w, {}, config.revengeFuseTicks);
+    expect([data(w, "k").dead, data(w, "k").ko, data(w, "k").score]).toEqual([true, ko, score]);
+    expect([data(w, "v").dead, data(w, "g").ko, data(w, "g").score]).toEqual([false, 0, 0]);
+  });
+
+  it("after a knockout nobody scored, it counts for the ghost", () => {
+    const w = arena({ g: [5, 5], v: [9, 9] });
+    hit(w, "g", "g");
+    put(w, "v", 5, 5);
+    tick(w, { g: bomb });
+    tick(w, {}, config.revengeFuseTicks);
+    expect([data(w, "v").dead, data(w, "v").killer, data(w, "g").ko]).toEqual([true, "g", 1]);
+  });
+
+  it("leaves chain, crown, lead, torches, extra bomb and bomb limit alone", () => {
+    const w = haunted();
+    data(w, "k").chain = 4;
+    data(w, "k").chainSeq = 2;
+    tick(w, { g: bomb });
+    const { bonus, mult } = data(w, "k");
+    tick(w, {}, config.revengeFuseTicks);
+    expect(blasts(w).length).toBe(1);
+    const k = data(w, "k");
+    expect([k.chain, k.chainSeq, k.bonus, k.mult, k.crown, k.lead]).toEqual([4, 2, bonus, mult, 0, true]);
+    expect([data(w, "g").chain, data(w, "g").chainSeq, data(w, "g").extraIn]).toEqual([0, 0, 0]);
+    expect(bodies<PickupData>(w, "pickup").filter((p) => p.data.type === TORCH_PICKUP).length).toBe(0);
+
+    const limit = haunted();
+    tick(limit, { g: bomb });
+    data(limit, "g").dead = false; // back at once, with the revenge bomb still burning down
+    put(limit, "g", 9, 5);
+    tick(limit);
+    tick(limit, { g: bomb });
+    expect(bombs(limit).map((b) => b.data.type).sort()).toEqual(["normal", REVENGE_BOMB]);
+  });
+
+  it("a chain that reaches it sets it off for the chain's owner, without counting it", () => {
+    const w = haunted();
+    tick(w, { g: bomb });
+    due(w, "v", 7, 5);
+    tick(w);
+    expect(bombs(w).length).toBe(0);
+    expect(blasts(w).map((b) => [b.data.owner, b.data.revenge ?? false])).toEqual([["v", false], ["v", true]]);
+    expect([data(w, "v").chain, data(w, "v").chainSeq, data(w, "k").chainSeq]).toEqual([1, 1, 0]);
+  });
+
+  it("a bomb dropped into its fire goes off as its owner's chain, not the killer's", () => {
+    const w = haunted();
+    data(w, "k").chain = 4;
+    tick(w, { g: bomb });
+    tick(w, {}, config.revengeFuseTicks);
+    due(w, "v", 5, 5, 40);
+    tick(w);
+    expect(bombs(w).length).toBe(0);
+    expect([data(w, "k").chain, data(w, "k").chainSeq, data(w, "v").chain]).toEqual([4, 0, 1]);
   });
 });
 
