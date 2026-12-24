@@ -2025,7 +2025,8 @@ function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const hit = () => placed.find((q) => Math.abs(q.x - p.x * z) < (q.w + w) / 2 + 4 && Math.abs(q.y - (p.y * z - rise - (p.push ?? 0))) < POPUP_GAP);
     let q = hit();
     while (q && q.t0 === p.t0 && (p.push ?? 0) < POPUP_MAX_PUSH) {
-      p.push = p.y * z - rise - q.y + POPUP_GAP;
+      // Always at least 1 px up: rounding or two neighbours could otherwise send it back and forth forever.
+      p.push = Math.max((p.push ?? 0) + 1, p.y * z - rise - q.y + POPUP_GAP);
       q = hit();
     }
     if (q) popups.splice(popups.indexOf(p), 1);
