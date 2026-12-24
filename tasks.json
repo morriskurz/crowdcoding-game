@@ -54,5 +54,16 @@
         "minutes": 4.2
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: big readable streak marker and a clear, clamped streak popup + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 20,
+    "done": false
   }
 ]
