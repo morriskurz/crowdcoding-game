@@ -6,5 +6,41 @@
     "Nothing of the removed rules is left on screen or in the code: no kick star or thump, no speed streaks or chevron on bombs, no slide guide on the floor, no short-fuse announcement or countdown, no kick, slide or fuse-shortening config",
     "Bots still play well with resting bombs: they drop them, walk to safety, break bricks and knock out rivals more often than themselves (test and after clip)"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A bomb dropped by a living player never leaves its tile: neither the placer's facing nor a player walking into it moves it, and it blocks the way like a wall (tests in rules.test.ts, still bombs in the after clip)",
+          "met": true,
+          "evidence": "after/video.mp4 sampled at 5 fps from 1.6 to 4.4 s: the bombs of bot11, bot7 and bot6 stay on one tile while players walk off; the before clip shows sliding and kicked bombs. rules.ts: slideBombs, kickBomb and dx/dy/slide are gone. Tests 'bombs lie still' cover all four facings, a one-second push by"
+        },
+        {
+          "text": "Every bomb dropped by a living player blasts exactly 3 s (45 ticks) after it was placed, whoever drops it and however late in the round; walking into it does not change the fuse (test)",
+          "met": true,
+          "evidence": "rules.ts dropBomb always uses type.fuse (config.fuseTicks 45), and tickBlastGrowth changes range only. Test 'dropped early, at 95 s or at 170 s into the round, it blasts exactly fuseTicks later' passes; the push test checks the fuse on every tick. A bomb caught in another blast still goes off early,"
+        },
+        {
+          "text": "Nothing of the removed rules is left on screen or in the code: no kick star or thump, no speed streaks or chevron on bombs, no slide guide on the floor, no short-fuse announcement or countdown, no kick, slide or fuse-shortening config",
+          "met": true,
+          "evidence": "after/shot-1..3 and the after video show none of them, and the facing notch is gone too; before/shot-3 has streaks, chevron and kick marks. A search of rules.ts, assets.ts and config.ts finds no kick, bomb-slide or fuse-pressure code (the remaining slide() is player walking). The late-round texts no"
+        },
+        {
+          "text": "Bots still play well with resting bombs: they drop them, walk to safety, break bricks and knock out rivals more often than themselves (test and after clip)",
+          "met": true,
+          "evidence": "Own runs, 20 seeds, 8 bots, 90 s, per run: 111 bombs, 48 bricks, 21.6 rival against 5.8 self knockouts (before: 118, 50, 47.4, 10.5). Self knockouts per bomb fell from 0.088 to 0.052. The test 'bots bomb, break bricks and hit rivals more often than themselves' passes; in the after clip bot11 bombs, "
+        }
+      ],
+      "findings": [
+        "not blocking: a bot can stand on a rival's bomb until it kills it because fleeing may not cross its own spawn cell for 3 s (bot10 at 2:58-2:56 in the after clip is consistent with this). In rules.ts botInput the flee search uses passable -> walkable, which excludes `away`; ignore `away` while the bot is in danger. About 1 death per 90 s run with 12 bots, 0.2 with 8.",
+        "older: about 15% of players join in a closed pocket where no resting bomb can be survived. The spawn code (rules.ts freeCells, `open < 1`) and that share are the same on main; prefer cells with a safe spot to retreat to.",
+        "older: names of players who share a tile stack up, and a shield pickup covers their faces (bot7/bot8 in after/shot-3, bot3/bot0 in every shot; before/shot-2 and shot-3 have the same kind of overlap): name placement and pickup drawing in assets.ts."
+      ],
+      "packagesTree": "56fd77536264debd588f1280461541ac276111a3+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T16:39:26.642Z"
+    }
+  ]
 }
