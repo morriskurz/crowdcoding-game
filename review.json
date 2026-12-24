@@ -48,6 +48,45 @@
       ],
       "packagesTree": "20efd5a282bb325709d1182db5f2254c5f95b4f4+7866e83ec389d53937ab89128d78839bb5b733ca",
       "at": "2026-12-24T19:00:21.077Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "No crater before 90 s of a round; the first lands at 90 s and one more every 15 s, each on one randomly chosen open floor tile (no wall, brick, water, bomb, golden tile or the reactor's centre cell); a test proves the times",
+          "met": true,
+          "evidence": "rules.test.ts 'open at 90, 105, ... 165 s and at no other tick' and the 'pick a floor tile without bomb, golden tile or reactor' tests are green (348 passed). late/after/tick-1352: first crater open at 1:30. t4 may now skip a crater when every tile would cut the land; in 120 simulated bot rounds (2,"
+        },
+        {
+          "text": "For exactly 1 s before it lands the chosen tile is marked, and a late-round capture shows a bright cracking tile that cannot be mistaken for floor, golden tile or sinking ring",
+          "met": true,
+          "evidence": "The timing test proves exactly 15 marked ticks (1 s). late/after/tick-1338 and tick-1346: red to white tile with dense forked black cracks, thick white frame and red glow, unlike the dark floor, the gold tile and the sea. The stick-figure look of round 1 is gone."
+        },
+        {
+          "text": "A crater stays until the round ends, blocks players and bombs, and never cuts the remaining land into separate parts; a new round starts without craters; tests prove it",
+          "met": true,
+          "evidence": "Fixed since round 1: pickCrater in rules.ts only lists tiles that pass landHolds, else -1 (skipped). Green tests: 'never pick a tile that cuts the land in two', 'leave the land in one piece all round long' (60 seeds), 'block walkers and shoves like a wall', 'ghosts drift over one but cannot bomb it,"
+        },
+        {
+          "text": "A player still on the tile when it lands is knocked out and nobody scores; bots walk off a marked tile; tests prove it",
+          "met": true,
+          "evidence": "rules.test.ts 'everyone still on the tile falls, protected and shielded too; nobody scores and nothing spills' and 'a bot leaves the marked tile in time and does not come back', both green."
+        },
+        {
+          "text": "A late-round capture shows craters as dark holes clearly different from floor, pillars, bricks and sea, with no new text on the field",
+          "met": true,
+          "evidence": "late/after/tick-2300: five black pits with broken stone rims, clearly different from floor, purple pillars and sea; same in tick-1580. No bricks are left in the late captures, but orange bricks (preview/after/shot-1) look nothing like a pit. The only new text is the status line in the timer panel ('"
+        }
+      ],
+      "findings": [
+        "Note, no code fix: the ship-vote clip covers only the first 12 s, where before and after look the same, because the idea itself starts at 90 s. `visible` is judged on the late-round captures; voters will not see craters in the clip.",
+        "older: player names pile up over each other and over pillars when several players stand close together (nameStyle in assets.ts); just as bad in late/before/tick-1346."
+      ],
+      "packagesTree": "b08e5a325391fd7b901cc388286b51dddcdb0306+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-24T19:06:02.445Z"
     }
   ]
 }
