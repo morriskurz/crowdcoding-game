@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { CRATER, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
+import { CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -33,6 +33,16 @@ const REVENGE_RING_GAP_LEAD = 14;
 const REVENGE_ICON_R = 12; // the bomb over the head of a ghost that still has one
 const REVENGE_FUSE_H = 15; // its fuse and spark reach this far above the body
 const REVENGE_SPARK = "#ffd21f";
+const HEAVY_COLOR = "#ff4fd8"; // Heavy bomb: hot pink, for its ring, the ring that fills while charging, and the puff
+const HEAVY_DARK = "#14060f";
+const HEAVY_RING_R = config.heavyRingPx / 2;
+const HEAVY_RING_W = 4; // px
+const HEAVY_EDGE = 1.5; // px of dark edge on both sides of the ring
+const HEAVY_BREATH = 1.5; // px the ring's radius swings around HEAVY_RING_R
+const HEAVY_PULSE_HZ = 1.5;
+const HEAVY_BODY_R = 15; // px: as big as fits inside the ring at its smallest
+const HEAVY_ROOM = HEAVY_RING_R + HEAVY_BREATH + HEAVY_RING_W / 2 + HEAVY_EDGE; // px from its middle to the ring's outermost edge
+const CHARGE_SHOW_TICKS = 3; // the charge ring shows from this tick on, not on every tap
 const SPILL_DARK = "#0b0e14"; // backing and edges: spilled bombs and their blasts lie in the fire of the knockout
 const SPILL_HOT = "#ff2a12"; // the rim of its body on a flash
 const SPILL_RING_R = C * 0.95; // px, the ring on a full fuse
@@ -87,6 +97,7 @@ const spillBlastMarks: Array<{ blast: SpillBlast; t: number }> = []; // spill bl
 const spillBombMarks: Entity[] = []; // spilled bombs of this frame; the overlay draws them and their blasts over fire and ghosts
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
+const chargeMarks: Array<{ x: number; y: number; share: number }> = []; // charging players of this frame; the overlay draws their rings over the bombs, which may lie on top of them
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null; // the player the spectator camera is on when no bomb lies: the most knockouts, pot included
 let potHolder: string | null = null; // whose badge spectators see while nobody leads: the biggest pot
@@ -741,10 +752,17 @@ function facing(d: Record<string, unknown>): { dx: number; dy: number } {
   return dx === 0 && dy === 0 ? { dx: 0, dy: 1 } : { dx, dy };
 }
 
+/** How full the ring of a charging player is (0..1); 0 = no ring, also in the first ticks of a press. */
+export function chargeShare(d: Record<string, unknown>): number {
+  const charge = num(d.charge, 0);
+  return d.dead === true || charge < CHARGE_SHOW_TICKS ? 0 : clamp(charge / config.heavyChargeTicks, 0, 1);
+}
+
 /** Space kept free above the head for whatever sits there now (rings); pips and name stack on top of it. */
 function headroom(d: Record<string, unknown>): number {
   if (d.shield === true) return shieldGap(d) + 3;
   if (d.lead === true) return 12;
+  if (chargeShare(d) > 0) return Math.ceil(HEAVY_ROOM - HEAVY_BREATH - config.playerR);
   if (num(d.boost, 0) > 0) return 9;
   return num(d.protect, 0) > 0 ? 6 : 3;
 }
@@ -1330,6 +1348,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
   drawPips(ctx, e, d);
   markStreak(e, d);
+  const share = chargeShare(d);
+  if (share > 0) chargeMarks.push({ x: e.x, y: e.y, share });
   ctx.restore();
 }
 
@@ -1375,6 +1395,91 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.arc(tipX, tipY, 2 + flick, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+}
+
+/** The breathing ring around a Heavy bomb: radius in px, and alpha. Slow and shallow, so that it never flashes. */
+export function heavyRing(time: number): { r: number; alpha: number } {
+  const beat = pulse(time, 1 / HEAVY_PULSE_HZ);
+  return { r: HEAVY_RING_R + HEAVY_BREATH * (2 * beat - 1), alpha: 0.8 + 0.2 * beat };
+}
+
+/** A Heavy bomb: a ball of iron with a studded band in its owner's colour, inside a breathing pink ring. */
+function drawHeavyBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const d = dataOf(e);
+  const fuseMax = Math.max(1, num(d.fuseMax, config.heavyFuseTicks));
+  const fuse = clamp(num(d.fuse, fuseMax), 0, fuseMax);
+  const r = HEAVY_BODY_R;
+  const late = fuse <= config.tickHz; // the last second
+  const disc = (radius: number) => {
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, radius, 0, Math.PI * 2);
+  };
+  if (late) drawGlow(ctx, e.x, e.y, r * 2.6, "#ff3b1f", 0.55 + 0.25 * pulse(fx.time, 1 / HEAVY_PULSE_HZ));
+  ctx.save();
+  const g = ctx.createRadialGradient(e.x - r * 0.4, e.y - r * 0.5, r * 0.1, e.x, e.y, r);
+  g.addColorStop(0, late ? "#ff9a7a" : "#8d96a6");
+  g.addColorStop(0.45, late ? "#a32a18" : "#363d4b");
+  g.addColorStop(1, late ? "#3a0a06" : "#12151d");
+  ctx.fillStyle = g;
+  disc(r);
+  ctx.fill();
+  // The band, bolted on.
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = HEAVY_DARK;
+  ctx.fillRect(e.x - r, e.y - 4.5, r * 2, 11);
+  ctx.fillStyle = playerColor(str(d.owner, ""));
+  ctx.fillRect(e.x - r, e.y - 3, r * 2, 8);
+  ctx.restore();
+  ctx.fillStyle = HEAVY_DARK;
+  for (const dx of [-9, 0, 9]) {
+    ctx.beginPath();
+    ctx.arc(e.x + dx, e.y + 1, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const ring = heavyRing(fx.time);
+  ctx.strokeStyle = HEAVY_DARK;
+  ctx.lineWidth = HEAVY_RING_W + 2 * HEAVY_EDGE;
+  disc(ring.r);
+  ctx.stroke();
+  ctx.globalAlpha = ring.alpha;
+  ctx.strokeStyle = HEAVY_COLOR;
+  ctx.lineWidth = HEAVY_RING_W;
+  disc(ring.r);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  // The fuse hangs out over the ring and shrinks as it burns.
+  const x0 = e.x + r * 0.5, y0 = e.y - r * 0.8;
+  const len = 6 + 16 * (fuse / fuseMax);
+  const tipX = x0 + len * 0.6, tipY = y0 - len * 0.8;
+  for (const [color, w] of [[HEAVY_DARK, 5], ["#d6c7a1", 2.5]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(x0 + len * 0.1, y0 - len * 0.7, tipX, tipY);
+    ctx.stroke();
+  }
+  drawGlow(ctx, tipX, tipY, 12, "#ffb238", 0.9);
+  ctx.fillStyle = "#fff6c2";
+  ctx.beginPath();
+  ctx.arc(tipX, tipY, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** The Heavy bomb's ring, filling clockwise from the top over a dark track around (0, 0). */
+function drawChargeRing(ctx: CanvasRenderingContext2D, share: number): void {
+  const arc = (color: string, width: number, alpha: number, part: number) => {
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(0, 0, HEAVY_RING_R, -Math.PI / 2, -Math.PI / 2 + part * Math.PI * 2);
+    ctx.stroke();
+  };
+  arc(HEAVY_DARK, HEAVY_RING_W + 2 * HEAVY_EDGE, 0.6, 1);
+  arc(HEAVY_COLOR, HEAVY_RING_W, 1, share);
 }
 
 /** How far the reactor is on its way to the next +1 (0..1); a full ring once it has its maximum range. */
@@ -1866,6 +1971,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
     if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
     else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
     else if (dataOf(e).type === SPILL_BOMB) spillBombMarks.push(e);
+    else if (dataOf(e).type === HEAVY_BOMB) drawHeavyBomb(ctx, e, fx);
     else drawBomb(ctx, e, fx);
   } else if (e.kind === "blast") {
     if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
@@ -2032,6 +2138,7 @@ function offerText(fx: Fx, rank: number, text: string, color: string, x: number,
 function forgetFrame(): void {
   bodies.length = 0;
   discs.length = 0;
+  chargeMarks.length = 0;
   nameTags.clear();
   nameWidths.clear();
   self = null;
@@ -2058,7 +2165,7 @@ function recordBody(e: Entity, fx: Fx): void {
   };
   if (still) {
     const swollen = r * 1.16;
-    const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === SPILL_BOMB ? SPILL_RING_R + 5 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : swollen + 8;
+    const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === SPILL_BOMB ? SPILL_RING_R + 5 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : d.type === HEAVY_BOMB ? HEAVY_ROOM : swollen + 8;
     add(side, Math.max(side, swollen * 1.05 + 18), side, side); // the fuse sticks out at the top
     return;
   }
@@ -2070,7 +2177,7 @@ function recordBody(e: Entity, fx: Fx): void {
     add(side, armed ? headTop(d, r) : side, side, side);
     return;
   }
-  const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0);
+  const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0, chargeShare(d) > 0 ? HEAVY_ROOM : 0);
   add(side, headTop(d, r), side, side);
   const streak = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
   if (streak > 0) {
@@ -2255,7 +2362,15 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 
   const spilled = new Map<string, Entity[]>(); // bombs that fell just now, by the player who held them
   for (const e of Object.values(next)) {
-    if (prev[e.id]) continue;
+    const was = prev[e.id];
+    if (was) {
+      if (e.kind === "bomb" && dataOf(e).type === HEAVY_BOMB && dataOf(was).type !== HEAVY_BOMB) {
+        const mine = str(dataOf(e).owner, "") === fx.me;
+        fx.sfx.play("hit", { volume: mine ? 0.9 : 0.45 * nearMe(next, e.x, e.y, fx), pitch: 0.45 }); // a dull clunk
+        fx.particles.emit({ x: e.x, y: e.y, count: 10, color: HEAVY_COLOR, speed: 120, life: 0.35, size: 3, drag: 3 });
+      }
+      continue;
+    }
     if (e.kind === "bomb" && dataOf(e).type === SPILL_BOMB) {
       const owner = str(dataOf(e).owner, "");
       fx.particles.emit({ x: e.x, y: e.y, count: 12, color: owner ? playerColor(owner) : DUST_COLOR, speed: 190, life: 0.3, lifeJitter: 0.3, size: 4, drag: 3 });
@@ -2588,6 +2703,15 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   ghostMarks.length = 0;
+  for (const m of chargeMarks) {
+    const s = fx.camera.worldToScreen(m.x, m.y);
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.scale(fx.camera.zoom, fx.camera.zoom);
+    drawChargeRing(ctx, m.share);
+    ctx.restore();
+  }
+  chargeMarks.length = 0;
   drawSpills(ctx, fx);
   const layout = hudLayout(W, H);
   drawEventText(ctx, fx, layout.arena);

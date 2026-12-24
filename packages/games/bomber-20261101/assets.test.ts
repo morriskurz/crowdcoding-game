@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { bombPips, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
-import { CRATER, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
+import { CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -1088,12 +1088,12 @@ describe("the event text in a crowd", () => {
         ents[id] = {
           ...ent(id, "player", {
             dead, revenge: dead && i % 2 ? 40 : 0, respawn: 40, lead: i === 1 || i === 9, shield: i % 6 === 1, koRange: dead ? 0 : i % 5, bombs: 1 + (i % 2), extraIn: 100,
-            boost: i % 6 === 3 ? 60 : 0, protect: i % 6 === 5 ? 20 : 0,
+            boost: i % 6 === 3 ? 60 : 0, protect: i % 6 === 5 ? 20 : 0, charge: !dead && i % 4 === 2 ? 9 : 0,
           }, cell(config.cols), cell(config.rows)),
           r: 15, vx: i % 2 ? r(-5, 5) : 0, vy: i % 2 ? 0 : r(-5, 5),
         };
       }
-      ["normal", "normal", REVENGE_BOMB, SPILL_BOMB, "normal"].slice(0, n / 2).forEach((type, i) => {
+      ["normal", HEAVY_BOMB, REVENGE_BOMB, SPILL_BOMB, "normal"].slice(0, n / 2).forEach((type, i) => {
         ents[`b${i}`] = { ...ent(`b${i}`, "bomb", { type, owner: `p${i}`, fuse: 10, fuseMax: 45 }, cell(config.cols), cell(config.rows)), r: 15.2 };
       });
       ents[REACTOR_ID] = { ...ent(REACTOR_ID, "bomb", { type: REACTOR_BOMB, range: 3, grow: 50, fuse: 1e6, fuseMax: 1e6 }, (REACTOR_CX + 0.5) * config.cell, (REACTOR_CY + 0.5) * config.cell), r: 15.2 };
@@ -1180,10 +1180,10 @@ describe("no text on the field", () => {
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
     const blast = { ticksLeft: 5, up: 1, down: 1, left: 1, right: 1 };
     const states: Array<[string, Record<string, unknown>]> = [
-      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { koRange: 5, bombs: 2 },
+      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { charge: 9 }, { charge: 9, lead: true }, { koRange: 5, bombs: 2 },
         { dead: true }, { dead: true, revenge: 30 }, { dead: true, revenge: 30, lead: true }, { dead: true, drowned: true, respawn: 40 }, { dead: true, drowned: true, respawn: 10, revenge: 5 },
       ].map((d): [string, Record<string, unknown>] => ["player", d]),
-      ...["normal", REVENGE_BOMB, SPILL_BOMB].map((type): [string, Record<string, unknown>] => ["bomb", { type, owner: "a", fuse: 10, fuseMax: 45 }]),
+      ...["normal", HEAVY_BOMB, REVENGE_BOMB, SPILL_BOMB].map((type): [string, Record<string, unknown>] => ["bomb", { type, owner: "a", fuse: 10, fuseMax: 45 }]),
       ...[2, 3, 4, 5, 6].map((range): [string, Record<string, unknown>] => ["bomb", { type: REACTOR_BOMB, range, grow: 50 }]),
       ...["blast+1", SPEED_PICKUP, SHIELD_PICKUP].map((type): [string, Record<string, unknown>] => ["pickup", { type }]),
       ["blast", blast], ["blast", { ...blast, revenge: true }], ["blast", { ...blast, spill: "a" }],
@@ -2634,5 +2634,169 @@ describe("craters", () => {
     const sea = fall("h", WATER);
     expect(sea.map((s) => s.scales.length)).toEqual([0, 0, 0, 0, 0]);
     expect(sea.slice(1).every((s) => s.wet)).toBe(true); // the first ring takes a frame to appear
+  });
+});
+
+describe("heavy bomb", () => {
+  const PINK = "#ff4fd8";
+  const FULL = config.heavyChargeTicks;
+  const heavy = (more: Record<string, unknown> = {}) =>
+    ent("h", "bomb", { type: HEAVY_BOMB, owner: "a", rootOwner: "a", fuse: config.heavyFuseTicks, fuseMax: config.heavyFuseTicks, range: 4, cx: 2, cy: 2, ...more });
+  const player = (more: Record<string, unknown> = {}) => ent("a", "player", { bombs: 1, ...more });
+
+  /** Records every arc and rectangle painted, in order, and the gradient stops. */
+  function recCtx() {
+    const ops: { op: string; style: string; r: number; w: number; alpha: number; from: number; to: number }[] = [];
+    const stops: string[] = [];
+    let last = { r: 0, from: 0, to: 0 };
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "beginPath") return () => { last = { r: 0, from: 0, to: 0 }; };
+        if (prop === "arc") return (_x: number, _y: number, r: number, from: number, to: number) => { last = { r, from, to }; };
+        if (prop === "fill") return () => { ops.push({ op: "fill", style: String(t.fillStyle), w: 0, alpha: Number(t.globalAlpha), ...last }); };
+        if (prop === "fillRect") return () => { ops.push({ op: "rect", style: String(t.fillStyle), w: 0, alpha: Number(t.globalAlpha), r: 0, from: 0, to: 0 }); };
+        if (prop === "stroke") return () => { ops.push({ op: "stroke", style: String(t.strokeStyle), w: Number(t.lineWidth), alpha: Number(t.globalAlpha), ...last }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop(_o: number, c: string) { stops.push(c); }, toString: () => "gradient" });
+        return () => undefined;
+      },
+    });
+    return { ctx, ops, stops };
+  }
+  function draw(e: Entity, time = 0) {
+    const c = recCtx();
+    drawEntity(c.ctx, e, mockFx(time));
+    return c;
+  }
+  /** What the overlay adds after `e` was drawn: the charge ring lies over bombs and bodies. */
+  function overlay(e: Entity, time = 0) {
+    onSnapshot(null, { round: roundEnt() }, mockFx(time));
+    drawEntity(recCtx().ctx, e, mockFx(time));
+    const c = recCtx();
+    drawOverlay(c.ctx, mockFx(time));
+    return c.ops;
+  }
+  const pink = (ops: ReturnType<typeof recCtx>["ops"]) => ops.filter((o) => o.op === "stroke" && o.style === PINK);
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("wears one bold ring of about 40 px around its body, with a dark edge; a normal bomb has none", () => {
+    for (const time of [0, 0.2, 1 / 3, 0.5]) {
+      const { ops } = draw(heavy(), time);
+      const rings = pink(ops);
+      expect(rings).toHaveLength(1);
+      expect(Math.abs(rings[0].r * 2 - config.heavyRingPx)).toBeLessThanOrEqual(4);
+      expect(rings[0].w).toBeGreaterThanOrEqual(3.5);
+      const edge = ops[ops.indexOf(rings[0]) - 1];
+      expect(edge).toMatchObject({ op: "stroke", r: rings[0].r });
+      expect(edge.w).toBeGreaterThan(rings[0].w);
+      const body = ops.find((o) => o.op === "fill" && o.style === "gradient")!;
+      expect(body.r).toBeLessThan(rings[0].r - rings[0].w / 2);
+      expect(ops.indexOf(rings[0])).toBeGreaterThan(ops.indexOf(body));
+    }
+    expect(pink(draw(heavy({ type: "normal" })).ops)).toEqual([]);
+  });
+
+  it("shows its owner's colour on the band, unlike a normal bomb", () => {
+    const own = (type: string) => draw(heavy({ type })).ops.some((o) => o.op === "rect" && o.style === playerColor("a"));
+    expect(own(HEAVY_BOMB)).toBe(true);
+    expect(own("normal")).toBe(false);
+  });
+
+  it("breathes slowly and never flashes", () => {
+    let min = Infinity, max = -Infinity, peaks = 0;
+    const at = (i: number) => heavyRing(i / 300);
+    for (let i = 1; i <= 600; i++) { // 2 s
+      const a = at(i - 1), b = at(i), c = at(i + 1);
+      min = Math.min(min, b.r);
+      max = Math.max(max, b.r);
+      if (b.r > a.r && b.r >= c.r) peaks++;
+      expect(b.alpha).toBeGreaterThanOrEqual(0.75);
+      expect(b.alpha).toBeLessThanOrEqual(1);
+      expect(Math.abs(b.alpha - a.alpha)).toBeLessThan(0.01);
+    }
+    expect(peaks).toBe(3);
+    expect(min).toBeGreaterThanOrEqual(config.heavyRingPx / 2 - 2);
+    expect(max).toBeLessThanOrEqual(config.heavyRingPx / 2 + 2);
+    expect(max - min).toBeGreaterThan(2);
+  });
+
+  it("glows red in its last second only", () => {
+    const red = (fuse: number) => draw(heavy({ fuse })).stops.includes("#ff9a7a");
+    expect([config.heavyFuseTicks, 25, config.tickHz + 1, config.tickHz, 1].map(red)).toEqual([false, false, false, true, true]);
+  });
+
+  it("fills a ring of the same size clockwise from the top while a player charges", () => {
+    let was = -Infinity;
+    for (let charge = 3; charge < FULL; charge++) {
+      const arcs = pink(overlay(player({ charge })));
+      expect(arcs, `charge ${charge}`).toHaveLength(1);
+      const { r, from, to } = arcs[0];
+      expect(r * 2).toBe(config.heavyRingPx);
+      expect(from).toBeCloseTo(-Math.PI / 2);
+      expect((to - from) / (Math.PI * 2)).toBeCloseTo(charge / FULL);
+      expect(to).toBeGreaterThan(was);
+      was = to;
+    }
+  });
+
+  it("shows no charge ring at 0, in the first ticks of a tap, or on a ghost", () => {
+    for (const data of [{}, { charge: 0 }, { charge: 1 }, { charge: 2 }, { charge: 9, dead: true }]) {
+      expect(chargeShare(data)).toBe(0);
+      expect(pink(overlay(player(data))), JSON.stringify(data)).toEqual([]);
+    }
+    overlay(player({ charge: 9 }));
+    expect(pink(overlay(player({ charge: 0 }), 1))).toEqual([]); // gone in the next frame
+  });
+
+  it("lifts the pips over the charge ring", () => {
+    const e = player({ charge: 9 });
+    const ys: number[] = [];
+    const base = recCtx().ctx;
+    const ctx: any = new Proxy(base, {
+      get: (t, prop) => (prop === "arc" ? (_x: number, y: number, r: number) => { if (r === 4.2) ys.push(y); } : t[prop]),
+    });
+    drawEntity(ctx, e, mockFx(0));
+    expect(ys.length).toBeGreaterThan(0);
+    for (const y of ys) expect(y + 4.2).toBeLessThan(e.y - config.heavyRingPx / 2 - 2);
+  });
+
+  it("counts as one of its owner's bombs that are out", () => {
+    const pips = (list: Ents) => {
+      onSnapshot(null, { round: roundEnt(), a: player({ bombs: 2 }), ...list }, mockFx(1));
+      const ops = draw(player({ bombs: 2 }), 1).ops.filter((o) => o.r === 4.2);
+      return { ready: ops.filter((o) => o.op === "fill").length, out: ops.filter((o) => o.op === "stroke" && o.alpha === 0.5).length };
+    };
+    expect(pips({})).toEqual({ ready: 2, out: 0 });
+    expect(pips({ h: heavy() })).toEqual({ ready: 1, out: 1 });
+  });
+
+  it("clunks low and puffs pink once, when it turns heavy, without a text or the click of a new bomb", () => {
+    const seen = (from: string, me = "a") => {
+      const fx = Object.assign(mockFx(1), { me });
+      onSnapshot({ round: roundEnt(), a: player(), h: heavy({ type: from }) }, { round: roundEnt(), a: player(), h: heavy() }, fx);
+      const texts = badgeCtx();
+      drawOverlay(texts.ctx, fx);
+      return { sounds: fx.sfx.play.mock.calls, puffs: fx.particles.emit.mock.calls.map(([o]: any[]) => o), texts: texts.texts.map((t) => t.s) };
+    };
+    const turned = seen("normal"), still = seen(HEAVY_BOMB);
+    expect(turned.sounds).toEqual([["hit", expect.objectContaining({ pitch: 0.45 })]]);
+    expect(turned.puffs).toHaveLength(1);
+    expect(turned.puffs[0]).toMatchObject({ color: PINK, x: 100, y: 100 });
+    expect(turned.puffs[0].count).toBeLessThanOrEqual(12);
+    expect(turned.texts).toEqual(still.texts);
+    expect(still.sounds).toEqual([]);
+    expect(still.puffs).toEqual([]);
+    expect(seen("normal", "").sounds[0][1].volume).toBeLessThan(turned.sounds[0][1].volume); // quieter for others
+  });
+
+  it("pulls the spectator camera like any bomb of its owner", () => {
+    const h = { ...heavy(), x: 300, y: 260 };
+    onSnapshot(null, { round: roundEnt(), a: player(), h }, mockFx(1));
+    expect(spectateTarget([player(), h], {}, mockFx(1))).toEqual({ x: 300, y: 260, focus: "a" });
   });
 });
