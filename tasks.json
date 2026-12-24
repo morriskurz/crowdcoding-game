@@ -1,58 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "rules: record each chain's origin cell on its owner, drop the crown + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "config: chainBadgeSecs 3 and chainBadgePx 32, remove crownTicks",
+    "title": "config: fuse pressure numbers (start 90 s, 2 s fuse, step every 20 s, -0.25 s, +1 range, 0.5 s floor)",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 5,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
+    "done": false
+  },
+  {
+    "id": "t2",
+    "title": "rules: fuse pressure level in the round, shorter fuses and longer blasts for all bombs + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 20,
+    "done": false
   },
   {
     "id": "t3",
-    "title": "assets: white 32px chain-count badge over the chain origin for 3s; remove chain popup, sparkle burst, splash ring, crown, CHAIN KO! + tests",
+    "title": "assets: big translucent centre-screen pressure timer + step flash + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 3,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 3
-      }
-    ]
+    "done": false
   }
 ]
