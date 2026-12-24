@@ -1415,15 +1415,86 @@ describe("fuse pressure timer", () => {
       return centreTexts(time);
     };
     const one = { level: 1, fuse: 30, nextIn: 300 }, two = { level: 2, fuse: 26, nextIn: 300 };
-    const first = rise({ nextIn: 1 }, one, 8300);
+    const news = (time: number) => {
+      const c = badgeCtx();
+      drawOverlay(c.ctx, mockFx(time));
+      return c.texts.filter((t) => t.x === 400 && t.y > 66 && t.y < 200); // under the timer panel, in the upper third
+    };
+    expect(rise({ nextIn: 1 }, one, 8300).map((t) => t.s)).toEqual(["20", "FUSE 2.0s", "NEXT STEP"]);
+    const first = news(8300);
     expect(first.map((t) => t.s)).toEqual(["SHORT FUSES!", "2.0s"]);
-    expect(first[0].alpha).toBeCloseTo(0.9);
+    for (const t of first) expect(t.alpha).toBeCloseTo(0.6);
+    expect(news(8300 + config.pressureFlashSeconds - 0.05)[0].alpha).toBeLessThan(0.3);
+    expect(news(8300 + config.pressureFlashSeconds + 1)).toEqual([]);
     expect(centreTexts(8300 + config.pressureFlashSeconds + 1).map((t) => t.s)).toEqual(["20", "FUSE 2.0s", "NEXT STEP"]);
-    expect(rise(one, two, 8310).map((t) => t.s)).toEqual(["FUSE 1.75s", "BLAST +1"]);
+    rise(one, two, 8310);
+    expect(news(8310).map((t) => t.s)).toEqual(["FUSE 1.75s", "BLAST +1"]);
     // No announcement without a rise, at the end of the round, or for a client that joins late.
     expect(rise(two, two, 8320)[0].s).toBe("20");
+    expect(news(8320)).toEqual([]);
     expect(rise(two, { phase: "results", level: 0, nextIn: 0 }, 8330).map((t) => t.s).join("|")).not.toMatch(/FUSE/);
+    expect(news(8330)).toEqual([]);
     expect(at(two, 8340)[0].s).toBe("20");
+    expect(news(8340)).toEqual([]);
     expect(rise({ level: undefined }, two, 8350)[0].s).toBe("20");
+    expect(news(8350)).toEqual([]);
+  });
+
+  it("keeps the announcement off the centre and off the rest of the HUD on every screen", () => {
+    type Box = { s: string; x: number; y: number; left: number; right: number; top: number; bottom: number; alpha: number };
+    const shown: string[] = [];
+    for (const [W, H] of [[390, 844], [390, 664], [844, 390], [800, 600], [1280, 720]]) {
+      for (const sinkIn of [0, 300, 45]) for (const dead of [false, true]) {
+        const zoom = Math.min(W / (config.cols * config.cell + 24), (H - 90) / (config.rows * config.cell + 24));
+        const fx = mockFx(8400);
+        const top = (H - config.rows * config.cell * zoom) / 2;
+        Object.assign(fx, { me: "a", names: { a: "A long player name", b: "Another long name" } });
+        Object.assign(fx.camera, { viewW: W, viewH: H, zoom, worldToScreen: (x: number, y: number) => ({ x: x * zoom, y: top + y * zoom }) });
+        const players = Object.fromEntries(["a", "b", "c"].map((id) => [id, ent(id, "player", id === "a" ? { dead, respawn: 30 } : {})]));
+        const sink = { sunk: 0, sinkIn };
+        onSnapshot({ round: round({ level: 1, fuse: 30, nextIn: 1, ...sink }), ...players }, { round: round({ level: 2, fuse: 26, nextIn: 300, ...sink }), ...players }, fx);
+        const boxes: Box[] = [];
+        const t: Record<string, unknown> = {};
+        const size = () => Number(/(\d+)px/.exec(String(t.font))?.[1]);
+        const ctx: any = new Proxy(t, {
+          get(_t, prop) {
+            if (prop === "measureText") return (s: string) => ({ width: s.length * size() * 0.6 });
+            if (prop === "fillText") return (s: string, x: number, y: number, max = Infinity) => {
+              const w = Math.min(max, s.length * size() * 0.6);
+              const left = t.textAlign === "left" ? x : t.textAlign === "right" ? x - w : x - w / 2;
+              boxes.push({ s, x, y, left, right: left + w, top: y - size() / 2, bottom: y + size() / 2, alpha: Number(t.globalAlpha) });
+            };
+            return () => undefined;
+          },
+        });
+        drawOverlay(ctx, fx);
+        const where = `${W}x${H} sinkIn ${sinkIn} dead ${dead}`;
+        const news = boxes.filter((b) => /^(FUSE 1\.75s|BLAST \+1|FUSE 1\.75s BLAST \+1)$/.test(b.s));
+        for (const n of news) {
+          expect(n.alpha, where).toBeCloseTo(0.6);
+          expect(Math.abs(n.y - H / 2), where).toBeGreaterThan(H * 0.1);
+          if (!dead) expect(n.y, where).toBeLessThan(H / 3);
+          expect(n.left, where).toBeGreaterThanOrEqual(0);
+          expect(n.right, where).toBeLessThanOrEqual(W);
+          for (const o of boxes) {
+            if (news.includes(o)) continue;
+            expect(n.left < o.right && o.left < n.right && n.top < o.bottom && o.top < n.bottom, `${where}: ${n.s} over ${o.s}`).toBe(false);
+          }
+        }
+        if (news.length) shown.push(where);
+        else expect(where).toMatch(/^844x390 .* dead true$/); // no room beside the knocked-out banner
+      }
+    }
+    expect(shown.length).toBeGreaterThanOrEqual(27);
+  });
+
+  it("draws nothing stronger than 0.6 within 80 px of the centre during an announcement", () => {
+    onSnapshot({ round: round({ nextIn: 1 }) }, { round: round({ level: 1, fuse: 30, nextIn: 300 }) }, mockFx(8500));
+    const c = badgeCtx();
+    drawOverlay(c.ctx, mockFx(8500));
+    const near = c.texts.filter((t) => Math.hypot(t.x - 400, t.y - 300) < 80);
+    expect(near.length).toBeGreaterThan(0);
+    for (const t of near) expect(t.alpha).toBeLessThanOrEqual(0.6);
+    expect(c.texts.find((t) => t.s === "SHORT FUSES!")!.y).toBeLessThan(200);
   });
 });
