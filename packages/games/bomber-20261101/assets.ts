@@ -12,7 +12,6 @@ const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
 const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player
 const STREAK_CORE = "#ff3b0a";
-const STREAK_TEXT = "#ffd23a"; // its popup
 const STREAK_LOST_COLOR = "#c98a84";
 const STREAK_PIP_R = 7;
 const STREAK_PIP_GAP = 17;
@@ -26,7 +25,7 @@ const LEADER_ARC_COLOR = "#ffe3ea"; // progress to the survival bonus, on the re
 const HUNT_ENDING_TICKS = 30; // the x2 badge blinks for the last 2 s
 const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
 const REVENGE_DARK = "#2a0a4a";
-const REVENGE_TEXT = "#d9a6ff"; // popup: lighter, to read over its dark outline
+const REVENGE_TEXT = "#d9a6ff"; // hint and outline: lighter, to read over dark
 const REVENGE_LIGHT = "#f3e4ff";
 const REVENGE_RING_GAP = 8; // px between the ghost's body and its timer ring; more when it also wears the leader's ring
 const REVENGE_RING_GAP_LEAD = 14;
@@ -48,8 +47,7 @@ const BADGE_POINTS_COLOR = "#ffd54a"; // the "+N" points right after the chain n
 const BADGE_POINTS_SCALE = 0.6; // of the number's font size
 const BADGE_GAP = 4; // px between the number and its points
 const BADGE_FADE_SECS = 0.4; // the chain number is solid until this long before it goes
-const PRESSURE_COLOR = "#ff7a2e"; // the "new level" announcement of the fuse pressure
-const PRESSURE_URGENT_COLOR = "#fca5a5"; // its digits in the last seconds before a step, like the round clock
+const PRESSURE_COLOR = "#ff7a2e"; // fuse pressure: the "new level" announcement, and the HUD line in the last seconds before a step
 const PRESSURE_URGENT_SECS = 10;
 const PRESSURE_FADE_SECS = 0.4; // the announcement fades out this long
 const PRESSURE_NEWS_ALPHA = 0.6; // the announcement stays see-through
@@ -73,7 +71,7 @@ type Ents = Record<string, Entity>;
 // Client-only effect state, fed by snapshots (never game state).
 let latest: Ents = {};
 interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; layer?: Layer; lift?: number; push?: number }
-type Layer = "top" | "spill"; // `top` popups stay put, over the ghost markers and the rising ones; `spill` ones rise, over everything in the arena
+type Layer = "spill"; // over everything in the arena
 const POPUP_RISE = 28; // px per second
 const popupFont = (p: Popup): string => `bold ${p.size ?? 17}px Geist, system-ui, sans-serif`;
 const popups: Popup[] = [];
@@ -83,7 +81,7 @@ const spillBlastMarks: Array<{ blast: SpillBlast; t: number }> = []; // spill bl
 const spillBombMarks: Entity[] = []; // spilled bombs of this frame; the overlay draws them and their blasts over fire, ghosts and chain numbers
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles and popups
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
-const reactorMarks: number[] = []; // range of the reactor drawn this frame; the overlay puts the number over the pressure timer
+const reactorMarks: number[] = []; // range of the reactor drawn this frame; the overlay puts the number on it
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null; // the spectator camera's top scorer
 let chainLeadId: string | null = null; // the chain leader (the bounty target), from the last snapshot: their bombs carry a red mark
@@ -566,12 +564,6 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
 function streakDrop(d: Record<string, unknown>): number {
   if (d.lead === true) return 21;
   return 13;
-}
-
-/** Where the streak popup stays: under the pips. Every other popup of a knockout starts above its player and rises, and
- *  the timer panel covers what is above a player in the top rows. In the bottom row it ends at the arena's edge. */
-function streakPopupY(p: Entity, d: Record<string, unknown>): number {
-  return Math.min(p.y + p.r + streakDrop(d) + 22, ROWS * C - 10);
 }
 
 /** One hot pip under the player per cell of blast range earned by knockouts; all of them go with the next own knockout. */
@@ -1759,9 +1751,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (koUp) {
       popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
       if (mine) fx.sfx.play("coin");
-      const cells = num(b.koRange, 0) - num(a.koRange, 0);
-      if (cells > 0) popup(p.x, streakPopupY(p, b), `BLAST +${cells}`, STREAK_TEXT, fx, 2, 24, true, "top");
-      else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, streakPopupY(p, b), "MAX BLAST", STREAK_TEXT, fx, 2, 24, true, "top");
     }
     if (pr.round === nr.round && num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
       chainBadge(p.id, num(b.chainCx, -1), num(b.chainCy, -1), num(b.chain, 0), fx);
@@ -1775,10 +1764,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     if (pr.round === nr.round && num(b.stealSeq, 0) > num(a.stealSeq, 0)) {
       popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true); // on top of the bounty
-    }
-    if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
-      // Under the bomb's tile: the popups of the knockout a moment ago are still rising above it.
-      popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, "top");
     }
     if (num(b.unhitSeq, 0) > num(a.unhitSeq, 0)) {
       popup(p.x, p.y - 84, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", fx, 2, 20, true);
@@ -1847,22 +1832,22 @@ function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
     if (q) popups.splice(popups.indexOf(p), 1);
     else placed.push({ x: p.x * z, y: p.y * z - rise - (p.push ?? 0), w, t0: p.t0 });
   }
-  // The large ones that stay put ("BLAST +1", "REVENGE!"): the newest one wins its place.
-  const still = popups.filter((p) => p.layer).sort((a, b) => b.t0 - a.t0);
-  const kept: Array<{ x: number; y: number; w: number; layer?: Layer }> = [];
-  for (const p of still) {
+  // Of the "SPILL +N" ones the newest wins its place.
+  const spills = popups.filter((p) => p.layer === "spill").sort((a, b) => b.t0 - a.t0);
+  const kept: Array<{ x: number; y: number; w: number }> = [];
+  for (const p of spills) {
     ctx.font = popupFont(p);
     const w = ctx.measureText(p.text).width;
     const x = p.x * z, y = p.y * z - (p.lift ?? 0);
-    if (kept.some((q) => q.layer === p.layer && Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < POPUP_GAP)) popups.splice(popups.indexOf(p), 1);
-    else kept.push({ x, y, w, layer: p.layer });
+    if (kept.some((q) => Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < POPUP_GAP)) popups.splice(popups.indexOf(p), 1);
+    else kept.push({ x, y, w });
   }
 }
 
 /** Top edge of the timer panel (58 px high): below the host's status line on narrow screens. */
 const timerTop = (fx: Fx) => (isNarrow(fx.camera.viewW, fx.camera.viewH) ? 62 : 8);
 
-/** Popups float up from where they happened and fade; `top` ones stay where they are; those of a layer fade late. */
+/** Popups float up from where they happened and fade; those of a layer fade late. */
 function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void {
   for (let i = popups.length - 1; i >= 0; i--) {
     const p = popups[i];
@@ -1871,7 +1856,7 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void 
     const left = 1 - age / (p.life ?? 1.4);
     const s = fx.camera.worldToScreen(p.x, p.y);
     ctx.globalAlpha = clamp(layer ? left * 2.5 : left, 0, 1);
-    let py = s.y - (layer === "top" ? 0 : age * POPUP_RISE + (p.push ?? 0)) - (p.lift ?? 0);
+    let py = s.y - (age * POPUP_RISE + (p.push ?? 0)) - (p.lift ?? 0);
     if (layer === "spill") {
       // Never under the timer and the sink countdown nor cut off at the side: it names what just happened.
       const wide = wideLayout(fx.camera.viewW, fx.camera.viewH); // there the HUD is left of the arena
@@ -1885,7 +1870,7 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void 
     if (p.outline) {
       ctx.lineJoin = "round";
       ctx.lineWidth = layer ? 6 : 5;
-      ctx.strokeStyle = layer === "top" ? REVENGE_DARK : "rgba(0,0,0,0.85)";
+      ctx.strokeStyle = "rgba(0,0,0,0.85)";
       ctx.strokeText(p.text, s.x, py);
     } else {
       ctx.fillStyle = "rgba(0,0,0,0.6)";
@@ -1901,8 +1886,14 @@ export function chainBadgeText(count: number, points: number): { count: string; 
   return { count: String(count), points: points > 0 ? `+${points}` : "" };
 }
 
+/** Whether the badge on cell (cx, cy) shows: for a real chain or one that earned points, and never over a living player. */
+export function chainBadgeShown(count: number, points: number, cx: number, cy: number, players: readonly Entity[]): boolean {
+  if (count < 2 && points <= 0) return false;
+  return !players.some((p) => dataOf(p).dead !== true && Math.floor(p.x / C) === cx && Math.floor(p.y / C) === cy);
+}
+
 /** Chain numbers: plain white with their points in small gold, still, solid until they fade at the end. */
-function drawChainBadges(ctx: CanvasRenderingContext2D, fx: Fx): void {
+function drawChainBadges(ctx: CanvasRenderingContext2D, players: readonly Entity[], fx: Fx): void {
   const px = config.chainBadgePx;
   const countFont = `bold ${px}px Geist, system-ui, sans-serif`;
   const pointsFont = `bold ${Math.round(px * BADGE_POINTS_SCALE)}px Geist, system-ui, sans-serif`;
@@ -1913,6 +1904,7 @@ function drawChainBadges(ctx: CanvasRenderingContext2D, fx: Fx): void {
   for (const [key, b] of chainBadges) {
     const left = config.chainBadgeSecs - (fx.time - b.t0);
     if (left <= 0) { chainBadges.delete(key); continue; }
+    if (!chainBadgeShown(b.n, b.pts, Math.floor(b.x / C), Math.floor(b.y / C), players)) continue;
     const s = fx.camera.worldToScreen(b.x, b.y);
     const { count, points } = chainBadgeText(b.n, b.pts);
     ctx.globalAlpha = clamp(left / BADGE_FADE_SECS, 0, 1);
@@ -1949,18 +1941,13 @@ function fuseText(ticks: number): string {
 
 const pressureBlast = (level: number) => Math.max(0, level - 1) * config.pressureRangeStep;
 
-/** What the centre-screen timer says. `digits` is null when no further step comes this round. */
-export function pressureTimer(level: number, fuseTicks: number, nextIn: number, ticksLeft: number): { digits: string | null; caption: string; sub: string | null; urgent: boolean } {
-  const blast = pressureBlast(level);
-  const now = `FUSE ${fuseText(fuseTicks)}${blast > 0 ? ` · BLAST +${blast}` : ""}`;
-  if (nextIn <= 0 || nextIn > ticksLeft) return { digits: null, caption: now, sub: null, urgent: false };
+/** The HUD line of the fuse pressure: time to the next step, or just the fuse when no further step comes this round. */
+export function pressureLine(level: number, fuseTicks: number, nextIn: number, ticksLeft: number): { text: string; urgent: boolean } {
+  const fuse = `Fuse ${fuseText(fuseTicks)}`;
+  if (nextIn <= 0 || nextIn > ticksLeft) return { text: fuse, urgent: false };
   const secs = Math.ceil(nextIn / config.tickHz);
-  return {
-    digits: secs >= 60 ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : String(secs),
-    caption: level > 0 ? now : "SHORT FUSES IN",
-    sub: level > 0 ? "NEXT STEP" : null,
-    urgent: secs <= PRESSURE_URGENT_SECS,
-  };
+  const time = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  return { text: level > 0 ? `${fuse}, shorter in ${time}` : `Short fuses in ${time}`, urgent: secs <= PRESSURE_URGENT_SECS };
 }
 
 /** The font size at which `text` is at most `maxW` wide, `px` if it already is. */
@@ -1992,7 +1979,7 @@ function drawPressureNews(ctx: CanvasRenderingContext2D, rd: RoundData, fx: Fx, 
   const age = fx.time - pressureStart;
   if (!(rd.level > 0) || typeof rd.fuse !== "number" || age < 0 || age >= config.pressureFlashSeconds) return;
   const W = fx.camera.viewW, H = fx.camera.viewH;
-  const bottom = Math.min(area.bottom, H / 2 - pressurePx(W, H) * 0.5 - 20); // above the centre timer's caption
+  const bottom = Math.min(area.bottom, H / 2 - pressurePx(W, H) * 0.5 - 20); // clear of the middle
   const alpha = PRESSURE_NEWS_ALPHA * clamp((config.pressureFlashSeconds - age) / PRESSURE_FADE_SECS, 0, 1);
   const blast = pressureBlast(rd.level);
   const fuse = fuseText(rd.fuse);
@@ -2004,56 +1991,12 @@ function drawPressureNews(ctx: CanvasRenderingContext2D, rd: RoundData, fx: Fx, 
   const size = oneLine ? fit : Math.max(24, Math.min(fit, Math.floor((bottom - area.top) / 1.7))); // two lines in the height there is
   const height = size * (oneLine ? 1 : 1.7);
   const y = Math.max(area.top + size / 2, area.y);
-  if (y - size / 2 + height > bottom) return; // no room: the centre timer's caption still names the level
+  if (y - size / 2 + height > bottom) return; // no room: the shorter fuses show on the bombs
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   centreText(ctx, text, area.x, y, size, area.maxW, PRESSURE_COLOR, alpha);
   if (!oneLine) centreText(ctx, more, area.x, y + size * 0.9, Math.round(size * 0.6), area.maxW, "#ffffff", alpha);
-  ctx.restore();
-}
-
-/** Fuse pressure in the middle of the screen: a see-through countdown to the next step. */
-function drawPressureTimer(ctx: CanvasRenderingContext2D, rd: Record<string, unknown>, fx: Fx): void {
-  if (rd.phase !== "play" || typeof rd.level !== "number" || typeof rd.fuse !== "number" || typeof rd.nextIn !== "number") return;
-  const { level, fuse, nextIn } = rd as unknown as RoundData;
-  const W = fx.camera.viewW, H = fx.camera.viewH;
-  // The middle of the arena, which on wide screens has the HUD column to its left.
-  const wide = wideLayout(W, H);
-  const x = wide ? fx.camera.worldToScreen(scene.width / 2, 0).x : W / 2, y = H / 2;
-  const maxW = wide ? scene.width * fx.camera.zoom - 16 : W - 32;
-  const px = pressurePx(W, H);
-  ctx.save();
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-
-  const t = pressureTimer(level, fuse, nextIn, num(rd.ticksLeft, 0));
-  const small = 0.45;
-  if (t.digits === null) {
-    if (level > 0) centreText(ctx, t.caption, x, y, 18, maxW, "#ffffff", small);
-    ctx.restore();
-    return;
-  }
-  const hole = !t.urgent && (latest[REACTOR_ID] !== undefined || num(rd.reactorIn, 0) > 0);
-  if (hole) {
-    // The calm digits stay off the reactor, or its respawn marker: both sit in the middle of the arena.
-    const s = fx.camera.worldToScreen(centre(REACTOR_CX), centre(REACTOR_CY));
-    ctx.beginPath();
-    ctx.rect(0, 0, W, H);
-    ctx.arc(s.x, s.y, (REACTOR_R + 4) * fx.camera.zoom, 0, Math.PI * 2);
-    ctx.clip("evenodd");
-  }
-  let size = px, alpha: number = config.pressureTimerAlpha;
-  if (t.urgent) {
-    // One beat per second, strongest when the number changes.
-    const left = nextIn / config.tickHz - (fx.time - latestAt);
-    const beat = (1 - (Math.ceil(left) - left)) ** 2;
-    size = Math.round(px * (1 + 0.12 * beat));
-    alpha = 0.4 + 0.2 * beat; // never as faint as the calm digits: red gets lost on brick
-  }
-  centreText(ctx, t.digits, x, y, size, maxW, t.urgent ? PRESSURE_URGENT_COLOR : "#ffffff", alpha);
-  centreText(ctx, t.caption, x, y - px * 0.5 - 8, 18, maxW, "#ffffff", small);
-  if (t.sub) centreText(ctx, t.sub, x, y + px * 0.5 + 6, 16, maxW, "#ffffff", small);
   ctx.restore();
 }
 
@@ -2078,7 +2021,6 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillStyle = "#ffd54a";
     ctx.fillRect(0, 0, W, H);
   }
-  drawPressureTimer(ctx, rd, fx); // under popups, chain numbers and the rest of the HUD
   ctx.globalAlpha = 1;
   for (const range of reactorMarks) {
     const s = fx.camera.worldToScreen(centre(REACTOR_CX), centre(REACTOR_CY));
@@ -2095,7 +2037,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
   streakMarks.length = 0;
   drawPopups(ctx, fx);
-  // Over the other popups: the bombs of the armed ghosts, then "REVENGE!".
+  // Over the other popups: the bombs of the armed ghosts.
   ctx.globalAlpha = 1;
   for (const m of ghostMarks) {
     const s = fx.camera.worldToScreen(m.x, m.y);
@@ -2106,8 +2048,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   ghostMarks.length = 0;
-  drawPopups(ctx, fx, "top");
-  drawChainBadges(ctx, fx);
+  drawChainBadges(ctx, players, fx);
   drawSpills(ctx, fx);
   drawPopups(ctx, fx, "spill");
   ctx.globalAlpha = 1;
@@ -2120,14 +2061,18 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const secs = Math.max(0, Math.ceil(num(rd.ticksLeft, 0) / config.tickHz));
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "RESULTS";
   const myRank = me ? ranked.findIndex((p) => p.id === me.id) + 1 : 0;
-  const sub = me ? `Your score: ${fmt(score(me))}  ·  #${myRank} of ${ranked.length}` : `Round ${num(rd.round, 1)}  ·  ${players.length} bombers`;
+  // The next step of the fuse pressure: always for spectators; a player keeps the score line until the last seconds before it.
+  const pressure = play && typeof rd.level === "number" && typeof rd.fuse === "number" && typeof rd.nextIn === "number"
+    ? pressureLine(rd.level, rd.fuse, rd.nextIn, num(rd.ticksLeft, 0)) : null;
+  const sub = pressure && (!me || pressure.urgent) ? pressure.text
+    : me ? `Your score: ${fmt(score(me))}  ·  #${myRank} of ${ranked.length}` : `Round ${num(rd.round, 1)}  ·  ${players.length} bombers`;
   // Wide: the HUD column sits right against the arena's left wall.
   const colX = wide ? Math.max(8, fx.camera.worldToScreen(0, 0).x - fx.camera.shakeX - HUD_COL + 4) : 8;
   const colW = HUD_COL - 14;
   // What the local player holds right now takes the place of the score line.
   const boost = me && play && dataOf(me).dead !== true ? num(dataOf(me).boost, 0) : 0;
   const timerH = hudTimer(ctx, wide ? colX + colW / 2 : W / 2, py, timer, boost > 0 ? `SPEED ${(boost / config.tickHz).toFixed(1)}s` : sub, {
-    urgent: play && secs <= 10, subColor: boost > 0 ? SPEED_COLOR : undefined,
+    urgent: play && secs <= 10, subColor: boost > 0 ? SPEED_COLOR : pressure?.urgent ? PRESSURE_COLOR : undefined,
   });
 
   // Top scoreboard: top left (five rows where there is a column for it).
