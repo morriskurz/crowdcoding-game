@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
 import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureTimer, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale } from "./assets.js";
 import { config } from "./config.js";
-import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -315,6 +315,153 @@ describe("speed pickup", () => {
     const reset = collect(SPEED_PICKUP, 0, 800);
     expect(reset.fx.particles.emit).not.toHaveBeenCalled();
     expect(reset.texts).not.toContain("SPEED +30%");
+  });
+});
+
+describe("shield", () => {
+  const MINT = "#7dffc4";
+  const pickup = (ttl: number = config.shieldTicks) => ent("s1", "pickup", { type: SHIELD_PICKUP, cx: 2, cy: 2, ttl });
+
+  /** Records texts, stroke colours, stroked arcs and the lowest opacity anything was drawn with. */
+  function recCtx() {
+    const texts: string[] = [];
+    const strokes: string[] = [];
+    const rings: { style: string; r: number }[] = [];
+    let r = 0, low = 1;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "beginPath") return () => { r = 0; };
+        if (prop === "arc") return (_x: number, _y: number, rr: number) => { r = rr; };
+        if (prop === "fill") return () => { low = Math.min(low, Number(t.globalAlpha)); };
+        if (prop === "stroke") return () => { strokes.push(String(t.strokeStyle)); if (r) rings.push({ style: String(t.strokeStyle), r }); };
+        if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, texts, strokes, rings, low: () => low };
+  }
+  const draw = (e: Entity, time = 1) => {
+    const c = recCtx();
+    drawEntity(c.ctx, e, mockFx(time));
+    return c;
+  };
+  const overlay = (time: number) => {
+    const c = recCtx();
+    drawOverlay(c.ctx, mockFx(time));
+    return c;
+  };
+  /** "a" (local) and "b" both stand on a shield that is gone in the next snapshot. */
+  function vanish(a: [boolean, boolean], b: [boolean, boolean], ttl: number, time: number, round: Record<string, unknown> = {}) {
+    const fx = mockFx(time);
+    fx.me = "a";
+    const r1 = roundEnt();
+    Object.assign(r1.data as object, round);
+    onSnapshot(
+      { round: roundEnt(), a: ent("a", "player", { shield: a[0] }), b: ent("b", "player", { shield: b[0] }), s1: pickup(ttl) },
+      { round: r1, a: ent("a", "player", { shield: a[1] }), b: ent("b", "player", { shield: b[1] }) },
+      fx,
+    );
+    const texts = overlay(time).texts;
+    onSnapshot(null, { round: roundEnt() }, fx);
+    return { fx, bursts: fx.particles.emit.mock.calls.map(([o]: any[]) => ({ color: o.color, count: o.count })), popups: texts.filter((s) => /BLAST|SPEED|SHIELD/.test(s)) };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("draws the pickup in mint, without a text, unlike the other pickups", () => {
+    const shield = draw(pickup());
+    expect(shield.strokes).toContain(MINT);
+    expect(shield.texts).toEqual([]);
+    for (const type of [SPEED_PICKUP, "blast+1"]) expect(draw(ent("k", "pickup", { type })).strokes).not.toContain(MINT);
+  });
+
+  it("blinks in its last 3 s only, at most 3 times a second", () => {
+    const lows = (ttl: number) => Array.from({ length: 60 }, (_, i) => draw(pickup(ttl), 10 + i / 60).low());
+    expect(Math.min(...lows(150))).toBe(1);
+    expect(Math.min(...lows(45))).toBe(1);
+    const late = lows(20);
+    expect(Math.min(...late)).toBeLessThan(0.4);
+    expect(Math.max(...late)).toBeGreaterThan(0.95);
+    const dips = late.filter((v, i) => v < 0.6 && late[(i + 59) % 60] >= 0.6).length;
+    expect(dips).toBeGreaterThanOrEqual(1);
+    expect(dips).toBeLessThanOrEqual(3);
+  });
+
+  it("puts a bubble around a living carrier only, outside the leader's ring, and lifts pips and name over it", () => {
+    const bubble = (data: Record<string, unknown>) => draw(ent("a", "player", data)).rings.filter((k) => k.style === MINT).map((k) => k.r);
+    expect(bubble({ shield: true })).toHaveLength(1);
+    expect(bubble({ shield: false })).toEqual([]);
+    expect(bubble({ shield: true, dead: true, respawn: 20 })).toEqual([]);
+    expect(bubble({ shield: true, dead: true, drowned: true })).toEqual([]);
+    const lead = draw(ent("a", "player", { shield: true, lead: true }));
+    const red = Math.max(...lead.rings.filter((k) => k.style === "#ff2d2d").slice(1).map((k) => k.r));
+    expect(lead.rings.find((k) => k.style === MINT)!.r).toBeGreaterThan(red + 3);
+    const dy = (data: Record<string, unknown>) => nameStyle(ent("a", "player", data), "a", mockFx(1)).dy!;
+    expect(dy({ shield: true })).toBeLessThan(dy({}));
+    expect(dy({ shield: true, lead: true })).toBeLessThan(dy({ lead: true }));
+  });
+
+  it("bursts mint where it is collected, with the sound for the collector only and no text", () => {
+    const mine = vanish([false, true], [false, false], 90, 9000);
+    expect(mine.bursts.map((k: any) => k.color)).toEqual([MINT]);
+    expect(mine.fx.sfx.play.mock.calls).toEqual([["pickup"]]);
+    expect(mine.popups).toEqual([]);
+    const other = vanish([true, true], [false, true], 90, 9010);
+    expect(other.bursts.map((k: any) => k.color)).toEqual([MINT]);
+    expect(other.fx.sfx.play).not.toHaveBeenCalled();
+    expect(other.popups).toEqual([]);
+  });
+
+  it("only puffs when it runs out, also under a player who already carries one, and not on a round reset", () => {
+    const gone = vanish([true, true], [false, false], 1, 9020);
+    expect(gone.bursts).toHaveLength(1);
+    expect(gone.bursts[0].color).not.toBe(MINT);
+    expect(gone.bursts[0].count).toBeLessThan(8);
+    expect(gone.fx.sfx.play).not.toHaveBeenCalled();
+    expect(gone.popups).toEqual([]);
+    expect(vanish([false, false], [false, false], 1, 9030, { round: 2 }).bursts).toEqual([]);
+  });
+
+  it("shatters once when shieldSeq rises, from where the player is drawn, and not on the first snapshot", () => {
+    const at = (seq: number, shield = false) => ({ round: roundEnt(), a: ent("a", "player", { shield, shieldSeq: seq }) });
+    const rings = (time: number) => overlay(time).rings.filter((k) => k.style === MINT).map((k) => k.r);
+    const first = mockFx(9100);
+    onSnapshot(null, at(3), first);
+    draw(at(3).a, 9100);
+    expect(rings(9100.1)).toEqual([]);
+
+    const fx = mockFx(9101);
+    fx.me = "a";
+    onSnapshot(at(3, true), at(4), fx);
+    expect(fx.sfx.play).toHaveBeenCalledTimes(1);
+    draw(at(3, true).a, 9101.05); // entities lag: the bubble is still whole
+    expect(rings(9101.05)).toEqual([]);
+    draw(at(4).a, 9101.1);
+    const early = rings(9101.15), late = rings(9101.4);
+    expect(early).toHaveLength(1);
+    expect(late[0]).toBeGreaterThan(early[0]);
+    expect(rings(9101.8)).toEqual([]);
+
+    const again = mockFx(9102);
+    onSnapshot(at(4), at(4), again);
+    draw(at(4).a, 9102);
+    expect(rings(9102.1)).toEqual([]);
+    expect(again.sfx.play).not.toHaveBeenCalled();
+  });
+
+  it("is quieter when someone else's shield breaks", () => {
+    const fx = mockFx(9200);
+    fx.me = "z";
+    const at = (seq: number) => ({ round: roundEnt(), z: ent("z", "player", {}), a: ent("a", "player", { shieldSeq: seq }) });
+    onSnapshot(at(0), at(1), fx);
+    expect(fx.sfx.play).toHaveBeenCalledTimes(1);
+    expect(fx.sfx.play.mock.calls[0][1].volume).toBeLessThan(0.5);
   });
 });
 
