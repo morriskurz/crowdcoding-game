@@ -45,6 +45,42 @@
       ],
       "packagesTree": "aa6c415394ecf8d20c71aaa4fa41f3af4f3ca8db+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
       "at": "2026-12-24T03:39:06.931Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "Until 90 s of a round have passed, bombs keep their 3 s fuse and normal blast range; a test shows a bomb placed after 90 s has a 2 s fuse and a bomb already lying is cut down to 2 s",
+          "met": true,
+          "evidence": "rules.test.ts covers the cut of a lying bomb to 2 s and 2 s fuses for new bombs at 90 s, plus pressureAt; rules.ts unchanged by the t4 fix; 233 tests pass"
+        },
+        {
+          "text": "Every 20 s after that (110 s, 130 s, ...) newly placed bombs reach 1 cell further and their fuse is 0.25 s shorter, never under 0.5 s; a test checks at least two steps and the floor",
+          "met": true,
+          "evidence": "rules.test.ts checks pressureAt at 110/130/150/170 s with the 0.5 s floor, and lying and new bombs reaching a cell further at 110 s"
+        },
+        {
+          "text": "A new round starts again with the normal fuse and range",
+          "met": true,
+          "evidence": "rules.test.ts \"a new round starts with the normal fuse and range\""
+        },
+        {
+          "text": "A large translucent timer is drawn in the centre of the screen during play: before 90 s it counts down to the short fuses, afterwards it shows the current fuse length and counts down to the next step; it is visible in the after clip and absent in the before clip",
+          "met": true,
+          "evidence": "after/shot-1..3 show SHORT FUSES IN 1:28, 1:24, 1:20 translucent in the centre; absent in before/shot-1..3; the post-90 s state is covered by assets.test.ts"
+        },
+        {
+          "text": "The centre timer does not hide the player or bombs under it (it is see-through) and is not shown on the results screen",
+          "met": true,
+          "evidence": "after/shot-1..3: bots, bombs and bricks stay readable through the countdown. assets.ts drawPressureNews now draws the level announcement in the upper screen at peak alpha 0.6 (not the centre); assets.test.ts checks position and alpha on five screen sizes and no overlap with other HUD text; timer and"
+        }
+      ],
+      "findings": [],
+      "packagesTree": "84eafe5971b7983f1248539a7bf410f09fc1ba46+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T03:43:57.921Z"
     }
   ]
 }
