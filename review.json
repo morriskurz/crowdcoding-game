@@ -7,5 +7,44 @@
     "The leader's red ring in the arena and the scoreboard rings stay full circles and never drain or blink out",
     "The timer's config value, player field, pulse, sound and tests are gone; nothing replaces them on screen"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A chain never shrinks with time: a rules test keeps a chain unchanged for far longer than 15 s, up to the end of the round",
+          "met": true,
+          "evidence": "tickChains is deleted from rules.ts; rules.test.ts 'stays the same until the round ends, for the living and for ghosts; a new round clears it' checks every tick of the full round. Ran the suite: 324 tests pass."
+        },
+        {
+          "text": "A later, shorter chain does not lower the count; a longer one raises it. Only the leader's knockout or a new round clears it",
+          "met": true,
+          "evidence": "explodeBombs records only when n >= d.chain; tests 'a shorter chain leaves count, origin and chainSeq alone; an equal or a longer one is recorded' and 'within a round a chain never drops, except to 0 when its owner is knocked out as the leader' (full bot round, both cases occur) pass."
+        },
+        {
+          "text": "The 32 px chain badge shows one whole number in a plain full ring, with no countdown, arrow or 'in Ns' text",
+          "met": true,
+          "evidence": "after/shot-2 and shot-3: full red ring with '2' and only 'bot11 chain'; before showed '2 -> 1 in 14s' and '2 -> 1 in 9s'. assets.test.ts checks the 32 px diameter and the only two texts."
+        },
+        {
+          "text": "The leader's red ring in the arena and the scoreboard rings stay full circles and never drain or blink out",
+          "met": true,
+          "evidence": "after/shot-3: bot11's arena ring and the bot11/bot2 scoreboard rings are closed, while before/shot-3 shows them partly drained. Tests 'keeps the leader's ring a full, steady circle' and 'rings every scoreboard dot ... with one full circle' pass."
+        },
+        {
+          "text": "The timer's config value, player field, pulse, sound and tests are gone; nothing replaces them on screen",
+          "met": true,
+          "evidence": "Diff removes chainHalveTicks, chainIn, the halvings map with its pulse and blip, and the related drawing; a search for halving names in the game directory finds nothing. The after shots show no new element."
+        }
+      ],
+      "findings": [
+        "older: name labels of neighbouring players crowd each other and sit on bricks (bot3 directly above bot0 in shot-2, bot11 beside bot10 in shot-1), so it is hard to tell whose name is whose; nameStyle in assets.ts styles them. Identical in the before shots."
+      ],
+      "packagesTree": "0b624ded65b56ece4b69da125dc6984bafdc05cb+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-24T17:59:46.831Z"
+    }
+  ]
 }
