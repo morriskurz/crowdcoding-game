@@ -1,42 +1,130 @@
 {
-  "intent": "Bombs laid by the chain leader carry a red target mark so everyone sees whose bombs they are. Whoever knocks the leader out steals half of the leader's chain count on top of their own, and the leader drops to 0.",
+  "intent": "Knockout scoring becomes simple: the chain torch is gone from the game (nothing drops, nothing to grab or carry) and chains no longer earn a score bonus or multiplier. Every knockout a chain scores gives its starter exactly 1 point, and the only chain marker left on the board is the white chain number over the chain's first bomb.",
   "accept": [
-    "Every bomb owned by the current chain leader shows a clear red mark that other players' bombs do not have",
-    "Knocking out the chain leader adds floor(leader chain / 2), at least 1, to the killer's chain count; a test proves it",
-    "The knocked-out leader's chain is 0 afterwards, and a self-knockout of the leader gives nobody chain",
-    "The killer sees a popup naming the stolen chain amount at the moment of the knockout"
+    "No torch ever appears on the field, at a player's shoulder or in the HUD: the torch pickup, its timer ring, glow, embers, x2 label and TORCH popup are all gone",
+    "A knockout scored by a chain adds exactly 1 point to the player who started the chain, whatever the chain length (a test in rules.test.ts checks a long chain still scores 1 per knockout); the leader bounty and the 10 s hunt doubling stay as they are",
+    "The x1.1..x2.0 chain bonus label beside the head and the x1.5 chain multiplier ring with its popup are gone; no new text, ring or popup replaces them",
+    "The existing white chain number over the first bomb's cell still shows after a chain",
+    "Config no longer has torch* or chainMult* settings and the rules header no longer describes a torch or a chain bonus"
   ],
   "rounds": [
     {
-      "verdict": "pass",
-      "score": 4,
+      "verdict": "fix",
+      "score": 3,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "Every bomb owned by the current chain leader shows a clear red mark that other players' bombs do not have",
+          "text": "No torch ever appears on the field, at a player's shoulder or in the HUD: the torch pickup, its timer ring, glow, embers, x2 label and TORCH popup are all gone",
           "met": true,
-          "evidence": "after/video.mp4 at 8.5 s: both bombs of leader bot4 carry a red crosshair ring, the other bombs do not; the same frame of before/video.mp4 has no mark; readable at 640 px width. assets.test.ts covers late fuse, sliding bombs and lead changes. The three stills happen to show no marked bomb."
+          "evidence": "Before shot-2/3 show torches, timer rings and x2 torch badges; none appear in any after shot. grep for torch in rules.ts, config.ts, assets.ts and tests is empty."
         },
         {
-          "text": "Knocking out the chain leader adds floor(leader chain / 2), at least 1, to the killer's chain count; a test proves it",
+          "text": "A knockout scored by a chain adds exactly 1 point to the player who started the chain, whatever the chain length (a test in rules.test.ts checks a long chain still scores 1 per knockout); the leader bounty and the 10 s hunt doubling stay as they are",
           "met": true,
-          "evidence": "rules.ts knockOut: recordChain(k.data, chain + max(1, floor(d.chain / 2))); rules.test.ts 'steals half ... rounded down' (5 gives 2) and 'at least 1'; package tests pass (287)."
+          "evidence": "rules.ts knockOut adds 1, or leaderHuntFactor during a hunt, independent of chain length; leader bounty lines unchanged; rules.test.ts:599 'a knockout scores exactly 1 point, however long the chain'. after/shot-3: bot6 has 1 point."
         },
         {
-          "text": "The knocked-out leader's chain is 0 afterwards, and a self-knockout of the leader gives nobody chain",
+          "text": "The x1.1..x2.0 chain bonus label beside the head and the x1.5 chain multiplier ring with its popup are gone; no new text, ring or popup replaces them",
           "met": true,
-          "evidence": "rules.ts resets d.chain to 0 when d.lead, and the steal requires a killer other than the victim; rules.test.ts 'a leader's own knockout and a non-leader's give nobody any chain' and the steal tests assert chain 0."
+          "evidence": "No x1.x label or multiplier ring in any after shot; grep for chainMult/multiplier finds only unrelated speed and hunt settings; no new text in the after shots comes from this change."
         },
         {
-          "text": "The killer sees a popup naming the stolen chain amount at the moment of the knockout",
+          "text": "The existing white chain number over the first bomb's cell still shows after a chain",
           "met": true,
-          "evidence": "assets.ts onSnapshot pops '+N CHAIN STOLEN' over the killer when stealSeq rises; assets.test.ts checks the text, red colour and at least 24 px distance from the KO, LEADER KO and TORCH popups. No leader knockout occurs in the preview clip, so it is proven by code and test only."
+          "evidence": "after/shot-2 and shot-3 show the white numbers (1, 2) over origin cells; drawChainBadges in assets.ts is kept."
+        },
+        {
+          "text": "Config no longer has torch* or chainMult* settings and the rules header no longer describes a torch or a chain bonus",
+          "met": true,
+          "evidence": "grep for torch/chainMult in config.ts and rules.ts is empty; the rules header says 1 point however long the chain."
         }
       ],
-      "findings": [],
-      "packagesTree": "584b2cae261a7ec3caaf7d7637b86bc120ea20fb+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T07:13:22.777Z"
+      "findings": [
+        "after/shot-3 (left side): three floating texts stack on bot6/bot11, '+1 bot6', 'BLAST +1' and 'REVENGE!', and cover the players. In packages/games/bomber-20261101/assets.ts (the popup() calls in onSnapshot, declutterPopups, drawPopups) show at most one floating text at a time and never over a player, e.g. drop the '+1 name' and 'BLAST +n' popups. Older than this feature.",
+        "after/shot-1 to 3: the permanent countdown 'SHORT FUSES IN 1:28/1:24/1:20' sits in the middle of the field and collides with bot names, players and numbers. In assets.ts drawPressureTimer, move the calm countdown off the field (HUD column) or show it only in the last few seconds; the reactor respawn number ('24', '23') from drawReactorRespawn is a second countdown mid-field, keep only its ring. Ol",
+        "after/shot-2 and 3: up to seven bare white chain numbers (mostly '1', for single bombs that chained nothing) lie around the field, one over bot4's name; without the torch they read as points. In assets.ts, chainBadge/drawChainBadges should show a number only for n >= 2 (update assets.test.ts to match)."
+      ],
+      "packagesTree": "dc363e45666a2133fc096498011eb9b148b613c5+6b758af842393beea26b92aaca638d818d81618a",
+      "at": "2026-12-24T09:05:12.203Z"
+    },
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "No torch ever appears on the field, at a player's shoulder or in the HUD: the torch pickup, its timer ring, glow, embers, x2 label and TORCH popup are all gone",
+          "met": true,
+          "evidence": "before/shot-2 and shot-3 show torch pickups, timer rings and x2 torch badges; no after shot shows any. grep for torch in the game's .ts files is empty."
+        },
+        {
+          "text": "A knockout scored by a chain adds exactly 1 point to the player who started the chain, whatever the chain length (a test in rules.test.ts checks a long chain still scores 1 per knockout); the leader bounty and the 10 s hunt doubling stay as they are",
+          "met": true,
+          "evidence": "rules.ts knockOut: score += hunt > 0 ? leaderHuntFactor : 1, independent of chain length; rules.test.ts has 'a knockout scores exactly 1 point, however long the chain'; 256 tests pass. after/shot-3: bot6 has 1 point."
+        },
+        {
+          "text": "The x1.1..x2.0 chain bonus label beside the head and the x1.5 chain multiplier ring with its popup are gone; no new text, ring or popup replaces them",
+          "met": true,
+          "evidence": "No x1.x label or multiplier ring in any after shot; grep for chainMult/chain bonus is empty and the diff adds no new popup or ring."
+        },
+        {
+          "text": "The existing white chain number over the first bomb's cell still shows after a chain",
+          "met": true,
+          "evidence": "after/shot-3: a white '2' sits on the first bomb's cell. The fix task limits it to chains of 2 or more (assets.ts drawChainBadges: if (n < 2) return); the lone '1's of round 1 are gone."
+        },
+        {
+          "text": "Config no longer has torch* or chainMult* settings and the rules header no longer describes a torch or a chain bonus",
+          "met": true,
+          "evidence": "grep for torch/chainMult in config.ts and rules.ts is empty; the rules header says 1 point however long the chain."
+        }
+      ],
+      "findings": [
+        "Older than this branch, popup code unchanged by it: after/shot-3 (left) stacks '+1 bot6', 'BLAST +1' and 'REVENGE!' (plus a partly hidden popup at bot6's name) over bot6 and bot11. In packages/games/bomber-20261101/assets.ts (popup() calls in onSnapshot, drawPopups) show at most one floating text at a time and never over a player, e.g. remove the '+1 name' and 'BLAST +n' popups.",
+        "Older than this branch: after/shot-1 to 3 keep the permanent 'SHORT FUSES IN m:ss' countdown mid-field, over bot8's name and players. In assets.ts drawPressureTimer, move the calm countdown to the HUD column or show it only in the last seconds before the step."
+      ],
+      "packagesTree": "5bb9707c4cfa746355aa1e1aa8a91688b6a4822a+6b758af842393beea26b92aaca638d818d81618a",
+      "at": "2026-12-24T09:08:30.165Z"
+    },
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "No torch ever appears on the field, at a player's shoulder or in the HUD: the torch pickup, its timer ring, glow, embers, x2 label and TORCH popup are all gone",
+          "met": true,
+          "evidence": "before/shot-2 and shot-3 show floor torches, timer rings and x2 shoulder torches; none appear in any after shot. rules.ts, config.ts and assets.ts delete the pickup, drawing, embers and popup."
+        },
+        {
+          "text": "A knockout scored by a chain adds exactly 1 point to the player who started the chain, whatever the chain length (a test in rules.test.ts checks a long chain still scores 1 per knockout); the leader bounty and the 10 s hunt doubling stay as they are",
+          "met": true,
+          "evidence": "rules.ts knockOut adds hunt > 0 ? leaderHuntFactor : 1 and keeps leaderBountyPoints; rules.test.ts 'a knockout scores exactly 1 point, however long the chain' checks chain 8 gives score 1, then 2."
+        },
+        {
+          "text": "The x1.1..x2.0 chain bonus label beside the head and the x1.5 chain multiplier ring with its popup are gone; no new text, ring or popup replaces them",
+          "met": true,
+          "evidence": "assets.ts removes the bonus label and gold ring, the mult ring with its x1.5 label and the '+1.5 x1.5' popup, adding nothing in their place; none appear in after shots."
+        },
+        {
+          "text": "The existing white chain number over the first bomb's cell still shows after a chain",
+          "met": true,
+          "evidence": "after/shot-3: white '2' on the first bomb's cell; assets.ts chainBadge now shows it only for n >= 2."
+        },
+        {
+          "text": "Config no longer has torch* or chainMult* settings and the rules header no longer describes a torch or a chain bonus",
+          "met": true,
+          "evidence": "config.ts diff removes all torch* and chainMult* keys; the rules.ts header drops the torch paragraph and states 1 point however long the chain."
+        }
+      ],
+      "findings": [
+        "after/shot-3 (left, bot6/bot11): two floating texts at once, '+1 bot6' (lying over bot11's ghost, right under its name) and 'REVENGE!'. In packages/games/bomber-20261101/assets.ts make popup() keep only one floating text near a spot across all layers (not per layer), or drop the '+1 name' popup in onSnapshot. Popups are older than this feature.",
+        "after/shot-1 to 3: the permanent 'SHORT FUSES IN m:ss' countdown sits mid-field over bot8's name (shot-1, shot-2) and bot8/bot7 (shot-3). In assets.ts drawPressureTimer, move the calm countdown to the HUD column or show it only in the last few seconds. Older than this feature; the reactor's mid-field '23' from drawReactorRespawn is a second such countdown."
+      ],
+      "packagesTree": "2b52d8b5af325b9160093f5ef62455e888b4a5b5+6b758af842393beea26b92aaca638d818d81618a",
+      "at": "2026-12-24T09:12:50.644Z"
     }
   ]
 }
