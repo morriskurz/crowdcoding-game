@@ -1,44 +1,10 @@
 {
-  "intent": "Knockouts no longer count at once: they wait in a pot that is banked as points and KO chain only when the player stays alive for 8 s after their latest knockout. Whoever is knocked out before that loses the pot, and the rival who did it takes half of it (rounded up) into their own pot, so a player on a run has something to protect and is worth hunting.",
+  "intent": "Dropping a bomb now has a second option: stay on it and keep the button held for a second, and it becomes a Heavy bomb that reaches 2 cells further but burns for 5 s. A pulsing ring marks it, so everyone knows which crosses to stay well clear of.",
   "accept": [
-    "A knockout goes into the scorer's pending pot; score and KO chain rise by the whole pot once the scorer has been alive for 8 s after their latest knockout (or is alive when the round ends), proven by tests",
-    "A player knocked out with a pending pot loses it: the killer's pot grows by 1 for the knockout plus half of the victim's pot rounded up; without a killer (sea, crater, own bomb) nobody gets it; banked points are never lost, proven by tests",
-    "The KO chain badge in the HUD pulses while knockouts are pending and says how many, and is still when nothing is pending",
-    "On the field a player carrying pending knockouts is recognisable by a pulsing gold glow, without any new floating text or countdown on the field"
+    "A player who presses the bomb button and holds it for 1 s without moving gets a Heavy bomb: 2 cells more reach than their normal bomb and a 5 s fuse from that moment (test in rules.test.ts)",
+    "Moving, letting go or being knocked out before the second is over cancels the charge: the bomb stays a normal one with its 3 s fuse; a short tap still drops a normal bomb at once (tests)",
+    "A Heavy bomb is told apart from a normal bomb at a glance by a pulsing ring about 40 px wide around it, and a charging player shows that ring filling up",
+    "Every player can do it, bots included: in a bot-filled match Heavy bombs appear regularly and bots mostly get away from their own"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "A knockout goes into the scorer's pending pot; score and KO chain rise by the whole pot once the scorer has been alive for 8 s after their latest knockout (or is alive when the round ends), proven by tests",
-          "met": true,
-          "evidence": "rules.ts bankPot/settlePots/endRound; rules.test.ts 'a knockout waits in the pot and is banked exactly bankTicks ticks later', 'a second knockout restarts the clock...', 'the end of a round banks the pots of the living...' (suite run: 320 pass). after/shot-2: score still 0 after bot11's knockout, be"
-        },
-        {
-          "text": "A player knocked out with a pending pot loses it: the killer's pot grows by 1 for the knockout plus half of the victim's pot rounded up; without a killer (sea, crater, own bomb) nobody gets it; banked points are never lost, proven by tests",
-          "met": true,
-          "evidence": "rules.ts knockOut: gain += 1 + ceil(pot * inheritShare); rules.test.ts 'a rival inherits half the pot, rounded up...', 'without a rival who scores the pot is lost: own bomb, sinking ring, crater, a scorer who has left', 'a knockout takes the pot only: what is banked stays' (pass). Not shown in the c"
-        },
-        {
-          "text": "The KO chain badge in the HUD pulses while knockouts are pending and says how many, and is still when nothing is pending",
-          "met": true,
-          "evidence": "after/shot-2 and shot-3: badge reads 'bot11 +1 pending' with a gold ring running down; video frames at 5 fps show the badge changing size. Stillness without a pot: assets.test.ts 'beats while knockouts are pending ... and is still without' (pass)."
-        },
-        {
-          "text": "On the field a player carrying pending knockouts is recognisable by a pulsing gold glow, without any new floating text or countdown on the field",
-          "met": true,
-          "evidence": "after/shot-2 and shot-3: gold glow around bot11, larger and brighter in shot-3, swelling between video frames; absent in the before shots. No new text or countdown on the field; the ring timer is in the HUD badge."
-        }
-      ],
-      "findings": [
-        "older: name tags stack and sit away from their players (bot3 over bot0 in shot-2 and shot-3, bot8 over bot7 in shot-3), equally in the before shots; name tag placement in assets.ts"
-      ],
-      "packagesTree": "6092d6d49f4eba55c41439553be93fb14f8e5826+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-24T21:03:30.296Z"
-    }
-  ]
+  "rounds": []
 }

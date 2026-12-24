@@ -1,77 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "config: bank time and inherited share",
+    "title": "config: Heavy bomb charge time, extra reach, fuse and ring size",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 2,
-    "actualMin": 1.3,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.3
-      }
-    ]
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: knockouts pend, bank after 8 s alive, killer inherits half + tests",
+    "title": "rules: holding the button still for 1 s turns the dropped bomb into a Heavy bomb; bots use it + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 4.6,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.6
-      }
-    ]
+    "estMin": 12,
+    "done": false
   },
   {
     "id": "t3",
-    "title": "assets: badge pulses while knockouts are pending; texts and sounds follow",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 4.9,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.9
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: pulsing gold glow on players who carry pending knockouts",
+    "title": "assets: filling ring while charging, pulsing 40 px ring on Heavy bombs + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 12,
-    "actualMin": 4.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.5
-      }
-    ]
+    "done": false
   }
 ]
