@@ -45,6 +45,12 @@ export const config = {
   respawnTicks: 45, // 3 s as a ghost before respawning
   protectTicks: 30, // 2 s of blinking protection after a (re)spawn
 
+  // Revenge bomb (a knocked-out player's ghost may drop one)
+  revengeWindowTicks: 45, // a ghost may place its revenge bomb within 3 s of the knockout
+  revengeFuseTicks: 10, // the revenge bomb's fuse (short: it only burns its own tile)
+  revengeRange: 0, // blast arm length in cells: 0 = only the bomb's own tile
+  ghostSpeed: 6, // px per tick a ghost drifts (over bricks and water too)
+
   // Crown
   crownTicks: 75, // ticks the leader's gold crown lasts (5 s)
   chainMultMinChain: 3, // bombs in a chain needed to earn the score multiplier

@@ -1,88 +1,107 @@
 [
   {
     "id": "t1",
-    "title": "config: chain torch lifetime and field cap",
+    "title": "config: revenge bomb fuse, window and ghost speed",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 5,
-    "actualMin": 1.2,
+    "actualMin": 1.6,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.2
+        "minutes": 1.6
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: chains drop a 6 s torch; grabbing it recharges the bomb and lights the holder + tests",
+    "title": "rules: ghosts drift and drop one 1-tile revenge bomb credited to their killer + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 2.6,
+    "actualMin": 3,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.6
+        "minutes": 3
       }
     ]
   },
   {
     "id": "t3",
-    "title": "rules: torch holder's next knockout scores double and doubles their chain; bots fetch torches + tests",
+    "title": "rules: bot ghosts chase a rival and drop the revenge bomb + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 2.3,
+    "estMin": 15,
+    "actualMin": 4.9,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.3
+        "minutes": 4.9
       }
     ]
   },
   {
     "id": "t4",
-    "title": "assets: draw the torch pickup as a flame with a shrinking timer ring",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 2.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.7
-      }
-    ]
-  },
-  {
-    "id": "t5",
-    "title": "assets: flame on the torch holder, grab and double-chain popups and particles",
+    "title": "assets: purple revenge bomb, 1-tile blast and ghost bomb marker",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
+    "actualMin": 6,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 6
+      }
+    ]
+  },
+  {
+    "id": "t5",
+    "title": "assets: knocked-out panel tells the player to move and drop the revenge bomb, out of the way",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 10,
+    "actualMin": 2.2,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 2.2
+      }
+    ]
+  },
+  {
+    "id": "t6",
+    "title": "rules: bot ghosts drop the revenge bomb at once when a rival is on or next to their cell + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 12,
     "actualMin": 4.1,
     "done": true,
     "attempts": [
@@ -90,6 +109,25 @@
         "tier": "opus",
         "ok": true,
         "minutes": 4.1
+      }
+    ]
+  },
+  {
+    "id": "t7",
+    "title": "assets: bigger bomb-shaped marker on armed ghosts, drawn above popups",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 10,
+    "actualMin": 3.7,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 3.7
       }
     ]
   }

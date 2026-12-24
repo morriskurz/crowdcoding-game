@@ -18,6 +18,10 @@
 // Whoever grabs it holds the maximum of bombs at once and carries the lit torch, also through a knockout.
 // Nobody can take a torch while a blast burns on its cell. The holder's next knockout of a rival uses the torch up:
 // its points count double (not the leader bounty), then the holder's chain length doubles (a chain of 0 becomes 1).
+// Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
+// only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
+// chain length, torch, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
+// Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -64,6 +68,8 @@ export interface PlayerData {
   torchSeq: number; // increments each time this player grabs a torch (client popup trigger)
   torchKoSeq: number; // increments each time a knockout by this player uses up the lit torch (client popup trigger)
   shoved: number; // ticks left of the push effect after a shockwave moved this player (0 = none)
+  revenge: number; // ticks left in which this ghost may place its revenge bomb (0 = none or used)
+  revengeSeq: number; // increments each time this player places a revenge bomb (client popup trigger)
 }
 
 export interface PickupType {
@@ -94,6 +100,9 @@ export const TORCH_PICKUP = "torch";
 
 export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config.fuseTicks, rangeBonus: 0 }];
 
+/** Dropped by a ghost. Not in BOMB_TYPES, so no living player ever holds it. */
+export const REVENGE_BOMB = "revenge";
+
 // --- entity data ---------------------------------------------------------------------------------------
 
 export interface BombData {
@@ -116,6 +125,7 @@ export interface BlastData {
   down: number;
   left: number;
   right: number;
+  revenge?: boolean; // from a revenge bomb: burns its own cell only and belongs to no chain
 }
 
 export interface PickupData {
@@ -339,9 +349,11 @@ function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
   p.y = centre(cy);
   p.vx = 0;
   p.vy = 0;
+  if (p.data.dead) p.data.held = false; // a button held through the respawn drops a bomb on the next tick
   p.data.dead = false;
   p.data.drowned = false;
   p.data.respawn = 0;
+  p.data.revenge = 0;
   p.data.protect = config.protectTicks;
   p.data.home = idx(cx, cy);
   p.data.born = w.tick;
@@ -450,9 +462,21 @@ function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entit
   p.vy = p.y - y0;
 }
 
+/** A ghost drifts over walls, bricks, bombs and water; only the arena's edge stops it. */
+function moveGhost(p: Entity<PlayerData>, inp: Input | undefined): void {
+  const x0 = p.x, y0 = p.y;
+  const axis = (v: number) => (Math.abs(v) > config.stickDeadZone ? Math.sign(v) * config.ghostSpeed : 0);
+  const clamp = (v: number, size: number) => Math.min(size - config.playerR, Math.max(config.playerR, v));
+  p.x = clamp(x0 + axis(inp?.dx ?? 0), ARENA.w);
+  p.y = clamp(y0 + axis(inp?.dy ?? 0), ARENA.h);
+  p.vx = p.x - x0;
+  p.vy = p.y - y0;
+}
+
+/** Live bombs that count toward the owner's limit: a revenge bomb does not. */
 function liveBombs(w: World, owner: string): number {
   let n = 0;
-  for (const b of bodies<BombData>(w, "bomb")) if (b.data.owner === owner) n++;
+  for (const b of bodies<BombData>(w, "bomb")) if (b.data.owner === owner && b.data.type !== REVENGE_BOMB) n++;
   return n;
 }
 
@@ -469,6 +493,23 @@ function dropBomb(w: World, bombs: Map<number, Entity<BombData>>, p: Entity<Play
     data: { owner: p.id, rootOwner: p.id, fuse: type.fuse, fuseMax: type.fuse, range: p.data.range + type.rangeBonus, type: type.name, cx, cy },
   });
   bombs.set(i, b);
+}
+
+/** Places a ghost's one revenge bomb; on a closed cell nothing happens and the ghost keeps it. */
+function dropRevengeBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
+  const cx = cellOf(p.x), cy = cellOf(p.y);
+  const i = idx(cx, cy);
+  if (p.data.revenge <= 0 || bombs.has(i) || tileAt(r, cx, cy) !== ".") return;
+  const b = spawn<BombData>(w, {
+    kind: "bomb",
+    x: centre(cx),
+    y: centre(cy),
+    r: C * 0.38,
+    data: { owner: p.id, rootOwner: p.data.killer || p.id, fuse: config.revengeFuseTicks, fuseMax: config.revengeFuseTicks, range: config.revengeRange, type: REVENGE_BOMB, cx, cy },
+  });
+  bombs.set(i, b);
+  p.data.revenge = 0;
+  p.data.revengeSeq++;
 }
 
 // --- explosions ----------------------------------------------------------------------------------------
@@ -604,6 +645,8 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
 /**
  * Burns down fuses and sets off due bombs. A bomb inside a blast (new or still burning) goes off in the
  * same tick and inherits the chain's root owner; this repeats until no bomb is left to trigger.
+ * Revenge bombs go off here too but stay out of the chain bookkeeping. A bomb dropped into a revenge blast goes
+ * off as its owner's own chain: credited to the blast's owner, it would overwrite that player's chain length.
  */
 function explodeBombs(w: World, r: RoundData): void {
   const bombs = bombMap(w);
@@ -612,15 +655,18 @@ function explodeBombs(w: World, r: RoundData): void {
   const first = new Set<string>(); // bombs set off by their own fuse: each starts a chain
   for (const b of bodies<BombData>(w, "bomb")) {
     b.data.fuse--;
-    const burning = blastAt(w, b.data.cx, b.data.cy);
-    if (burning) b.data.rootOwner = burning.data.owner;
-    if (b.data.fuse <= 0 && !burning) first.add(b.id);
+    const lit = bodies<BlastData>(w, "blast").filter((e) => blastCovers(e.data, b.data.cx, b.data.cy));
+    const burning = lit.length > 0;
+    const chain = lit.find((e) => !e.data.revenge);
+    if (chain) b.data.rootOwner = chain.data.owner;
+    if (b.data.fuse <= 0 && !burning && b.data.type !== REVENGE_BOMB) first.add(b.id);
     if (b.data.fuse <= 0 || burning) { queue.push(b); going.add(b.id); }
   }
   const broken = new Set<number>(); // blocks broken this tick still stop later arms
   const waves: Shockwave[] = [];
   for (let q = 0; q < queue.length; q++) {
     const b = queue[q];
+    const revenge = b.data.type === REVENGE_BOMB;
     const arms = { up: 0, down: 0, left: 0, right: 0 };
     for (const [dx, dy, name] of DIRS) {
       const reach = b.data.range + 1;
@@ -646,24 +692,26 @@ function explodeBombs(w: World, r: RoundData): void {
           break;
         }
       }
-      // Never cut short: the shockwave goes one cell past the tip.
-      if (k === reach) waves.push({ cx: b.data.cx + dx * k, cy: b.data.cy + dy * k, dx, dy, owner: b.data.rootOwner });
+      // Never cut short: the shockwave goes one cell past the tip. A bomb without arms has none.
+      if (b.data.range > 0 && k === reach) waves.push({ cx: b.data.cx + dx * k, cy: b.data.cy + dy * k, dx, dy, owner: b.data.rootOwner });
     }
     despawn(w, b.id);
     bombs.delete(idx(b.data.cx, b.data.cy));
     if (first.has(b.id)) dropTorch(w, b.data.cx, b.data.cy);
-    startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
+    if (!revenge) startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
     spawn<BlastData>(w, {
       kind: "blast",
       x: b.x,
       y: b.y,
       r: C / 2,
-      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms },
+      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}) },
     });
   }
   // Chain finished: record its size on each root owner (Map keeps insertion order: deterministic).
   const sizes = new Map<string, number>();
-  for (const b of queue) sizes.set(b.data.rootOwner, (sizes.get(b.data.rootOwner) ?? 0) + 1);
+  for (const b of queue) {
+    if (b.data.type !== REVENGE_BOMB) sizes.set(b.data.rootOwner, (sizes.get(b.data.rootOwner) ?? 0) + 1);
+  }
   for (const [owner, n] of sizes) {
     const p = get<PlayerData>(w, owner);
     if (p && p.kind === "player") recordChain(p.data, n);
@@ -682,9 +730,10 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   d.dead = true;
   d.drowned = false;
   d.respawn = config.respawnTicks;
+  d.revenge = config.revengeWindowTicks;
   d.protect = 0;
   d.deaths++;
-  d.held = false;
+  // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
   d.boost = 0;
   d.shoved = 0;
   d.killer = killer === p.id ? "" : killer;
@@ -785,13 +834,61 @@ function steer(me: Entity<PlayerData>, cell: number, action: boolean): Input {
   return { dx: Math.abs(ddx) > near ? Math.sign(ddx) : 0, dy: Math.abs(ddy) > near ? Math.sign(ddy) : 0, action };
 }
 
+const BOT_KILLER_DETOUR = 1.5 * C; // px a ghost bot goes further for a rival other than its killer (who scores nothing)
+
+/**
+ * A ghost bot: chase the nearest rival and drop the revenge bomb on the first free cell with a rival on or next to
+ * it; without a rival drift to the middle. Burning cells are out: a bomb there goes off at once in that blast.
+ */
+function ghostBotInput(w: World, r: RoundData, me: Entity<PlayerData>): Input {
+  const toward = (x: number, y: number, action: boolean): Input => {
+    const axis = (d: number) => (Math.abs(d) > config.ghostSpeed / 2 ? Math.sign(d) : 0); // no jitter around the goal
+    return { dx: axis(x - me.x), dy: axis(y - me.y), action };
+  };
+  let target: Entity<PlayerData> | undefined;
+  let best = Infinity;
+  const rivals = bodies<PlayerData>(w, "player").filter((p) => p.id !== me.id && !p.data.dead && p.data.protect <= 0);
+  for (const p of rivals) {
+    const d = Math.hypot(p.x - me.x, p.y - me.y) + (p.id === me.data.killer ? BOT_KILLER_DETOUR : 0);
+    if (d < best) { best = d; target = p; }
+  }
+  if (!target) return toward(ARENA.w / 2, ARENA.h / 2, false);
+  const bombs = bombMap(w);
+  // Cells on fire when the bomb would land: a blast in its last tick is gone by then, a bomb on its last tick is not.
+  const fire = new Set<number>();
+  for (const b of bodies<BlastData>(w, "blast")) if (b.data.ticksLeft > 1) for (const i of blastCells(b.data)) fire.add(i);
+  for (const b of bombs.values()) if (b.data.fuse <= 1) for (const i of crossCells(r, b.data.cx, b.data.cy, b.data.range)) fire.add(i);
+  const free = (cx: number, cy: number) => tileAt(r, cx, cy) === "." && !bombs.has(idx(cx, cy)) && !fire.has(idx(cx, cy));
+  // Head for the nearest free cell on or next to the rival: their own may hold a bomb.
+  const tx = cellOf(target.x), ty = cellOf(target.y);
+  let goal = { x: target.x, y: target.y };
+  let nearest = Infinity;
+  for (const [dx, dy] of [[0, 0], ...DIRS]) {
+    if (!free(tx + dx, ty + dy)) continue;
+    const x = centre(tx + dx), y = centre(ty + dy);
+    const d = Math.hypot(x - me.x, y - me.y);
+    if (d < nearest) { nearest = d; goal = { x, y }; }
+  }
+  const go = toward(goal.x, goal.y, false);
+  if (me.data.held) return go; // let go for a tick: a bomb needs a fresh press
+  // The bomb lands where the ghost is after this tick's move; if that cell is no good, stay on this one.
+  for (const move of [go, { dx: 0, dy: 0 }]) {
+    const cx = cellOf(me.x + move.dx * config.ghostSpeed), cy = cellOf(me.y + move.dy * config.ghostSpeed);
+    if (free(cx, cy) && rivals.some((p) => Math.abs(cellOf(p.x) - cx) + Math.abs(cellOf(p.y) - cy) <= 1)) {
+      return { dx: move.dx, dy: move.dy, action: true };
+    }
+  }
+  return go;
+}
+
 /** Bot: flee danger, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
   const me = get<PlayerData>(w, id);
   const re = get<RoundData>(w, ROUND_ID);
-  if (!me || !re || re.data.phase !== "play" || me.data.dead) return idle;
+  if (!me || !re || re.data.phase !== "play") return idle;
   const r = re.data;
+  if (me.data.dead) return me.data.revenge > 0 ? ghostBotInput(w, r, me) : idle;
   const bombs = bombMap(w);
   const danger = dangerCells(w, r);
   const burning = new Set<number>();
@@ -898,7 +995,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0 };
 }
 
 export const rules: GameRules = {
@@ -935,9 +1032,15 @@ export const rules: GameRules = {
       if (d.hunt > 0) d.hunt--;
       if (d.shoved > 0) d.shoved--;
       if (d.dead) {
-        p.vx = 0;
-        p.vy = 0;
-        if (--d.respawn <= 0) placePlayer(w, r, p);
+        if (--d.respawn <= 0) {
+          placePlayer(w, r, p);
+          continue;
+        }
+        moveGhost(p, inp);
+        const press = inp?.action ?? false;
+        if (press && !d.held) dropRevengeBomb(w, r, bombs, p);
+        d.held = press;
+        if (d.revenge > 0) d.revenge--;
         continue;
       }
       if (d.protect > 0) d.protect--;

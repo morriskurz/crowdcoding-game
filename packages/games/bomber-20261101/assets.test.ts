@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
 import { bombPips, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, torchTimer } from "./assets.js";
 import { config } from "./config.js";
-import { ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
+import { REVENGE_BOMB, ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -798,5 +798,224 @@ describe("chain leader", () => {
     };
     expect(marks(true)).toBe(1);
     expect(marks(false)).toBe(0);
+  });
+});
+
+describe("ghost revenge", () => {
+  const PURPLE = "#b45cff";
+  const FULL = config.revengeWindowTicks;
+
+  /** Records fills, stroked arcs, rects, gradient stops and texts. */
+  function recCtx() {
+    const fills: { style: string; alpha: number }[] = [];
+    const arcs: { x: number; r: number; from: number; to: number; style: string }[] = [];
+    const rects: { style: string; x: number; y: number; w: number; h: number }[] = [];
+    const stops: string[] = [];
+    const texts: { s: string; y: number; style: string }[] = [];
+    const moves: number[][] = [];
+    let cur = { x: 0, r: 0, from: 0, to: 0 };
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "arc") return (x: number, _y: number, r: number, from: number, to: number) => { cur = { x, r, from, to }; };
+        if (prop === "moveTo") return (x: number, y: number) => { moves.push([x, y]); };
+        if (prop === "fill") return () => { fills.push({ style: String(t.fillStyle), alpha: Number(t.globalAlpha) }); };
+        if (prop === "stroke") return () => { arcs.push({ ...cur, style: String(t.strokeStyle) }); };
+        if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { rects.push({ style: String(t.fillStyle), x, y, w, h }); };
+        if (prop === "fillText") return (s: string, _x: number, y: number) => { texts.push({ s, y, style: String(t.fillStyle) }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop(_o: number, c: string) { stops.push(c); } });
+        return () => undefined;
+      },
+    });
+    return { ctx, fills, arcs, rects, stops, texts, moves };
+  }
+  function draw(e: Entity, time = 1) {
+    const c = recCtx();
+    drawEntity(c.ctx, e, mockFx(time));
+    return c;
+  }
+  const ghost = (data: Record<string, unknown>, x = 100) => ent("a", "player", { dead: true, ...data }, x);
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("draws an armed ghost bright purple, and a faint one in its own colour once the bomb is gone", () => {
+    const armed = draw(ghost({ revenge: FULL })).fills;
+    expect(armed.some((f) => f.style === PURPLE && f.alpha >= 0.7)).toBe(true);
+    expect(armed.some((f) => f.style === playerColor("a"))).toBe(false);
+    const used = draw(ghost({ revenge: 0 }));
+    expect(used.fills).toEqual([{ style: playerColor("a"), alpha: 0.35 }]);
+    expect(used.arcs.some((a) => a.style === PURPLE)).toBe(false);
+  });
+
+  it("empties the ghost's ring clockwise as the time runs out", () => {
+    const ring = (revenge: number) => draw(ghost({ revenge })).arcs.find((a) => a.style === PURPLE)!;
+    expect(ring(FULL).to - ring(FULL).from).toBeCloseTo(Math.PI * 2);
+    expect(ring(FULL / 3).to - ring(FULL / 3).from).toBeCloseTo((Math.PI * 2) / 3);
+    expect(ring(FULL / 3).to).toBeCloseTo(Math.PI * 1.5);
+  });
+
+  it("does not make a drifting ghost bob with its position", () => {
+    const y = (x: number) => Math.max(...draw(ghost({ revenge: 0 }, x), 5).moves.map((m) => m[1]));
+    expect(y(106)).toBeCloseTo(y(100));
+  });
+
+  it("lifts the name over the bomb of an armed ghost", () => {
+    const name = (revenge: number) => nameStyle(ghost({ revenge }), "a", mockFx(1));
+    expect(name(FULL).dy).toBeLessThan(-20);
+    expect(name(FULL).alpha).toBeGreaterThan(0.8);
+    expect(name(0)).toMatchObject({ dy: -2, alpha: 0.4 });
+  });
+
+  it("draws the ghost's bomb at least 12 px big, over the other popups, with REVENGE! on top and clear of them", () => {
+    const fx = mockFx(4150);
+    const log: { s: string; y: number }[] = [];
+    let arc = { y: 0, r: 0 };
+    let shift = 0;
+    const t: Record<string, unknown> = {};
+    const ctx: any = new Proxy(t, {
+      get(_t, prop) {
+        if (prop === "translate") return (_x: number, y: number) => { shift = y; };
+        if (prop === "restore") return () => { shift = 0; };
+        if (prop === "arc") return (_x: number, y: number, r: number) => { arc = { y: y + shift, r }; };
+        if (prop === "fill") return () => { if (t.fillStyle === PURPLE && arc.r >= 12) log.push({ s: "mark", y: arc.y - arc.r }); };
+        if (prop === "strokeText") return (s: string, _x: number, y: number) => { log.push({ s: `outline ${s}`, y }); };
+        if (prop === "fillText") return (s: string, _x: number, y: number) => { log.push({ s, y }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        return () => undefined;
+      },
+    });
+    const g = ghost({ revenge: FULL, deaths: 1, killer: "k", revengeSeq: 1 });
+    onSnapshot({ round: roundEnt(), a: ent("a", "player", { deaths: 0, revengeSeq: 0 }) }, { round: roundEnt(), a: g }, fx);
+    drawEntity(recCtx().ctx, g, fx);
+    drawOverlay(ctx, fx);
+    const at = (s: string) => log.findIndex((l) => l.s === s);
+    expect(at("+1 player")).toBeGreaterThanOrEqual(0);
+    expect(at("mark")).toBeGreaterThan(at("+1 player"));
+    expect(at("outline REVENGE!")).toBeGreaterThan(at("mark"));
+    expect(at("REVENGE!")).toBeGreaterThan(at("outline REVENGE!"));
+    expect(log[at("REVENGE!")].y - log[at("+1 player")].y).toBeGreaterThan(40);
+    // The name's baseline (6 px over the head, plus dy) is above the bomb.
+    expect(g.y - g.r - 6 + nameStyle(g, "a", fx).dy!).toBeLessThan(log[at("mark")].y);
+    // Each marker lasts one frame: a ghost that is gone leaves none behind.
+    log.length = 0;
+    drawOverlay(ctx, fx);
+    expect(at("mark")).toBe(-1);
+  });
+
+  it("leaves the splash where a player drowned and draws the ghost where it is now", () => {
+    const start = config.respawnTicks;
+    draw(ghost({ drowned: true, respawn: start, revenge: FULL }, 100), 4000);
+    const later = draw(ghost({ drowned: true, respawn: start - 6, revenge: FULL - 6 }, 136), 4000.4);
+    const splash = later.arcs.filter((a) => a.style === "#c9ecff");
+    expect(splash.length).toBeGreaterThan(0);
+    for (const a of splash) expect(a.x).toBe(100);
+    expect(later.arcs.find((a) => a.style === PURPLE)?.x).toBe(136);
+  });
+
+  it("draws the revenge bomb purple on one lit tile, not like a normal bomb", () => {
+    const bomb = (type: string) => draw(ent("b", "bomb", { type, owner: "a", fuse: 10, fuseMax: 10 }));
+    const revenge = bomb(REVENGE_BOMB);
+    expect(revenge.stops).toContain(PURPLE);
+    expect(revenge.rects).toContainEqual({ style: PURPLE, x: 100 - config.cell / 2, y: 100 - config.cell / 2, w: config.cell, h: config.cell });
+    expect(revenge.fills.map((f) => f.style)).toContain("#ffffff"); // the skull
+    const normal = bomb("normal");
+    expect(normal.stops).not.toContain(PURPLE);
+    expect(normal.rects.some((q) => q.style === PURPLE)).toBe(false);
+  });
+
+  it("draws the revenge blast in purple, the normal one in orange", () => {
+    const blast = (more: Record<string, unknown>) =>
+      draw(ent("x", "blast", { ticksLeft: config.blastTicks, up: 0, down: 0, left: 0, right: 0, ...more })).fills.map((f) => f.style);
+    expect(blast({ revenge: true })).toEqual(["#8a1fe0", "#d65cff", "#f3e4ff"]);
+    expect(blast({})).toContain("#ff4d1a");
+    expect(blast({})).not.toContain("#8a1fe0");
+  });
+
+  it("bursts purple, without orange sparks, where a revenge bomb goes off", () => {
+    const fx = mockFx(4100);
+    onSnapshot({ round: roundEnt() }, { round: roundEnt(), x: ent("x", "blast", { revenge: true, up: 0, down: 0, left: 0, right: 0 }) }, fx);
+    expect(fx.particles.emit.mock.calls.map(([o]: any[]) => o.color)).toEqual([PURPLE]);
+  });
+
+  it("pops up REVENGE! for everyone when revengeSeq rises", () => {
+    const texts = (from: number, to: number, time: number) => {
+      const fx = mockFx(time);
+      onSnapshot({ round: roundEnt(), a: ghost({ revengeSeq: from }) }, { round: roundEnt(), a: ghost({ revengeSeq: to }) }, fx);
+      const c = recCtx();
+      drawOverlay(c.ctx, fx);
+      return c.texts;
+    };
+    expect(texts(0, 1, 4200).find((t) => t.s === "REVENGE!")?.style).toBe("#d9a6ff");
+    expect(texts(1, 1, 4210).map((t) => t.s)).not.toContain("REVENGE!");
+  });
+
+  /** The local player's HUD on a `viewW` x `viewH` screen: texts with font size and place, and the panels. */
+  function hud(data: Record<string, unknown>, viewW = 800, viewH = 600, names: Record<string, string> = { k: "Kim" }) {
+    const fx = mockFx(4400);
+    const zoom = Math.min(viewW / (config.cols * config.cell + 24), (viewH - 90) / (config.rows * config.cell + 24));
+    const top = (viewH - config.rows * config.cell * zoom) / 2;
+    Object.assign(fx, { me: "a", names });
+    Object.assign(fx.camera, { viewW, viewH, zoom, worldToScreen: (x: number, y: number) => ({ x: x * zoom, y: top + y * zoom }) });
+    const others = ["b", "c"].map((id) => [id, ent(id, "player", {})]);
+    const round = ent("round", "round", { phase: "play", round: 1, sunk: 0, sinkIn: 300, tiles: ".".repeat(config.cols * config.rows) });
+    onSnapshot(null, { round, a: ent("a", "player", data), ...Object.fromEntries(others) }, fx);
+    const texts: { s: string; y: number; w: number; size: number; style: string }[] = [];
+    const t: Record<string, unknown> = {};
+    const size = () => Number(/(\d+)px/.exec(String(t.font))?.[1]);
+    const ctx: any = new Proxy(t, {
+      get(_t, prop) {
+        if (prop === "measureText") return (s: string) => ({ width: s.length * size() * 0.55 });
+        if (prop === "fillText") return (s: string, _x: number, y: number, max = Infinity) => {
+          texts.push({ s, y, w: Math.min(max, s.length * size() * 0.55), size: size(), style: String(t.fillStyle) });
+        };
+        return () => undefined;
+      },
+    });
+    drawOverlay(ctx, fx);
+    return texts;
+  }
+  const HINT = "Move + drop your REVENGE bomb!";
+  const PLACED = "Revenge bomb placed";
+
+  it("tells the knocked-out local player to drop the revenge bomb, then that it is placed", () => {
+    const armed = hud({ dead: true, killer: "k", respawn: 30, revenge: 30 });
+    expect(armed.find((t) => t.s === HINT)?.style).toBe("#d9a6ff");
+    expect(armed.map((t) => t.s)).toContain("Knocked out by Kim · Respawn in 2");
+    expect(armed.map((t) => t.s)).not.toContain(PLACED);
+    const used = hud({ dead: true, killer: "", respawn: 15, revenge: 0 });
+    expect(used.map((t) => t.s)).toContain("Knocked out! · Respawn in 1");
+    expect(used.map((t) => t.s)).toContain(PLACED);
+    expect(used.map((t) => t.s)).not.toContain(HINT);
+    expect(used.find((t) => t.s === PLACED)!.size).toBeLessThan(armed.find((t) => t.s === HINT)!.size);
+    expect(hud({ dead: false, revenge: 0 }).map((t) => t.s).join("|")).not.toMatch(/revenge|knocked|respawn/i);
+  });
+
+  it("keeps the knocked-out banner in the upper arena, readable and inside its width", () => {
+    for (const [w, h] of [[390, 844], [390, 664], [844, 390], [1280, 720]]) {
+      const zoom = Math.min(w / (config.cols * config.cell + 24), (h - 90) / (config.rows * config.cell + 24));
+      const texts = hud({ dead: true, killer: "k", respawn: 30, revenge: 30 }, w, h, { k: "A very long player name" });
+      const lines = texts.filter((t) => /revenge|knocked/i.test(t.s));
+      expect(lines).toHaveLength(2);
+      for (const l of lines) {
+        expect(l.size).toBeGreaterThanOrEqual(14);
+        expect(l.w).toBeLessThan(Math.min(w, config.cols * config.cell * zoom));
+        expect(l.y + 14).toBeLessThan(h / 2 - config.cell * zoom);
+        for (const o of texts) if (!lines.includes(o) && !/^\d\. |SCORE|^0$/.test(o.s)) expect(Math.abs(o.y - l.y)).toBeGreaterThanOrEqual(14);
+      }
+    }
+  });
+
+  it("does not count a revenge bomb as one of the owner's bombs", () => {
+    const a = ent("a", "player", { bombs: 1 });
+    const ready = (type: string) => {
+      onSnapshot(null, { round: roundEnt(), a, b: ent("b", "bomb", { owner: "a", type }) }, mockFx(4300));
+      return draw(a).fills.filter((f) => f.style === "#ff9a1f").length; // the burning fuse of a ready pip
+    };
+    expect(ready(REVENGE_BOMB)).toBe(1);
+    expect(ready("normal")).toBe(0);
   });
 });
