@@ -687,6 +687,110 @@ describe("kicking bombs", () => {
   });
 });
 
+describe("bots kick bombs on purpose", () => {
+  const kickRight: Input = { dx: 1, dy: 0, action: false };
+
+  /** A bot with a rival's bomb (40 ticks left) right of it, no reactor, no sinking ring; `v` is an unprotected rival. */
+  function beside(bot: [number, number], v: [number, number], extra: Partial<BombData> = {}): { w: World; b: Entity<BombData> } {
+    const w = arena({ bot, v });
+    noSink(w);
+    delete w.entities[REACTOR_ID];
+    rd(w).reactorIn = 1e9;
+    const [cx, cy] = [bot[0] + 1, bot[1]];
+    const b = spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner: "z", rootOwner: "z", fuse: 40, fuseMax: config.fuseTicks, range: 2, type: "normal", cx, cy, dx: 0, dy: 0, slide: 0, ...extra } });
+    return { w, b };
+  }
+  const input = (w: World) => rules.bot!(w, "bot", 0);
+  /** Lets the bot play on, with everyone else idle. */
+  function play(w: World, n: number): void {
+    for (let i = 0; i < n; i++) tick(w, { bot: input(w) });
+  }
+
+  it("in a dead end it kicks the bomb away and survives", () => {
+    const { w, b } = beside([1, 1], [13, 11]);
+    setTile(w, 1, 2, "b"); // the only other way out
+    expect(input(w)).toEqual(kickRight);
+    play(w, 1);
+    expect(b.data.kickSeq).toBe(1);
+    play(w, config.kickFuseTicks + config.blastTicks);
+    expect(get(w, b.id)).toBeUndefined();
+    expect(pl(w, "bot").data.deaths).toBe(0);
+  });
+
+  it("walks to the middle of its cell first", () => {
+    const { w, b } = beside([1, 1], [13, 11]);
+    setTile(w, 1, 2, "b");
+    pl(w, "bot").x -= 8;
+    play(w, 1);
+    expect(b.data.kickSeq).toBeUndefined();
+    play(w, 1);
+    expect(b.data.kickSeq).toBe(1);
+  });
+
+  it("walks off instead when a safe cell is just as near", () => {
+    const { w } = beside([1, 1], [13, 11]);
+    expect(input(w)).toEqual({ dx: 0, dy: 1, action: false });
+  });
+
+  it("kicks a bomb onto an unprotected rival it would miss from where it lies", () => {
+    // It comes to rest on (9,5) and reaches (11,5).
+    const { w, b } = beside([5, 5], [11, 5]);
+    expect(input(w)).toEqual(kickRight);
+    play(w, config.kickFuseTicks + 1 + config.blastTicks);
+    expect(get(w, b.id)).toBeUndefined();
+    expect([pl(w, "v").data.deaths, pl(w, "bot").data.deaths]).toEqual([1, 0]);
+
+    expect(input(beside([5, 5], [12, 5]).w).dx).toBe(0); // out of reach
+    expect(input(beside([5, 5], [8, 5]).w).dx).toBe(0); // in reach already
+    const safe = beside([5, 5], [11, 5]).w;
+    pl(safe, "v").data.protect = 60;
+    expect(input(safe).dx).toBe(0);
+  });
+
+  it("does not go on attacking with a bomb kicked three times already", () => {
+    expect(input(beside([5, 5], [11, 5], { kickSeq: 2 }).w)).toEqual(kickRight);
+    expect(input(beside([5, 5], [11, 5], { kickSeq: 3 }).w).dx).toBe(0);
+  });
+
+  it("does not try with the cell behind closed, in the cooldown, or with the reactor", () => {
+    for (const ch of ["b", "#", WATER]) {
+      const { w } = beside([1, 1], [13, 11]);
+      setTile(w, 1, 2, "b");
+      setTile(w, 3, 1, ch);
+      expect({ ch, dx: input(w).dx }).toEqual({ ch, dx: 0 });
+    }
+    const player = beside([1, 1], [3, 1]).w;
+    setTile(player, 1, 2, "b");
+    expect(input(player).dx).toBe(0);
+    expect(input(beside([5, 5], [11, 5], { kickIn: 2 }).w).dx).toBe(0);
+    // Kicked right, the bomb would stop on (9,6) and hit v: a normal one is, the reactor is not.
+    const centreCell = (type: string) => input(beside([REACTOR_CX - 1, REACTOR_CY], [REACTOR_CX + 2, REACTOR_CY - 1], { type }).w);
+    expect(centreCell("normal")).toEqual(kickRight);
+    expect(centreCell(REACTOR_BOMB).dx).not.toBe(1);
+  });
+
+  it("does not kick when the bomb would still reach it in its dead end", () => {
+    const at = (range: number) => {
+      const { w } = beside([1, 1], [7, 1], { range });
+      setTile(w, 1, 2, "b");
+      return input(w);
+    };
+    expect(at(3)).toEqual(kickRight); // from (5,1) it burns (2,1) to (8,1)
+    expect(at(4).dx).toBe(0); // ... and the bot's cell too
+  });
+
+  it("turning off after a drop it does not nudge its own bomb", () => {
+    // Short of the middle of its cell, as after a drop on the way in; its bomb slides on ahead.
+    const { w, b } = beside([5, 5], [13, 11], { owner: "bot", rootOwner: "bot", dx: 1, slide: 44, fuse: 44 });
+    pl(w, "bot").x -= 10;
+    Object.assign(pl(w, "bot").data, { fx: 1, fy: 0 });
+    play(w, 44 + config.blastTicks);
+    expect(get(w, b.id)).toBeUndefined();
+    expect(b.data.kickSeq).toBeUndefined();
+    expect(pl(w, "bot").data.deaths).toBe(0);
+  });
+});
+
 describe("extra bomb", () => {
   /** a drops a bomb at (1,1), steps away to (5,5) and the bomb goes off in the last tick run. */
   function blastOnce(w: World): void {
@@ -2816,12 +2920,13 @@ describe("bots and determinism", () => {
     }
   });
 
-  it("bots cope with sliding bombs: they bomb, break bricks and hit rivals more often than themselves", () => {
-    let placed = 0, slid = 0, broken = 0, self = 0, rival = 0;
+  it("bots cope with sliding bombs: they bomb, kick, break bricks and hit rivals more often than themselves", () => {
+    let placed = 0, slid = 0, broken = 0, self = 0, rival = 0, kicks = 0, onRival = 0, mostKicks = 0;
     const seeds = [1, 2, 3, 4];
     for (const seed of seeds) {
       const from = new Map<string, number>();
       const moved = new Set<string>();
+      const kicked = new Map<string, number>();
       const deaths = new Map<string, number>();
       let tiles = "", sunk = 0;
       botRun(seed, 90 * config.tickHz, (w) => {
@@ -2834,6 +2939,14 @@ describe("bots and determinism", () => {
           const cell = idx(b.data.cx, b.data.cy);
           if (!from.has(b.id)) from.set(b.id, cell);
           else if (from.get(b.id) !== cell) moved.add(b.id);
+          const seq = b.data.kickSeq ?? 0;
+          if (seq === (kicked.get(b.id) ?? 0)) continue;
+          kicked.set(b.id, seq);
+          mostKicks = Math.max(mostKicks, seq);
+          kicks++;
+          const rest = bombPath(w, r, b.data).pop()!;
+          const hit = crossCells(r, rest % config.cols, Math.floor(rest / config.cols), b.data.range);
+          if (bodies<PlayerData>(w, "player").some((p) => !p.data.dead && p.data.protect <= 0 && hit.includes(idx(cellOf(p.x), cellOf(p.y))))) onRival++;
         }
         for (const p of bodies<PlayerData>(w, "player")) {
           if (p.data.deaths === (deaths.get(p.id) ?? 0)) continue;
@@ -2852,6 +2965,9 @@ describe("bots and determinism", () => {
     expect(rival / n).toBeGreaterThan(15);
     expect(self).toBeLessThan(0.4 * (self + rival));
     expect(self).toBeLessThan(0.2 * placed);
+    expect(kicks / placed).toBeGreaterThan(0.15); // by accident alone it was below 0.1
+    expect(onRival / kicks).toBeGreaterThan(0.4);
+    expect(mostKicks).toBeLessThan(8); // no endless dribbling
   });
 
   it("bots bomb bricks and stay inside the arena", () => {
