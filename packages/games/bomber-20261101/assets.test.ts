@@ -1644,7 +1644,7 @@ describe("reactor", () => {
 
 describe("spilled bombs", () => {
   const MAX = config.spillFuseTicks;
-  const RING = "#ff4a1a";
+  const RED = "#ff4a1a";
   const spill = (more: Record<string, unknown> = {}, x = 100, y = 100) =>
     ent("s", "bomb", { type: SPILL_BOMB, owner: "a", rootOwner: "k", fuse: MAX, fuseMax: MAX, cx: Math.floor(x / config.cell), cy: Math.floor(y / config.cell), dx: 0, dy: 0, slide: 0, ...more }, x, y);
 
@@ -1664,6 +1664,7 @@ describe("spilled bombs", () => {
           arcs.push({ op: "stroke", style: String(t.strokeStyle), r, w: Number(t.lineWidth) });
           if (pts === 3 && t.strokeStyle === "#ffffff" && Number(t.globalAlpha) < 0.4) chevrons++;
         };
+        if (prop === "measureText") return () => ({ width: 50 });
         if (prop === "createRadialGradient") return () => ({ addColorStop(_o: number, c: string) { stops.push(c); }, toString: () => "gradient" });
         return () => undefined;
       },
@@ -1677,6 +1678,14 @@ describe("spilled bombs", () => {
     drawEntity(c.ctx, e, fx);
     return c;
   }
+  /** A whole frame with nobody on the scoreboard: spilled bombs are drawn by the overlay. */
+  function frame(list: Entity[], time = 0) {
+    onSnapshot(null, { round: roundEnt() }, mockFx(time));
+    const c = recCtx();
+    for (const e of list) drawEntity(c.ctx, e, mockFx(time));
+    drawOverlay(c.ctx, mockFx(time));
+    return c;
+  }
 
   beforeEach(() => {
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
@@ -1688,26 +1697,26 @@ describe("spilled bombs", () => {
     expect(spillScale(0, MAX)).toBeCloseTo(1.3);
     for (let f = MAX; f > 0; f--) expect(spillRing(f - 1, MAX, 14)).toBeLessThan(spillRing(f, MAX, 14));
     expect(spillRing(0, MAX, 14)).toBeCloseTo(14 * 1.3);
-    const ring = (fuse: number) => draw(spill({ fuse })).arcs.find((a) => a.op === "stroke" && a.style === RING)!.r;
+    const ring = (fuse: number) => frame([spill({ fuse })]).arcs.find((a) => a.op === "stroke" && a.style === "#ffffff" && a.w === 5)!.r;
     expect(ring(MAX)).toBeCloseTo(spillRing(MAX, MAX, 14));
     expect(ring(1)).toBeCloseTo(spillRing(1, MAX, 14));
   });
 
   it("is drawn in the owner's colour with a thick white rim, unlike a normal bomb", () => {
-    const { arcs } = draw(spill());
+    const { arcs } = frame([spill()]);
     const body = arcs.find((a) => a.op === "fill" && a.style === playerColor("a"))!;
     expect(body.r).toBeCloseTo(14 * 1.15);
     expect(arcs.some((a) => a.op === "stroke" && a.style === "#ffffff" && a.r === body.r && a.w >= 3)).toBe(true);
-    const normal = draw(spill({ type: "normal" })).arcs;
-    expect(normal.some((a) => a.style === playerColor("a") || a.style === RING)).toBe(false);
+    const normal = frame([spill({ type: "normal" })]).arcs;
+    expect(normal.some((a) => a.style === playerColor("a"))).toBe(false);
     // Without an owner: the normal bomb's dark body.
-    expect(draw(spill({ owner: "" })).arcs.some((a) => a.op === "fill" && a.style === "#1f2638")).toBe(true);
+    expect(frame([spill({ owner: "" })]).arcs.some((a) => a.op === "fill" && a.style === "#1f2638")).toBe(true);
   });
 
   it("flashes at least 12 times a second", () => {
     let flashes = 0, was = false;
     for (let i = 0; i < 1000; i++) {
-      const hot = !draw(spill(), i / 1000).arcs.some((a) => a.op === "fill" && a.style === playerColor("a"));
+      const hot = !frame([spill()], i / 1000).arcs.some((a) => a.op === "fill" && a.style === playerColor("a"));
       if (hot && !was) flashes++;
       was = hot;
     }
@@ -1748,5 +1757,104 @@ describe("spilled bombs", () => {
     const p = ent("p", "player", { ko: 1 }, 60, 60);
     onSnapshot(null, { round: roundEnt() }, mockFx(9700));
     expect(spectateTarget([spill(), p], {}, mockFx(9700))).toEqual({ x: 60, y: 60, focus: "p" });
+  });
+
+  const boom = (more: Record<string, unknown> = {}) =>
+    ent("z", "blast", { owner: "k", ticksLeft: config.blastTicks, cx: 2, cy: 2, up: 1, down: 2, left: 0, right: 3, spill: "a", ...more });
+  /** The outline of the cross and the shockwave (r > 0) in the victim's colour. */
+  const inColor = (c: ReturnType<typeof recCtx>) => c.arcs.filter((a) => a.op === "stroke" && a.style === playerColor("a") && a.w >= 5);
+
+  it("warns with a white ring and the owner's colour on a dark disc, over fire and never in red", () => {
+    const { arcs } = frame([spill(), boom({ spill: undefined })]);
+    const ring = arcs.findIndex((a) => a.op === "stroke" && a.style === "#ffffff" && a.w === 5);
+    const inner = arcs.find((a) => a.op === "stroke" && a.style === playerColor("a"))!;
+    expect(arcs.some((a) => a.op === "stroke" && a.style === RED)).toBe(false);
+    expect(inner.r).toBeLessThan(arcs[ring].r);
+    expect(inner.w).toBeLessThan(5);
+    expect(arcs.some((a) => a.op === "fill" && a.style === "#0b0e14" && a.r >= spillRing(MAX, MAX, 14) + 2.5)).toBe(true);
+    // The blast comes later in the frame's entity list and is still under the bomb.
+    expect(arcs.findIndex((a) => a.style === "#ff4d1a")).toBeGreaterThanOrEqual(0);
+    expect(ring).toBeGreaterThan(arcs.map((a) => a.style).lastIndexOf("#fff3b0"));
+  });
+
+  it("blasts white-hot in the victim's colour over normal fire, not in orange", () => {
+    const { arcs } = frame([boom(), { ...boom({ spill: undefined }), id: "n" }]);
+    const core = arcs.findIndex((a) => a.op === "fill" && a.style === "#ffffff");
+    const line = arcs.findIndex((a) => a.op === "stroke" && a.style === playerColor("a") && a.r === 0);
+    expect(core).toBeGreaterThan(arcs.map((a) => a.style).lastIndexOf("#fff3b0"));
+    expect(line).toBeGreaterThan(core);
+    expect(inColor({ arcs } as ReturnType<typeof recCtx>).some((a) => a.r > 0)).toBe(true);
+    expect(frame([boom()]).arcs.some((a) => a.style === "#ff4d1a")).toBe(false);
+    expect(inColor(frame([boom({ spill: undefined })]))).toEqual([]);
+  });
+
+  it("leaves a fading cross and a growing shockwave after the blast is gone, for a moment, and not into the next round", () => {
+    const start = (t: number) => {
+      onSnapshot({ round: roundEnt() }, { round: roundEnt(), z: boom() }, mockFx(t));
+      return Math.max(...inColor(frame([boom()], t + 0.13)).map((a) => a.r)); // drawn a little after its snapshot
+    };
+    const first = start(9800);
+    const later = inColor(frame([], 9800.13 + 0.55));
+    expect(later.some((a) => a.r === 0)).toBe(true);
+    const wave = Math.max(...later.map((a) => a.r));
+    expect(wave).toBeGreaterThan(first);
+    expect(wave).toBeGreaterThan(3.5 * config.cell); // past the tip of the longest arm
+    expect(inColor(frame([], 9800.13 + 0.65))).toEqual([]);
+
+    start(9810);
+    const over = ent("round", "round", { ...(roundEnt().data as object), phase: "results" });
+    onSnapshot({ round: over }, { round: roundEnt() }, mockFx(9810.2));
+    expect(inColor(frame([], 9810.2))).toEqual([]);
+  });
+
+  it("booms deeper than a normal blast and shakes the screen for spectators too", () => {
+    const pitch = (e: Entity) => {
+      const fx = mockFx(9820);
+      fx.camera.shake = vi.fn();
+      onSnapshot({ round: roundEnt() }, { round: roundEnt(), z: e }, fx);
+      expect(fx.sfx.play).toHaveBeenCalledTimes(1);
+      return { pitch: fx.sfx.play.mock.calls[0][1].pitch, shakes: fx.camera.shake.mock.calls.length };
+    };
+    const own = pitch(boom());
+    expect(own.shakes).toBe(1);
+    expect(own.pitch).toBeLessThan(pitch(boom({ spill: undefined })).pitch - 0.2);
+  });
+
+  it("names the event once per victim with the number of bombs, over the popup of the knockout", () => {
+    const victim = (id: string, deaths: number, x: number) => ent(id, "player", { deaths, killer: deaths ? "k" : "", dead: deaths > 0 }, x, 300);
+    const bomb = (id: string, owner: string, x: number) => ({ ...spill({ owner }, x, 300), id });
+    onSnapshot(
+      { round: roundEnt(), a: victim("a", 0, 300), b: victim("b", 0, 340) },
+      { round: roundEnt(), a: victim("a", 1, 300), b: victim("b", 1, 340), s1: bomb("s1", "a", 300), s2: bomb("s2", "a", 260), s3: bomb("s3", "b", 340) },
+      mockFx(9900),
+    );
+    const texts = (time: number) => {
+      const c = badgeCtx();
+      drawOverlay(c.ctx, mockFx(time));
+      return c.texts;
+    };
+    const now = texts(9900);
+    const spills = now.filter((t) => t.s.startsWith("SPILL"));
+    expect(spills.map((t) => [t.s, t.style]).sort()).toEqual([["SPILL +1", playerColor("b")], ["SPILL +2", playerColor("a")]]);
+    expect(Math.abs(spills[0].y - spills[1].y)).toBeGreaterThanOrEqual(28); // neighbours do not cover each other
+    for (const t of spills) expect(Number(/(\d+)px/.exec(t.font)![1])).toBeGreaterThanOrEqual(26);
+    const ko = now.find((t) => t.s === "+1 player")!;
+    expect(ko.y - Math.max(...spills.map((t) => t.y))).toBeGreaterThanOrEqual(25);
+    const late = texts(9901.2).filter((t) => t.s === "SPILL +2");
+    expect(late).toHaveLength(1);
+    expect(late[0].alpha).toBeGreaterThan(0.6);
+    expect(late[0].y).toBeLessThan(spills.find((t) => t.s === "SPILL +2")!.y);
+    expect(texts(9902).some((t) => t.s.startsWith("SPILL"))).toBe(false);
+  });
+
+  it("names a spill in the top row under the bomb, clear of the timer and the sink countdown", () => {
+    onSnapshot({ round: roundEnt() }, { round: roundEnt(), s: spill({}, 300, 60) }, mockFx(9950));
+    for (const time of [9950, 9951.2]) {
+      const c = badgeCtx();
+      drawOverlay(c.ctx, mockFx(time));
+      const text = c.texts.find((t) => t.s === "SPILL +1")!;
+      expect(text.y).toBeGreaterThan(60 + 40);
+      expect(text.y).toBeLessThan(60 + 100);
+    }
   });
 });
