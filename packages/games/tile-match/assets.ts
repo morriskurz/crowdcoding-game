@@ -773,13 +773,15 @@ function drawMePanel(ctx: CanvasRenderingContext2D, fx: Fx, me: Entity, ranked: 
 
 function drawLegend(ctx: CanvasRenderingContext2D, fx: Fx, r: RoundData, narrow: boolean): void {
   const W = fx.camera.viewW, H = fx.camera.viewH;
-  const text = "3 of a colour touching = POP · completing it scores 3";
+  // On stream-sized screens a vote chip sits at the bottom left: a short text at the right edge stays clear of it.
+  const aside = !narrow && W < 1000;
+  const text = aside ? "3 of a colour touching = POP" : "3 of a colour touching = POP · completing it scores 3";
   ctx.font = `bold ${narrow ? 12 : 15}px Geist, system-ui, sans-serif`;
   const tw = ctx.measureText(text).width;
   const chips = r.colors * 30;
   const bw = Math.min(W - 16, tw + chips + 50);
   const bh = 40;
-  const bx = W / 2 - bw / 2, by = H - bh - 10;
+  const bx = aside ? W - bw - 8 : W / 2 - bw / 2, by = H - bh - 10;
   panel(ctx, bx, by, bw, bh, 0.7);
   for (let i = 0; i < r.colors; i++) drawTile(ctx, bx + 22 + i * 30, by + bh / 2, 11, COLORS[i], false, fx.time);
   ctx.textAlign = "left";
