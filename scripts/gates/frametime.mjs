@@ -6,7 +6,10 @@
 // instrument.js). Compared: p95 raw, and p95 divided by a fixed Canvas2D calibration workload run in
 // the same browser (normalizes a faster or slower runner). The gate fails if BOTH are more than 20 %
 // slower than the baseline: a real regression shows in both, runner speed only moves the raw one and
-// calibration noise only the normalized one. "no-baseline" when there is none for the scenario.
+// calibration noise only the normalized one.
+// The baseline is one recording on one runner, and a lucky one is up to 40 % faster than usual, calibration
+// or not. So a regression must also show against main's own run on the same machine, minutes earlier in the
+// same job ("before"), when there is one. "no-baseline" when there is none for the scenario.
 //
 // Run: node scripts/gates/frametime.mjs <after frames.json> [baseline.json]
 //      node scripts/gates/frametime.mjs --make-baseline <out.json> <sha> <frames.json>...
@@ -45,13 +48,22 @@ export function compare(after, baseline, maxSlowdown = MAX_SLOWDOWN) {
   };
 }
 
-export function frameTimeGate(afterFramesFile, baselineFile) {
+/** `compare` with the stored baseline; a fail stands only if `before` (same job, may be null) confirms it. */
+export function judgeFrameTime(after, baseline, before = null) {
+  const r = compare(after, baseline);
+  if (r.result !== "fail" || !before) return r;
+  const sameRun = compare(after, { sha: "before", scenarios: { [before.scenario]: before } });
+  return { ...r, result: sameRun.result === "pass" ? "pass" : "fail", sameRun: { result: sameRun.result, ratio: sameRun.ratio ?? null, before } };
+}
+
+export function frameTimeGate(afterFramesFile, baselineFile, beforeFramesFile = null) {
   const after = summarize(JSON.parse(fs.readFileSync(afterFramesFile, "utf8")));
   let baseline = null;
   if (baselineFile && fs.existsSync(baselineFile)) {
     try { baseline = JSON.parse(fs.readFileSync(baselineFile, "utf8")); } catch { baseline = null; }
   }
-  return compare(after, baseline);
+  const before = beforeFramesFile && fs.existsSync(beforeFramesFile) ? summarize(JSON.parse(fs.readFileSync(beforeFramesFile, "utf8"))) : null;
+  return judgeFrameTime(after, baseline, before);
 }
 
 export function makeBaseline(sha, framesFiles) {
