@@ -14,10 +14,12 @@ const EMBER_SECS = 0.35; // a torch holder drops an ember this often
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
 const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
-const STREAK_COLOR = "#ff5a1f"; // knockout streak: pips under the player and its popups
+const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player
+const STREAK_CORE = "#ff3b0a";
+const STREAK_TEXT = "#ffd23a"; // its popup
 const STREAK_LOST_COLOR = "#c98a84";
-const STREAK_PIP_R = 3.5;
-const STREAK_PIP_GAP = 9;
+const STREAK_PIP_R = 7;
+const STREAK_PIP_GAP = 17;
 const WATER_COLOR = "#1d5fa8";
 const WARN_COLOR = "#ff3d14";
 const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
@@ -55,6 +57,7 @@ let latest: Ents = {};
 interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; top?: boolean }
 const popups: Popup[] = []; // a `top` popup stays put, over the ghost markers and all other popups
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles and popups
+const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null;
 let flashStart = -Infinity;
@@ -500,29 +503,40 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
 
 /** Distance from the body's edge to the streak pips: clear of the facing notch and of whichever rings the player wears. */
 function streakDrop(d: Record<string, unknown>): number {
-  if (num(d.mult, 0) > 0) return 28; // under the ring's "x1.5" label
-  if (d.lead === true) return 16;
-  if (num(d.bonus, 0) > 0) return 14;
-  return 10;
+  if (num(d.mult, 0) > 0) return 32; // under the ring's "x1.5" label
+  if (d.lead === true) return 21;
+  if (num(d.bonus, 0) > 0) return 18;
+  return 13;
+}
+
+/** Where the streak popup stays: under the pips. Every other popup of a knockout starts above its player and rises, and
+ *  the timer panel covers what is above a player in the top rows. In the bottom row it ends at the arena's edge. */
+function streakPopupY(p: Entity, d: Record<string, unknown>): number {
+  return Math.min(p.y + p.r + streakDrop(d) + 22, ROWS * C - 10);
 }
 
 /** One hot pip under the player per cell of blast range earned by knockouts; all of them go with the next own knockout. */
-function drawStreakPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
+function markStreak(e: Entity, d: Record<string, unknown>): void {
   const n = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
-  if (n === 0) return;
-  const y = e.y + e.r + streakDrop(d);
-  ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = STREAK_COLOR;
+  if (n > 0) streakMarks.push({ x: e.x, y: e.y + e.r + streakDrop(d), n });
+}
+
+/** A row of `n` streak pips around the screen point (x, y), scaled by the camera's zoom. */
+function drawStreakPips(ctx: CanvasRenderingContext2D, x: number, y: number, n: number, zoom: number): void {
   ctx.strokeStyle = "#0b0e14";
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 3 * zoom;
   for (let i = 0; i < n; i++) {
+    const px = x + (i - (n - 1) / 2) * STREAK_PIP_GAP * zoom;
     ctx.beginPath();
-    ctx.arc(e.x + (i - (n - 1) / 2) * STREAK_PIP_GAP, y, STREAK_PIP_R, 0, Math.PI * 2);
+    ctx.arc(px, y, STREAK_PIP_R * zoom, 0, Math.PI * 2);
+    ctx.stroke(); // first: only its outer half stays, so the fill keeps its full size
+    ctx.fillStyle = STREAK_COLOR;
     ctx.fill();
-    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px, y, STREAK_PIP_R * 0.45 * zoom, 0, Math.PI * 2);
+    ctx.fillStyle = STREAK_CORE;
+    ctx.fill();
   }
-  ctx.restore();
 }
 
 /** Red target ring around the chain leader; a bright arc fills it clockwise until the survival bonus is paid. */
@@ -983,7 +997,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (d.torch === true) drawHeldTorch(ctx, e, fx);
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
   drawPips(ctx, e, d);
-  drawStreakPips(ctx, e, d);
+  markStreak(e, d);
   ctx.restore();
 }
 
@@ -1529,10 +1543,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (koUp) {
       popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
       if (mine) fx.sfx.play("coin");
-      // Between the chain popup (34) and the leader bounty (84).
       const cells = num(b.koRange, 0) - num(a.koRange, 0);
-      if (cells > 0) popup(p.x, p.y - 58, `BLAST +${cells} · BOMB READY`, STREAK_COLOR, fx, 1.6, 18, true);
-      else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, p.y - 58, "MAX BLAST · BOMB READY", STREAK_COLOR, fx, 1.6, 18, true);
+      if (cells > 0) popup(p.x, streakPopupY(p, b), `BLAST +${cells}`, STREAK_TEXT, fx, 2, 24, true, true);
+      else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, streakPopupY(p, b), "MAX BLAST", STREAK_TEXT, fx, 2, 24, true, true);
     }
     if (num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
       const bonus = num(b.bonus, 0);
@@ -1655,6 +1668,12 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
 
   for (let i = popups.length - 1; i >= 0; i--) if (fx.time - popups[i].t0 > (popups[i].life ?? 1.4)) popups.splice(i, 1);
+  ctx.globalAlpha = 1;
+  for (const m of streakMarks) {
+    const s = fx.camera.worldToScreen(m.x, m.y);
+    drawStreakPips(ctx, s.x, s.y, m.n, fx.camera.zoom);
+  }
+  streakMarks.length = 0;
   drawPopups(ctx, fx, false);
   // Over the other popups: the bombs of the armed ghosts, then "REVENGE!".
   ctx.globalAlpha = 1;

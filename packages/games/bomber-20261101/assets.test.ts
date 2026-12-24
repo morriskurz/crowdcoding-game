@@ -399,7 +399,7 @@ describe("chain torch on the players", () => {
     expect(y(bounty, "LEADER KO") - y(bounty, "TORCH x2")).toBeGreaterThanOrEqual(24);
     expect(bounty.sounds).toContain("powerup");
     const streak = ko({ bombs: 2, koRange: 1 }, 1160, "a");
-    expect(y(streak, "BOMB READY") - y(streak, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    expect(y(streak, "BLAST +1") - y(streak, "TORCH x2")).toBeGreaterThanOrEqual(24);
     expect(change({ a: player(to) }, { a: player(to) }, 1170).all).not.toContain("TORCH x2");
   });
 
@@ -1145,7 +1145,8 @@ describe("sliding bombs", () => {
 });
 
 describe("knockout streak", () => {
-  const HOT = "#ff5a1f";
+  const PIP = "#ffc21a";
+  const TEXT = "#ffd23a";
 
   /** Records texts and filled arcs of pip size with their place and colour. */
   function recCtx() {
@@ -1155,7 +1156,7 @@ describe("knockout streak", () => {
     const ctx: any = new Proxy({} as Record<string, unknown>, {
       get(t, prop) {
         if (prop === "arc") return (x: number, y: number, r: number) => { cur = { x, y, r }; };
-        if (prop === "fill") return () => { if (cur.r === 3.5 && t.fillStyle === HOT) pips.push({ x: cur.x, y: cur.y }); };
+        if (prop === "fill") return () => { if (cur.r === 7 && t.fillStyle === PIP) pips.push({ x: cur.x, y: cur.y }); };
         if (prop === "fillText") return (s: string, _x: number, y: number) => { texts.push({ s, y, style: String(t.fillStyle) }); };
         if (prop === "measureText") return () => ({ width: 50 });
         if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
@@ -1168,12 +1169,15 @@ describe("knockout streak", () => {
   function pips(data: Record<string, unknown>) {
     const c = recCtx();
     drawEntity(c.ctx, player(data), mockFx(1));
+    expect(c.pips).toHaveLength(0); // left to the overlay: bombs and blasts drawn after the player must not cover them
+    drawOverlay(c.ctx, mockFx(1));
     return c.pips;
   }
   /** Popups a spectator sees after player "a" went from one state to the next. */
-  function change(from: Record<string, unknown>, to: Record<string, unknown>, time: number, round = roundEnt()) {
+  function change(from: Record<string, unknown>, to: Record<string, unknown>, time: number, round = roundEnt(), at = 100, later = 0) {
     const fx = mockFx(time);
-    onSnapshot({ round: roundEnt(), a: player(from) }, { round, a: player(to) }, fx);
+    onSnapshot({ round: roundEnt(), a: ent("a", "player", from, 300, at) }, { round, a: ent("a", "player", to, 300, at) }, fx);
+    fx.time += later;
     const c = recCtx();
     drawOverlay(c.ctx, fx);
     return { texts: c.texts, all: c.texts.map((t) => t.s).join("|"), find: (part: string) => c.texts.find((t) => t.s.includes(part)) };
@@ -1185,7 +1189,7 @@ describe("knockout streak", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it("draws one pip per earned cell under a living player, none at 0 or on a ghost", () => {
-    expect(pips({ koRange: 2 })).toEqual([{ x: 95.5, y: 124 }, { x: 104.5, y: 124 }]);
+    expect(pips({ koRange: 2 })).toEqual([{ x: 91.5, y: 127 }, { x: 108.5, y: 127 }]);
     expect(pips({ koRange: 3 })).toHaveLength(3);
     expect(pips({ koRange: 0 })).toHaveLength(0);
     expect(pips({})).toHaveLength(0);
@@ -1195,27 +1199,39 @@ describe("knockout streak", () => {
 
   it("moves the pips out of the leader ring, the chain ring and the x1.5 label", () => {
     const y = (data: Record<string, unknown>) => pips({ koRange: 1, ...data })[0].y;
-    expect(y({ bonus: 20 })).toBeGreaterThan(y({}));
-    expect(y({ lead: true })).toBeGreaterThanOrEqual(100 + 14 + 11 + 4); // ring's outer edge plus the pip
-    expect(y({ lead: true, mult: 60 })).toBeGreaterThanOrEqual(100 + 14 + 16 + 6 + 4); // label's lower edge plus the pip
+    expect(y({})).toBeGreaterThanOrEqual(100 + 14 + 3 + 8.5); // notch plus the outlined pip
+    expect(y({ bonus: 20 })).toBeGreaterThanOrEqual(100 + 14 + 8.7 + 8.5);
+    expect(y({ lead: true })).toBeGreaterThanOrEqual(100 + 14 + 11 + 8.5); // ring's outer edge plus the pip
+    expect(y({ lead: true, mult: 60 })).toBeGreaterThanOrEqual(100 + 14 + 16 + 6 + 8.5); // label's lower edge plus the pip
   });
 
   it("pops up the earned cell for everyone, clear of the popups of the same moment", () => {
     const from = { ko: 0, koRange: 0, range: 2, bombs: 1, chainSeq: 0, bountySeq: 0 };
-    const hit = change(from, { ko: 1, koRange: 1, range: 3, bombs: 2, chainSeq: 1, chain: 3, bountySeq: 1 }, 6000);
-    const streak = hit.find("BLAST +1 · BOMB READY")!;
-    expect(streak.style).toBe(HOT);
-    expect(hit.find("+1 KO")!.y - streak.y).toBeGreaterThanOrEqual(24);
-    expect(hit.find("3 chain")!.y - streak.y).toBeGreaterThanOrEqual(24);
-    expect(streak.y - hit.find("LEADER KO")!.y).toBeGreaterThanOrEqual(24);
-    expect(change(from, { ...from, ko: 2, koRange: 2, range: 4 }, 6010).all).toContain("BLAST +2 · BOMB READY");
-    expect(change(from, from, 6020).all).not.toContain("BOMB READY");
+    const to = { ko: 1, koRange: 1, range: 3, bombs: 2, chainSeq: 1, chain: 3, bountySeq: 1, torchKoSeq: 1 };
+    const hit = change(from, to, 6000);
+    const streak = hit.find("BLAST +1")!;
+    expect(streak).toMatchObject({ s: "BLAST +1", style: TEXT });
+    // Below the player and its pips; the others start above the player and rise, so none ever crosses it.
+    expect(streak.y).toBeGreaterThanOrEqual(pips({ koRange: 1 })[0].y + 8.5 + 12);
+    for (const other of ["+1 KO", "3 chain", "LEADER KO", "TORCH x2"]) expect(streak.y - hit.find(other)!.y).toBeGreaterThanOrEqual(24);
+    expect(change(from, to, 6005, roundEnt(), 100, 1).find("BLAST +1")!.y).toBe(streak.y);
+    expect(change(from, { ...from, ko: 2, koRange: 2, range: 4 }, 6010).all).toContain("BLAST +2");
+    expect(change(from, from, 6020).all).not.toContain("BLAST");
+  });
+
+  it("keeps the popup of a scorer in the top row below the timer panel, and in the arena in the bottom row", () => {
+    const from = { ko: 0, koRange: 0, range: 2, bombs: 1 };
+    const y = (row: number, more: Record<string, unknown>, time: number) =>
+      change(from, { ko: 1, koRange: 1, range: 3, ...more }, time, roundEnt(), (row + 0.5) * config.cell, 1.5).find("BLAST +1")!.y;
+    const panelBottom = 8 + 58;
+    expect(y(1, {}, 6030) - 12).toBeGreaterThan(panelBottom);
+    expect(y(config.rows - 2, { mult: 60 }, 6040)).toBeLessThanOrEqual(config.rows * config.cell - 10);
   });
 
   it("says MAX BLAST when a knockout adds no more range", () => {
     const from = { ko: 3, koRange: 3, range: config.koRangeMax, bombs: 1 };
     const hit = change(from, { ...from, ko: 4, bombs: 2 }, 6100);
-    expect(hit.find("MAX BLAST · BOMB READY")?.style).toBe(HOT);
+    expect(hit.find("MAX BLAST")).toMatchObject({ s: "MAX BLAST", style: TEXT });
     expect(hit.all).not.toContain("BLAST +");
     expect(change(from, { ...from, bombs: 2 }, 6110).all).not.toContain("MAX BLAST");
     expect(change({ ...from, koRange: 2, range: 4 }, { ...from, ko: 4 }, 6120).all).not.toContain("MAX BLAST");
