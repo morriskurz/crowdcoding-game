@@ -7,5 +7,44 @@
     "An unclaimed tile detonates 15 s after it appeared in a cross reaching 2 tiles per arm that knocks players out, with a visible warning before it, and nobody scores for it",
     "Bots go for the tile, so captures happen in normal play"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A golden tile appears every 15 s, at least 4 tiles (counted in grid steps) from every living player, and stands out on the board",
+          "met": true,
+          "evidence": "after/shot-2: bright glowing gold plate at the upper left, absent in before/shot-2. rules.ts tickGoldSpawn/goldCells; tests 'after 4 s, then every 15 s' and 'on a safe, empty floor cell, far from every living player' (30 seeds) pass. It waits when no cell is far enough."
+        },
+        {
+          "text": "Standing on it for 1 s without leaving captures it, with visible progress; stepping off starts over",
+          "met": true,
+          "evidence": "after/video.mp4 at 10-11 s: bot9 steps on the tile, a white border fills around it, then the claim ring bursts. rules.ts claimGold; tests 'takes 15 ticks in a row' and 'starts over after stepping off' pass."
+        },
+        {
+          "text": "For 10 s after a capture the player's bombs reach 1 cell further and every bomb added to their chain counts twice; a golden look on the player shows it",
+          "met": true,
+          "evidence": "after/shot-3 and video at 11-12 s: bot9 wears a golden sun with sparkles. Tests 'lasts exactly 150 ticks of longer bombs' (+1 cell) and 'doubles each bomb of a new chain' pass."
+        },
+        {
+          "text": "An unclaimed tile detonates 15 s after it appeared in a cross reaching 2 tiles per arm that knocks players out, with a visible warning before it, and nobody scores for it",
+          "met": true,
+          "evidence": "Not in the 12 s clip. Tests 'comes exactly goldLifeTicks after the tile appeared, two cells each way, for nobody' and 'knocks out without a score for anybody' pass; drawGoldWarning paints the cross for the last 3 s, seen in the builder's staged m4.png (warning) and m3.png (golden blast)."
+        },
+        {
+          "text": "Bots go for the tile, so captures happen in normal play",
+          "met": true,
+          "evidence": "after/video.mp4: bot9 walks to the tile and claims it. Own simulation of 6 full rounds each: 4 bots claimed 62 of 72 tiles, 12 bots 59 of 70; 8 detonations each."
+        }
+      ],
+      "findings": [
+        "older: name labels of players standing close together stack or fade into each other and sit over bricks (bot3/bot0, bot7/bot8, same in the before shots); drawn by the name code in assets.ts"
+      ],
+      "packagesTree": "25e4bfa783dc4a42c1fdd34e03dab334a38c3f59+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T17:20:22.301Z"
+    }
+  ]
 }
