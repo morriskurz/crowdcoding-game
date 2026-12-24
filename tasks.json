@@ -54,5 +54,16 @@
         "minutes": 5.1
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: level announcement moves above the centre and turns see-through so it hides no player or bomb + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 10,
+    "done": false
   }
 ]
