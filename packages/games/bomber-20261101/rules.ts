@@ -15,7 +15,8 @@
 // one cell further away. Shoved into the sea they drown: a knockout for the chain's owner, whose chain grows by 1.
 // Chain leader: the player with the longest chain (at least 1; a tie never steals the lead). Whoever knocks the
 // leader out gets 5 flat points and doubled knockout points for 10 s. Any knockout costs the leader their chain,
-// and so the lead. Every 45 s as leader without a knockout is worth 2 points.
+// and so the lead; a rival who scores it adds half of that chain (at least 1) to their own.
+// Every 45 s as leader without a knockout is worth 2 points.
 // Chain torch: a chain leaves a torch on the cell of its first bomb for 6 s (at most 3 lie on the field at once).
 // Whoever grabs it holds the maximum of bombs at once and carries the lit torch, also through a knockout.
 // Nobody can take a torch while a blast burns on its cell. The holder's next knockout of a rival uses the torch up:
@@ -78,6 +79,8 @@ export interface PlayerData {
   leadTicks: number; // ticks as leader since taking the lead or since the last un-hit bonus (0 = not leading)
   hunt: number; // ticks of the leader-hunt score multiplier left (0 = none)
   bountySeq: number; // increments each time this player collects the leader bounty (client popup trigger)
+  stealSeq: number; // increments each time this player steals chain from the leader (client popup trigger)
+  steal: number; // chain length stolen the last time (0 = never)
   unhitSeq: number; // increments each time this player earns the un-hit bonus (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
   drowned: boolean; // the last knockout was the sea (sinking ring or shove), not a blast (cleared on respawn)
@@ -1007,6 +1010,10 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
       k.data.score += config.leaderBountyPoints;
       k.data.hunt = config.leaderHuntTicks;
       k.data.bountySeq++;
+      // Also after the score line, and before the reset below and the torch, which doubles the stolen part too.
+      k.data.steal = Math.max(1, Math.floor(d.chain / 2));
+      k.data.stealSeq++;
+      recordChain(k.data, k.data.chain + k.data.steal);
     }
     // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
     k.data.bombs = config.maxBombsHeld;
@@ -1315,7 +1322,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, stealSeq: 0, steal: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {

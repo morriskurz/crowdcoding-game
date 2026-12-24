@@ -1533,7 +1533,7 @@ describe("chain torch", () => {
     tick(w);
     expect(pl(w, "b").data.lead).toBe(true);
     expect(hit(w, "b", "a")).toBe(2 + config.leaderBountyPoints);
-    expect([d.chain, d.lead]).toEqual([2, true]);
+    expect([d.chain, d.lead]).toEqual([10, true]); // (1 + half of 9) doubled
     expect([pl(w, "b").data.chain, pl(w, "b").data.chainCx, pl(w, "b").data.chainCy]).toEqual([0, -1, -1]);
   });
 
@@ -2050,7 +2050,44 @@ describe("chain leader", () => {
     expect(c.score).toBeCloseTo(1.2 * config.chainMultFactor + leaderBountyPoints, 9);
     expect([c.ko, c.hunt, c.bountySeq]).toEqual([1, leaderHuntTicks, 1]);
     expect([a.chain, a.bonus, a.lead, a.leadTicks]).toEqual([0, 0, false, 0]);
-    expect(leaders(w)).toEqual(["b"]);
+    expect(leaders(w)).toEqual(["c"]); // the stolen 3 beat b's 2
+  });
+
+  it("knocking the leader out steals half of their chain, rounded down", () => {
+    const w = field({ a: 5, c: 1 });
+    Object.assign(data(w, "c"), { chainCx: 3, chainCy: 9 });
+    hit(w, "a", "c");
+    const c = data(w, "c");
+    expect([c.chain, c.steal, c.stealSeq, c.chainSeq, data(w, "a").chain]).toEqual([3, 2, 1, 1, 0]);
+    expect([c.chainCx, c.chainCy]).toEqual([3, 9]); // the killer's own origin stays
+    expect(c.mult).toBeGreaterThan(0); // a chain of 3 earns the multiplier...
+    expect(c.score).toBe(1 + leaderBountyPoints); // ...but not yet for this knockout
+    expect(leaders(w)).toEqual(["c"]);
+  });
+
+  it("steals at least 1 from a leader with a chain of 1", () => {
+    const w = field({ a: 1 });
+    hit(w, "a", "c");
+    expect([data(w, "c").chain, data(w, "c").steal, data(w, "c").stealSeq, data(w, "a").chain]).toEqual([1, 1, 1, 0]);
+  });
+
+  it("a torch doubles the chain including the stolen part", () => {
+    const w = field({ a: 5, c: 1 });
+    data(w, "c").torch = true;
+    hit(w, "a", "c");
+    expect([data(w, "c").chain, data(w, "c").steal]).toEqual([6, 2]);
+  });
+
+  it("a leader's own knockout and a non-leader's give nobody any chain", () => {
+    const own = field({ a: 5, c: 1 });
+    hit(own, "a", "a");
+    expect(["a", "b", "c", "d"].map((id) => data(own, id).chain)).toEqual([0, 0, 1, 0]);
+    const other = field({ a: 5, b: 4, c: 1 });
+    hit(other, "b", "c");
+    expect(["a", "b", "c", "d"].map((id) => data(other, id).chain)).toEqual([5, 4, 1, 0]);
+    for (const w of [own, other]) {
+      for (const p of bodies<PlayerData>(w, "player")) expect([p.data.steal, p.data.stealSeq]).toEqual([0, 0]);
+    }
   });
 
   it("shoving the leader into the sea pays the bounty too", () => {
@@ -2071,7 +2108,8 @@ describe("chain leader", () => {
     hit(w, "a", "c");
     const c = data(w, "c");
     const gain = (victim: string) => { const s = c.score; hit(w, victim, "c"); return c.score - s; };
-    expect(leaders(w)).toEqual([]);
+    expect(leaders(w)).toEqual(["c"]); // with the stolen chain
+    c.mult = 0; // that chain's multiplier: here only the hunt counts
     expect(gain("b")).toBe(leaderHuntFactor);
     expect([c.hunt, c.bountySeq]).toEqual([leaderHuntTicks - 1, 1]); // no second bounty
     Object.assign(c, { bonus: 20, mult: 2 });
@@ -2129,12 +2167,12 @@ describe("chain leader", () => {
   it("a new round starts without leader or hunt", () => {
     const w = field({ a: 6, b: 2 });
     hit(w, "a", "c");
-    expect([data(w, "b").lead, data(w, "c").hunt]).toEqual([true, leaderHuntTicks]);
+    expect([data(w, "c").lead, data(w, "c").hunt]).toEqual([true, leaderHuntTicks]);
     rd(w).ticksLeft = 1;
     tick(w, {}, 1 + config.resultsSeconds * config.tickHz);
     expect(rd(w).round).toBe(2);
     expect(leaders(w)).toEqual([]);
-    expect([data(w, "b").leadTicks, data(w, "c").hunt]).toEqual([0, 0]);
+    expect([data(w, "c").leadTicks, data(w, "c").hunt]).toEqual([0, 0]);
   });
 });
 
