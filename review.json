@@ -41,6 +41,39 @@
       ],
       "packagesTree": "9e8c051d09f3d8c68f2e4921b0f386c39c6e3c0e+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
       "at": "2026-12-24T01:58:20.391Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A knockout credited to a player raises that player's blast range by 1 cell, never past 5 cells through knockouts, and gives them the maximum of held bombs at once with no 20 s countdown left",
+          "met": true,
+          "evidence": "rules.ts knockOut sets bombs=maxBombsHeld, extraIn=0 and raises range only below koRangeMax=5; rules.test.ts 'refills the bombs at once' and 'never push the range past koRangeMax' pass (214/214 game tests)"
+        },
+        {
+          "text": "When that player is knocked out (blast or sea), the range earned from knockouts is taken away again; range from pickups stays",
+          "met": true,
+          "evidence": "rules.ts knockOut: range -= koRange, koRange = 0; passing tests for own knockout with pickup range, drowning and shove into the sea"
+        },
+        {
+          "text": "A self-knockout or a drowning without a knocker rewards nobody",
+          "met": true,
+          "evidence": "rules.ts rewards only a credited killer other than the victim; test 'a self-knockout rewards nobody' passes; a drowning without a knocker has no credited killer"
+        },
+        {
+          "text": "The scorer shows a popup naming the reward at the knockout and wears a visible streak marker (one pip per earned cell) until they die",
+          "met": true,
+          "evidence": "after/shot-3: two large yellow outlined 'BLAST +1' popups, one below crowned bot2 and one by the ghost scorer at top left; after/video at 11.9 s: a yellow pip with red core and dark outline sits under bot2"
+        }
+      ],
+      "findings": [
+        "Minor, not blocking: in packages/games/bomber-20261101/assets.ts the 'REVENGE!' popup and the BLAST popup crowd each other under a scorer in the bottom rows (after/shot-3) and hide bot2's pip for a moment."
+      ],
+      "packagesTree": "e51ee6b0ee40bdee1a25772888d12aaf87e108a4+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T02:04:36.819Z"
     }
   ]
 }
