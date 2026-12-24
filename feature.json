@@ -1,9 +1,9 @@
 {
-  "id": "48",
-  "spec": "When a brick breaks, it has a 20% chance to drop a shield pickup. A player who collects the shield is saved from one blast: the blast is absorbed and the shield is used up. A player can hold only one shield at a time, and an uncollected shield disappears after 10 seconds.",
+  "id": "49",
+  "spec": "at most one floating text is on the whole screen at any moment, for at most 1.5 seconds; the most important event wins, the others only keep their sound and their effect on the board. Status countdowns move out of the middle of the field into the one line under the round timer, one at a time. No text ever covers a player, a bomb or another text, for all players",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/48-bomber-20261101",
+  "branch": "f/49-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-24T10:19:45.977Z"
+  "updatedAt": "2026-12-24T11:33:47.532Z"
 }

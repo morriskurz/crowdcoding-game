@@ -59,10 +59,6 @@ export const config = {
   reactorMaxRange: 6, // it never grows past this
   reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
 
-  // Chain badge
-  chainBadgeSecs: 3, // seconds the white chain-count number stays over the cell of a chain's first bomb
-  chainBadgePx: 32, // px font size of that number
-
   // Chain leader (red ring)
   leaderBountyPoints: 5, // extra score for the player who knocks out the chain leader
   leaderHuntFactor: 2, // knockout score factor for that knocker while the hunt multiplier runs
@@ -93,9 +89,6 @@ export const config = {
   pressureFuseStepSeconds: 0.25, // fuse lost per further level
   pressureFuseMinSeconds: 0.5, // fuse never gets shorter than this
   pressureRangeStep: 1, // extra blast cells per level above 1 (level 1 adds none)
-  pressureTimerPx: 96, // font size of the centre-screen timer digits
-  pressureTimerAlpha: 0.28, // opacity of the centre-screen timer (see-through so play stays visible)
-  pressureFlashSeconds: 1.5, // how long the centre timer shows the "new level" announcement at full opacity
 
   // Round loop
   roundSeconds: 180,

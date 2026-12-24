@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureTimer, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale } from "./assets.js";
+import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -19,7 +20,7 @@ function mockFx(time: number) {
     time,
     me: "",
     names: {},
-    camera: { shake() {}, viewW: 800, viewH: 600, zoom: 1, worldToScreen: (x: number, y: number) => ({ x, y }) },
+    camera: { shake() {}, viewW: 800, viewH: 1000, zoom: 1, worldToScreen: (x: number, y: number) => ({ x, y }) },
     particles: { emit: vi.fn() },
     sfx: { play: vi.fn() },
   } as any;
@@ -50,7 +51,7 @@ function scenario(n: number, chain: number): { prev: Ents; next: Ents } {
   return { prev, next };
 }
 
-const fullFlash = (fills: number[][]) => fills.some((a) => a[0] === 0 && a[1] === 0 && a[2] === 800 && a[3] === 600);
+const fullFlash = (fills: number[][]) => fills.some((a) => a[0] === 0 && a[1] === 0 && a[2] === 800 && a[3] === 1000);
 
 /** Records every text with its place, font, fill and alpha. */
 function badgeCtx() {
@@ -66,69 +67,6 @@ function badgeCtx() {
   });
   return { ctx, texts };
 }
-
-describe("chain badge", () => {
-  const later = () => ent("round", "round", { phase: "play", round: 2 });
-  /** Player "a" finishes chain number `seq` of `chain` bombs that started on cell (cx, cy). */
-  function finish(time: number, chain: number, cx: number, cy: number, seq = 1, round = roundEnt()) {
-    const a = (chainSeq: number) => ent("a", "player", { chainSeq, chain, chainCx: cx, chainCy: cy }, 300, 300);
-    onSnapshot({ round: roundEnt(), a: a(seq - 1) }, { round, a: a(seq) }, mockFx(time));
-  }
-  /** The big numbers on screen at `time`. */
-  function badges(time: number) {
-    const c = badgeCtx();
-    drawOverlay(c.ctx, mockFx(time));
-    return c.texts.filter((t) => t.font.includes("32px"));
-  }
-
-  it("shows the count in white on the centre of the first bomb's cell for 3 s, without moving", () => {
-    finish(7000, 4, 6, 3);
-    const at = { s: "4", x: 6.5 * config.cell, y: 3.5 * config.cell, style: "#ffffff" };
-    expect(badges(7000)).toEqual([expect.objectContaining({ ...at, alpha: 1 })]);
-    expect(badges(7002.5)).toEqual([expect.objectContaining({ ...at, alpha: 1 })]);
-    const fading = badges(7002.9);
-    expect(fading).toEqual([expect.objectContaining(at)]);
-    expect(fading[0].alpha).toBeLessThan(0.5);
-    expect(badges(7003.1)).toHaveLength(0);
-  });
-
-  it("replaces the number of the same cell and restarts its time, and keeps other cells", () => {
-    finish(7100, 4, 6, 3);
-    finish(7102, 8, 6, 3, 2);
-    finish(7102, 2, 1, 1, 3);
-    expect(badges(7104).map((t) => t.s)).toEqual(["8", "2"]);
-    expect(badges(7105.1)).toHaveLength(0);
-  });
-
-  it("shows no number for a lone bomb, only for a chain of 2 or more", () => {
-    finish(7150, 1, 6, 3);
-    expect(badges(7150)).toHaveLength(0);
-    finish(7151, 2, 6, 3, 2);
-    expect(badges(7151).map((t) => t.s)).toEqual(["2"]);
-    finish(7152, 1, 6, 3, 3); // a lone bomb on that cell leaves no old number behind
-    expect(badges(7152)).toHaveLength(0);
-  });
-
-  it("shows none without an origin, across a round reset, or when no chain finished", () => {
-    finish(7200, 4, -1, -1);
-    finish(7200, 4, 6, 3, 1, later());
-    const a = ent("a", "player", { chainSeq: 2, chain: 4, chainCx: 6, chainCy: 3 });
-    onSnapshot({ round: roundEnt(), a }, { round: roundEnt(), a }, mockFx(7200));
-    expect(badges(7200)).toHaveLength(0);
-  });
-
-  it("shows no number for a single bomb", () => {
-    finish(7250, 1, 6, 3);
-    expect(badges(7250)).toHaveLength(0);
-  });
-
-  it("clears the numbers when the next round starts", () => {
-    finish(7300, 4, 6, 3);
-    expect(badges(7300)).toHaveLength(1);
-    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: later() }, mockFx(7301));
-    expect(badges(7301)).toHaveLength(0);
-  });
-});
 
 describe("removed chain visuals", () => {
   it("draws no expanding ring around a fresh bomb and no crown", () => {
@@ -153,7 +91,7 @@ describe("removed chain visuals", () => {
 });
 
 describe("chain KO effects", () => {
-  it("adds no gold sparkles, CHAIN KO! or chain-count popup to a chain knockout", () => {
+  it("adds no gold sparkles, CHAIN KO! or second text to a chain knockout", () => {
     const fx = mockFx(10);
     const { prev, next } = scenario(1, 6);
     Object.assign(prev.k.data, { chainSeq: 0 });
@@ -164,9 +102,8 @@ describe("chain KO effects", () => {
     const texts = badgeCtx();
     drawOverlay(texts.ctx, fx);
     const all = texts.texts.map((t) => t.s);
-    expect(all).toContain("+1 player");
-    expect(all).toContain("6");
-    expect(all.join("|")).not.toMatch(/CHAIN KO|\d chain/);
+    expect(all).toContain("CHAIN x6");
+    expect(all.join("|")).not.toMatch(/KO|\d chain/);
   });
 
   it("flashes the whole screen briefly after 5 chained KOs in one snapshot", () => {
@@ -231,17 +168,19 @@ describe("speed pickup", () => {
   function recCtx() {
     const texts: string[] = [];
     const strokes: string[] = [];
+    const rects: { style: string; w: number; h: number }[] = [];
     const state: Record<string, unknown> = {};
     const ctx: any = new Proxy(state, {
       get(t, prop) {
         if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "fillRect") return (_x: number, _y: number, w: number, h: number) => { rects.push({ style: String(t.fillStyle), w, h }); };
         if (prop === "stroke") return () => { strokes.push(String(t.strokeStyle)); };
         if (prop === "measureText") return () => ({ width: 50 });
         if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
         return () => undefined;
       },
     });
-    return { ctx, texts, strokes };
+    return { ctx, texts, strokes, rects };
   }
 
   /** Popups on screen and the fx mock after "a" (the local player) took a pickup of this type. */
@@ -271,7 +210,8 @@ describe("speed pickup", () => {
     const blast = recCtx();
     drawEntity(blast.ctx, pickup("blast+1"), mockFx(1));
     expect(blast.strokes).toEqual(["#ffcf5a"]);
-    expect(blast.texts).toEqual(["+1"]);
+    expect(blast.texts).toEqual([]); // its plus is a shape: a white upright and a white crossbar
+    expect(blast.rects.filter((r) => r.style === "#ffffff").map((r) => r.w > r.h)).toEqual([true, false]);
   });
 
   it("draws an aura and streaks on a boosted living player only", () => {
@@ -529,122 +469,673 @@ describe("bomb pips", () => {
     expect(dy({})).toBeLessThan(-2 * 4.2);
     expect(dy({ lead: true })).toBeLessThan(dy({}) - 8);
     expect(dy({ crown: 75 })).toBe(dy({})); // the crown is gone, so is its room
-    expect(dy({ dead: true })).toBe(-2);
+    expect(dy({ dead: true })).toBeGreaterThan(dy({})); // a ghost has no pips
+    expect(-6 + dy({ dead: true })).toBeLessThan(-9); // but the name stays clear of its head
   });
 
-  it("pops up +1 BOMB only when a known player earns one in the same round", () => {
-    const texts = (prev: Ents, next: Ents, time: number): string[] => {
-      const fx = mockFx(time);
-      onSnapshot(prev, next, fx);
-      const seen: string[] = [];
-      const ctx: any = new Proxy({}, {
-        get(_t, prop) {
-          if (prop === "fillText") return (s: string) => { seen.push(s); };
-          if (prop === "measureText") return () => ({ width: 50 });
-          return () => undefined;
-        },
-        set() { return true; },
-      });
-      drawOverlay(ctx, fx);
-      return seen;
-    };
-    const a = (bombs: number) => ent("a", "player", { bombs });
-    const later = ent("round", "round", { phase: "play", round: 2 });
-    expect(texts({ round: roundEnt(), a: a(1) }, { round: roundEnt(), a: a(2) }, 1000)).toContain("+1 BOMB");
-    expect(texts({ round: roundEnt(), a: a(2) }, { round: roundEnt(), a: a(2) }, 1010)).not.toContain("+1 BOMB");
-    expect(texts({ round: roundEnt() }, { round: roundEnt(), a: a(2) }, 1020)).not.toContain("+1 BOMB");
-    expect(texts({ round: roundEnt(), a: a(1) }, { round: later, a: a(2) }, 1030)).not.toContain("+1 BOMB");
-  });
 });
 
-describe("popups where a lot happens at once", () => {
-  /** "+N KO" popups on screen after knockouts at the given times, all at (or `dx`, `dy` apart from) the same spot. */
-  function shown(times: number[], at: number, dx = 0, dy = 0, y = 300, zoom = 1): string[] {
-    const texts: string[] = [];
-    const zoomed = (time: number) => { const fx = mockFx(time); fx.camera.zoom = zoom; return fx; };
-    const ctx: any = new Proxy({} as Record<string, unknown>, {
-      get(t, prop) {
-        if (prop === "fillText") return (s: string) => { if (/^\+\d+ KO$/.test(s) && t.fillStyle === "#ffd54a") texts.push(s); };
-        if (prop === "measureText") return () => ({ width: 50 });
+describe("HUD layout", () => {
+  const SCREENS = [[390, 844], [360, 640], [800, 600], [1024, 768], [1280, 720], [1920, 1080], [844, 390], [853, 480], [688, 387], [768, 1024], [600, 600]];
+
+  /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
+  function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}) {
+    const boxes: Box[] = [], texts: { s: string; x: number; y: number }[] = [];
+    let pts: number[][] = [];
+    const t: Record<string, unknown> = {};
+    const ctx: any = new Proxy(t, {
+      get(_t, prop) {
+        if (prop === "beginPath") return () => { pts = []; };
+        if (prop === "moveTo") return (x: number, y: number) => { pts.push([x, y]); };
+        if (prop === "arcTo") return (x: number, y: number, x2: number, y2: number) => { pts.push([x, y], [x2, y2]); };
+        if (prop === "fill") return () => {
+          if (!String(t.fillStyle).startsWith("rgba(13,14,18,")) return; // the kit's panel colour
+          const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+          boxes.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+        };
+        if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x, y }); };
+        if (prop === "measureText") return (s: string) => ({ width: s.length * Number(/(\d+)px/.exec(String(t.font))?.[1]) * 0.6 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
         return () => undefined;
       },
     });
-    // A new round clears what earlier tests left.
-    const round = (phase: string) => ent("round", "round", { phase, round: 1, ticksLeft: 900 });
-    onSnapshot({ round: round("results") }, { round: round("play") }, mockFx(times[0]));
-    times.forEach((t, i) => {
-      const id = `c${i}`;
-      onSnapshot({ [id]: ent(id, "player", { ko: 0 }, 300 + i * dx, y + i * dy) }, { [id]: ent(id, "player", { ko: i + 1 }, 300 + i * dx, y + i * dy) }, mockFx(t));
-      drawOverlay(ctx, zoomed(t));
-    });
-    texts.length = 0;
-    drawOverlay(ctx, zoomed(at));
-    return texts.sort();
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
+    const fx = mockFx(100);
+    const camera = new Camera().resize(W, H);
+    Object.assign(fx, { camera, me, names: Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [`p${i}`, `Player number ${i}`])) });
+    const round = roundEnt();
+    Object.assign(round.data as object, { ticksLeft: 900, sunk: 0, sinkIn: 300, ...over });
+    const players = [1, 2, 3, 4, 5, 6, 7].map((i) => [`p${i}`, ent(`p${i}`, "player", { score: 100 - i, ...(`p${i}` === me ? mine : {}) })]);
+    onSnapshot(null, { round, ...Object.fromEntries(players) }, fx);
+    drawBackground(ctx, fx); // sets the zoom and bounds the camera uses from the next frame on
+    camera.follow(60, 60, true).update(0.016);
+    boxes.length = texts.length = 0;
+    drawOverlay(ctx, fx);
+    vi.unstubAllGlobals();
+    const a = camera.worldToScreen(0, 0), b = camera.worldToScreen(config.cols * config.cell, config.rows * config.cell);
+    return { arena: { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }, boxes, texts };
   }
+  const hit = (a: Box, b: Box) => a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01 && a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01;
 
-  it("lets a new popup replace an older one it would cover, and keeps those further away", () => {
-    expect(shown([5000, 5000.2], 5000.3)).toEqual(["+2 KO"]);
-    expect(shown([5010, 5010.2], 5010.3, 120)).toEqual(["+1 KO", "+2 KO"]);
-  });
-
-  it("keeps one text per spot, the newest, also when both come at the same moment", () => {
-    expect(shown([5015, 5015], 5015.1)).toEqual(["+2 KO"]);
-    expect(shown([5016, 5016], 5016.1, 1.4 * config.cell)).toEqual(["+2 KO"]);
-    expect(shown([5017, 5017], 5017.1, 3 * config.cell)).toEqual(["+1 KO", "+2 KO"]);
-  });
-
-  it("never stacks a crowd of popups into a tower", () => {
-    expect(shown(Array.from({ length: 15 }, () => 5020), 5020.1)).toEqual(["+15 KO"]);
-    expect(shown([5030], 5030.1)).toHaveLength(1);
-  });
-
-  // Froze the stream on 2026-12-24: rounding put a popup back under the same neighbour forever.
-  it("always finishes placing popups, whatever the rounding of their positions", () => {
-    for (let i = 0; i < 1500; i++) {
-      const t = 5040 + i * 3.37; // near the top edge and zoomed out, as on the stream: that is where the rounding shows
-      expect(shown([t, t, t], t + 0.007 * (i % 90), 0, -(i % 97) * 0.21, (i % 31) - 10, 0.7115384615384616).length).toBeGreaterThan(0);
+  it("keeps the whole arena on screen and the timer and scoreboard off it and off each other", () => {
+    for (const [W, H] of SCREENS) for (const phase of ["play", "results"]) {
+      const { arena, boxes, texts } = frame(W, H, { phase });
+      const where = `${W}x${H} ${phase}`;
+      const l = hudLayout(W, H);
+      expect(texts.map((t) => t.s), where).toContain("SCORE");
+      for (const k of ["x", "y", "w", "h"] as const) expect(arena[k], where).toBeCloseTo(l.arena[k], 3);
+      expect(boxes, where).toHaveLength(2);
+      expect(boxes[0].h, where).toBeCloseTo(53, 0); // the timer
+      for (const b of [arena, ...boxes]) {
+        expect(b.x, where).toBeGreaterThanOrEqual(0);
+        expect(b.y, where).toBeGreaterThanOrEqual(0);
+        expect(b.x + b.w, where).toBeLessThanOrEqual(W);
+        expect(b.y + b.h, where).toBeLessThanOrEqual(H);
+      }
+      boxes.forEach((b, i) => {
+        expect(hit(b, arena), `${where} panel ${i} over the arena`).toBe(false);
+        for (const o of boxes.slice(i + 1)) expect(hit(b, o), `${where} panel ${i} over another`).toBe(false);
+      });
     }
+  });
+
+  const STATUS = /next round|revenge bomb|back in|ring sinks|KO x|SPEED|fuses in|reactor in|^score \d|^round \d/i;
+  it("writes nothing over the arena and exactly one status line, in the timer panel, on every screen", () => {
+    const pressure = { level: 0, fuse: 45, nextIn: 400, ticksLeft: 1500, reactorIn: 200 };
+    const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["Reactor in 14s", pressure, {}],
+      ["RING SINKS 3", { ...pressure, sinkIn: 45 }, {}],
+      ["SHORT FUSES IN 9", { ...pressure, nextIn: 135 }, {}],
+      ["REVENGE BOMB · 3", { ...pressure, sinkIn: 45 }, { dead: true, respawn: 45, revenge: 45, killer: "p2" }],
+      ["BACK IN 2", { ...pressure, sinkIn: 45 }, { dead: true, respawn: 30, revenge: 0, killer: "p2" }],
+      ["Next round in 5", { phase: "results", ticksLeft: 75, winner: "p1" }, {}],
+      ["Next round in 5", { phase: "results", ticksLeft: 75, winner: "p2" }, { dead: true, respawn: 30, revenge: 30 }],
+    ];
+    for (const [W, H] of SCREENS) for (const [want, over, mine] of cases) {
+      const { texts } = frame(W, H, over, "p1", mine);
+      const where = `${W}x${H} ${want}`;
+      const { arena: a, timer } = hudLayout(W, H);
+      expect(texts.length, where).toBeGreaterThan(3);
+      expect(texts.filter((t) => t.x > a.x && t.x < a.x + a.w && t.y > a.y && t.y < a.y + a.h).map((t) => t.s), where).toEqual([]);
+      const status = texts.filter((t) => STATUS.test(t.s));
+      expect(status, where).toHaveLength(1);
+      expect(status[0].s, where).toContain(want); // whole, never cut off before its seconds
+      expect(status[0].y, where).toBe(timer.y + 41);
+    }
+  });
+
+  it("keeps the scoreboard in the results, with more rows where a column has the room", () => {
+    const { texts } = frame(1280, 720, { phase: "results", ticksLeft: 75, winner: "p1" });
+    expect(texts.map((t) => t.s)).toContain("RESULTS");
+    const rows = (W: number, H: number) => frame(W, H, { phase: "results", ticksLeft: 75 }).texts.filter((t) => /^(?:\d\. )?Pla/.test(t.s)).length;
+    expect([rows(1280, 720), rows(390, 844)]).toEqual([7, 3]);
+  });
+
+  it("uses the mode with the larger arena and stays clear of the host's status line and Watch button", () => {
+    const mode = (W: number, H: number) => hudLayout(W, H).mode;
+    expect([mode(390, 844), mode(360, 640), mode(768, 1024)]).toEqual(["stack", "stack", "stack"]);
+    expect([mode(800, 600), mode(1024, 768), mode(1280, 720), mode(844, 390)]).toEqual(["column", "column", "column", "column"]);
+    expect(hudLayout(390, 844).timer.y).toBe(62);
+    expect(hudLayout(800, 600).timer.y).toBe(30); // the status line's text ends at y 24
+    expect(hudLayout(2560, 1080).timer.y).toBe(8); // the column is far right of it
+  });
+
+  it("always shows the local player's own row, with the rank when it is further down", () => {
+    const rows = (W: number, H: number, me: string) => frame(W, H, {}, me).texts.map((t) => /^(?:\d\. )?Pla/.exec(t.s) && t.s).filter(Boolean) as string[];
+    expect(rows(1280, 720, "p7")).toHaveLength(5);
+    expect(rows(1280, 720, "p7")[4]).toMatch(/^7\. Pla/);
+    expect(rows(1280, 720, "p5").join()).not.toMatch(/\d\. /);
+    expect(rows(390, 844, "p4")).toHaveLength(3);
+    expect(rows(390, 844, "p4")[2]).toMatch(/^4\. Pla/);
+    expect(rows(390, 844, "p3").join()).not.toMatch(/\d\. /);
+    expect(rows(390, 844, "").join()).not.toMatch(/\d\. /); // spectators
   });
 });
 
-describe("wide screens", () => {
-  const wideFx = (time: number) => {
-    const fx = mockFx(time);
-    const zoom = 464 / (config.rows * config.cell);
-    Object.assign(fx, { names: { k: "Kim", v0: "Vic", v1: "Val" } });
-    Object.assign(fx.camera, { viewW: 853, viewH: 480, zoom, shakeX: 0, worldToScreen: (x: number, y: number) => ({ x: 262 + x * zoom, y: 8 + y * zoom }) });
-    return fx;
-  };
-  /** Texts on screen after two knockouts at once by the hunter of the chain leader, with a stolen chain. */
-  function frame(time: number, at = time) {
-    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, wideFx(time));
-    const { prev, next } = scenario(2, 6);
-    Object.assign(prev.k.data as object, { koRange: 0, chainSeq: 0, bountySeq: 0, stealSeq: 0 });
-    Object.assign(next.k.data as object, { koRange: 1, chainSeq: 1, chainCx: 5, chainCy: 5, bountySeq: 1, stealSeq: 1, steal: 2 });
-    const pressure = { level: 1, fuse: 30, nextIn: 300, ticksLeft: 1350 };
-    Object.assign(next.round.data as object, pressure);
-    onSnapshot(prev, next, wideFx(time));
-    const c = badgeCtx();
-    drawOverlay(c.ctx, wideFx(at));
-    const px = (f: string) => Number(/(\d+)px/.exec(f)![1]);
-    return { column: c.texts.filter((t) => t.x < 262).map((t) => t.s), large: c.texts.filter((t) => t.x >= 262 && px(t.font) >= 20).map((t) => t.s) };
-  }
+describe("status line", () => {
+  const T = config.tickHz;
+  const info = { score: 12.5, rank: 3, players: 9, reactor: false };
+  const calm = { phase: "play" as const, round: 4, ticksLeft: 2000, sunk: 0, sinkIn: 0, level: 0, nextIn: 0, reactorIn: 0 };
+  const text = (rd: Record<string, unknown>, me?: Record<string, unknown>, over = {}) => statusLine({ ...calm, ...rd }, me, { ...info, ...over }).text;
 
-  // Their times lie ahead of the other tests': a new round clears what is left.
-  afterEach(() => { onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, wideFx(12300)); });
-
-  it("keeps one large popup on the field and lists the events in the column", () => {
-    const { column, large } = frame(12000);
-    expect(large.filter((t) => t !== "6")).toEqual(["+2 CHAIN STOLEN"]);
-    expect(large).toContain("6"); // the chain's number is not a popup
-    for (const line of ["Kim", "KO x2", `LEADER KO +${config.leaderBountyPoints}`, "STOLE CHAIN +2"]) expect(column).toContain(line);
-    expect(frame(12100, 12107).column).not.toContain("KO x2"); // gone after a while
+  it("shows the most urgent thing first: each beats everything below it", () => {
+    // From the least to the most urgent, each added to what is already going on.
+    const steps: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ["Score 12 · #3 of 9", {}, {}],
+      ["Reactor in 20s", { reactorIn: 20 * T }, {}],
+      ["SHORT FUSES IN 10", { nextIn: 10 * T }, {}],
+      ["SPEED 5.5s", {}, { boost: 5.5 * T }],
+      ["KO x2 · 7s", {}, { hunt: 7 * T }],
+      ["RING SINKS 3", { sinkIn: config.sinkWarnTicks }, {}],
+      ["BACK IN 2", {}, { dead: true, respawn: 2 * T }],
+      ["DROP REVENGE BOMB · 2", {}, { revenge: 2 * T }],
+      ["Next round in 5", { phase: "results", ticksLeft: 5 * T }, {}],
+    ];
+    const rd = {}, me = {};
+    for (const [want, r, m] of steps) expect(text(Object.assign(rd, r), Object.assign(me, m))).toBe(want);
   });
 
-  it("counts down to shorter fuses in the column, not on the field", () => {
-    const { column, large } = frame(12200);
-    expect(column).toContain("FUSE 2.0s · NEXT 20");
-    expect(large.join("|")).not.toMatch(/FUSE|20|NEXT/);
+  it("shows the sooner of the calm countdowns, and none that would only end after the round", () => {
+    expect(text({ sinkIn: 300, nextIn: 400, reactorIn: 350 }, {})).toBe("Ring sinks in 20s");
+    expect(text({ sinkIn: 300, nextIn: 200, reactorIn: 350 }, {})).toBe("Short fuses in 14s");
+    expect(text({ sinkIn: 300, nextIn: 200, level: 2 }, {})).toBe("Shorter fuses in 14s");
+    expect(text({ nextIn: 60, level: 1 }, {})).toBe("SHORTER FUSES IN 4");
+    expect(text({ sinkIn: 300, reactorIn: 150 }, {})).toBe("Reactor in 10s");
+    expect(text({ sinkIn: 300, reactorIn: 150 }, {}, { reactor: true })).toBe("Ring sinks in 20s");
+    expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("Score 12 · #3 of 9");
+    expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("Score 12 · #3 of 9");
+  });
+
+  it("tells spectators the round, and marks what is urgent", () => {
+    expect(text({})).toBe("Round 4 · 9 bombers");
+    const urgent = (rd: Record<string, unknown>, me?: Record<string, unknown>) => statusLine({ ...calm, ...rd }, me, info).urgent;
+    expect([urgent({ sinkIn: 20 }), urgent({ nextIn: 20 }), urgent({}, { dead: true, revenge: 20 })]).toEqual([true, true, true]);
+    expect([urgent({}), urgent({ sinkIn: 300 }), urgent({}, { boost: 20 }), urgent({}, { dead: true })]).toEqual([false, false, false, false]);
+  });
+});
+
+describe("event text", () => {
+  const T = config.tickHz;
+  const NAMES = { k: "Kim", m: "Me", a: "Ada", b: "Bo", c: "Cy" };
+  type Change = (prev: Ents, next: Ents) => void;
+  const seq = (id: string, from: Record<string, unknown>, to: Record<string, unknown>): Change => (prev, next) => {
+    Object.assign(prev[id].data as object, from);
+    Object.assign(next[id].data as object, to);
+  };
+  const KO: Change = seq("b", { deaths: 0 }, { deaths: 1, killer: "k", dead: true });
+  /** Every event with its text, from the least to the most important. */
+  const EVENTS: Array<[string, Change]> = [
+    ["+1 BOMB", seq("m", { bombs: 1 }, { bombs: 2 })],
+    ["SPEED +30%", (prev, next) => {
+      prev.p1 = ent("p1", "pickup", { type: SPEED_PICKUP }, 300, 300);
+      seq("m", { boost: 0 }, { boost: 90 })(prev, next);
+    }],
+    ["REVENGE!", seq("a", { revengeSeq: 0 }, { revengeSeq: 1 })],
+    ["Kim +1 KO", KO],
+    ["SPILL +2", (_prev, next) => { for (const id of ["s1", "s2"]) next[id] = ent(id, "bomb", { type: SPILL_BOMB, owner: "b", rootOwner: "k", fuse: 4, fuseMax: 4 }, 380, 300); }],
+    ["CHAIN x4", seq("k", { chainSeq: 0 }, { chainSeq: 1, chain: 4, chainCx: 6, chainCy: 3 })],
+    ["+2 UNTOUCHED", seq("c", { unhitSeq: 0 }, { unhitSeq: 1 })],
+    ["FUSE 1.5s · BLAST +2", seq("round", { level: 2, fuse: 26 }, { level: 3, fuse: 22 })],
+    ["+3 CHAIN STOLEN", seq("k", { stealSeq: 0 }, { stealSeq: 1, steal: 3 })],
+    ["+5 LEADER KO!", seq("k", { bountySeq: 0 }, { bountySeq: 1 })],
+    ["Kim WINS!", seq("round", {}, { phase: "results", winner: "k" })],
+  ];
+  const event = (text: string) => EVENTS.find(([s]) => s === text)![1];
+  const FIELD = /BOMB$|^SPEED \+|^BLAST|^MAX|REVENGE!|KO|SPILL|CHAIN|UNTOUCHED|^FUSE|FUSES!|STOLEN|WINS|LOST|SPLASH/;
+
+  function at(time: number, me = "m") {
+    const fx = mockFx(time);
+    return Object.assign(fx, { me, names: NAMES });
+  }
+  /** One snapshot in which all these things happen, on top of what is running. */
+  function happen(time: number, changes: Change[], me = "m") {
+    const world = (): Ents => ({
+      round: roundEnt(), k: ent("k", "player", {}, 100, 100), m: ent("m", "player", {}, 300, 300),
+      a: ent("a", "player", {}, 420, 100), b: ent("b", "player", {}, 380, 300), c: ent("c", "player", {}, 100, 420),
+    });
+    const prev = world(), next = world(), fx = at(time, me);
+    for (const change of changes) change(prev, next);
+    onSnapshot(prev, next, fx);
+    return fx;
+  }
+  /** The event texts drawn at `time`. */
+  function shown(time: number) {
+    const texts: { s: string; x: number; y: number; style: string; alpha: number; px: number }[] = [];
+    const px = (t: Record<string, unknown>) => Number(/([\d.]+)px/.exec(String(t.font))?.[1]);
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "measureText") return (s: string) => ({ width: s.length * px(t) * 0.6 });
+        if (prop === "fillText") return (s: string, x: number, y: number) => { if (FIELD.test(s)) texts.push({ s, x, y, style: String(t.fillStyle), alpha: Number(t.globalAlpha), px: px(t) }); };
+        return () => undefined;
+      },
+    });
+    drawOverlay(ctx, at(time));
+    return texts;
+  }
+  const words = (time: number) => shown(time).map((t) => t.s);
+  /** A new round: an empty slot. */
+  const reset = (time: number) => onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, at(time));
+
+  it("shows one text for many events at once: the most important", () => {
+    EVENTS.forEach(([want], i) => {
+      const t = 20000 + i * 10;
+      reset(t);
+      happen(t, EVENTS.slice(0, i + 1).map(([, change]) => change));
+      expect(words(t + 0.5), want).toEqual([want]);
+      reset(t + 1);
+      happen(t + 1, [event(want)]); // and each of them alone
+      expect(words(t + 1.5), want).toEqual([want]);
+    });
+  });
+
+  it("never replaces a text by one of the same or a lower rank, and at once by a higher one, with a fresh time", () => {
+    reset(20200);
+    happen(20200, [KO]);
+    happen(20200.3, [seq("a", { deaths: 0 }, { deaths: 1, killer: "c" })]);
+    happen(20200.6, [event("REVENGE!"), event("SPEED +30%")]);
+    expect(words(20200.7)).toEqual(["Kim +1 KO"]);
+    happen(20201.2, [event("+5 LEADER KO!")]);
+    expect(words(20201.2)).toEqual(["+5 LEADER KO!"]);
+    expect(words(20202.6)).toEqual(["+5 LEADER KO!"]);
+    expect(words(20202.8)).toEqual([]);
+  });
+
+  it("never shows a dropped or replaced event later, and nothing after 1.5 s", () => {
+    reset(20210);
+    happen(20210, EVENTS.map(([, change]) => change));
+    for (let i = 0; i < 40; i++) expect(words(20210 + i * 0.1)).toEqual(i < 15 ? ["Kim WINS!"] : []);
+    reset(20220);
+    happen(20220, [KO]);
+    const solid = shown(20221)[0], fading = shown(20221.4)[0];
+    expect([solid.alpha, solid.px]).toEqual([1, 26]);
+    expect(fading.alpha).toBeLessThan(0.5);
+    expect([fading.x, fading.y]).toEqual([solid.x, solid.y]); // it does not rise
+    expect(words(20221.55)).toEqual([]);
+  });
+
+  it("prefers the local player's own events, as actor or victim, but only within the same rank", () => {
+    const other = seq("a", { deaths: 0 }, { deaths: 1, killer: "c" });
+    for (const [i, mine] of [KO, seq("k", { deaths: 0 }, { deaths: 1, killer: "b" })].entries()) {
+      const t = 20230 + i * 10; // "k" is the local player: first the killer, then the victim
+      reset(t);
+      happen(t, [other], "k");
+      expect(words(t)).toEqual(["Cy +1 KO"]);
+      happen(t + 0.1, [mine], "k");
+      expect(words(t + 0.1)).toEqual([i ? "Bo +1 KO" : "Kim +1 KO"]);
+      happen(t + 0.2, [event("SPILL +2")], "a");
+      expect(words(t + 0.2)).toEqual(["SPILL +2"]);
+    }
+  });
+
+  it("tells a knockout in one text, without the scorer's and the lost streak", () => {
+    reset(20250);
+    happen(20250, [KO, seq("b", { koRange: 2 }, { koRange: 0 }), seq("k", { ko: 0, koRange: 0 }, { ko: 1, koRange: 1, bombs: 2 })], "k");
+    expect(shown(20250.5)).toEqual([expect.objectContaining({ s: "Kim +1 KO", style: playerColor("k") })]);
+    reset(20260);
+    happen(20260, [seq("b", { deaths: 0 }, { deaths: 1, killer: "", drowned: true, dead: true })]);
+    expect(words(20260)).toEqual(["KO!"]);
+  });
+
+  it("shows pickups and earned bombs to the local player only, and chains from three bombs on", () => {
+    reset(20270);
+    happen(20270, [event("+1 BOMB"), event("SPEED +30%")], "k");
+    happen(20270, [seq("k", { chainSeq: 0 }, { chainSeq: 1, chain: 2, chainCx: 6, chainCy: 3 })]);
+    happen(20270, [seq("k", { chainSeq: 0 }, { chainSeq: 1, chain: 5, chainCx: -1, chainCy: -1 })]);
+    expect(words(20270)).toEqual([]);
+    happen(20270.5, [event("CHAIN x4")]);
+    expect(shown(20270.5)[0]).toMatchObject({ s: "CHAIN x4", x: 6.5 * config.cell, style: "#ffffff" });
+  });
+
+  it("announces a fuse level when it rises only: not to a late client, nor at the end of a round", () => {
+    const rise = (time: number, from: Record<string, unknown>, to: Record<string, unknown>) => { reset(time); happen(time, [seq("round", from, to)]); return words(time); };
+    expect(rise(20280, { level: 0, fuse: 45 }, { level: 1, fuse: 2 * T })).toEqual(["SHORT FUSES!"]);
+    expect(rise(20290, { level: 1 }, { level: 2, fuse: 26 })).toEqual(["FUSE 1.75s · BLAST +1"]);
+    expect(rise(20300, { level: 2 }, { level: 2, fuse: 26 })).toEqual([]);
+    expect(rise(20310, {}, { level: 2, fuse: 26 })).toEqual([]);
+    expect(rise(20320, { level: 2 }, { level: 0, phase: "results" })).toEqual([]);
+  });
+
+  it("keeps the winner through the switch to the results, and clears the slot when the next round starts", () => {
+    reset(20330);
+    happen(20330, [event("Kim WINS!"), KO]);
+    expect(words(20330)).toEqual(["Kim WINS!"]);
+    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: ent("round", "round", { phase: "results", round: 1 }) }, at(20330.5));
+    expect(words(20330.5)).toEqual(["Kim WINS!"]);
+    reset(20331);
+    expect(words(20331)).toEqual([]);
+  });
+
+  it("still plays the sounds and sparks of the events that get no text", () => {
+    reset(20340);
+    const fx = happen(20340, [event("Kim WINS!"), event("SPEED +30%"), event("SPILL +2"), event("+5 LEADER KO!"), KO, seq("k", { score: 0 }, { score: 6 })]);
+    const sounds = fx.sfx.play.mock.calls.map(([n]: any[]) => n), colors = fx.particles.emit.mock.calls.map(([o]: any[]) => o.color);
+    for (const n of ["powerup", "pickup", "hurt"]) expect(sounds).toContain(n);
+    for (const c of ["#ffd54a", "#35e0ff", "#ff2d2d", playerColor("b"), playerColor("k")]) expect(colors).toContain(c);
+    expect(words(20340)).toEqual(["Kim WINS!"]);
+  });
+
+  it("forgets what earlier frames drew when the overlay was skipped", () => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => glow }) });
+    const glow: any = new Proxy({}, { get: (_t, p) => (p === "createRadialGradient" ? () => ({ addColorStop() {} }) : () => ({ width: 50 })), set: () => true });
+    reset(20350);
+    for (let i = 0; i < 20; i++) {
+      const p = ent("a", "player", {}, 260, 340);
+      drawEntity(glow, p, at(20349 + i * 0.01));
+      nameStyle(p, "Ada", at(20349 + i * 0.01));
+    }
+    happen(20350, [seq("k", { chainSeq: 0 }, { chainSeq: 1, chain: 4, chainCx: 6, chainCy: 8 })]);
+    expect(shown(20350)[0]).toMatchObject({ x: 260, y: 340 }); // right on the cell
+    vi.unstubAllGlobals();
+  });
+});
+
+/** A small deterministic generator for layouts. */
+function lcg(seed: number): (lo: number, hi: number) => number {
+  let s = seed >>> 0;
+  return (lo, hi) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return lo + (s / 4294967296) * (hi - lo); };
+}
+const overlap = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const boxAt = (p: { x: number; y: number }, w: number, h: number): Box => ({ x: p.x - w / 2, y: p.y - h / 2, w, h });
+
+describe("placing the event text", () => {
+  const AREA: Box = { x: 100, y: 50, w: 600, h: 520 };
+  const still = (x: number, y: number, w: number, h: number): Obstacle => ({ x, y, w, h, vx: 0, vy: 0 });
+
+  it("never covers an obstacle nor leaves the area, and finds a place where the event is not walled in", () => {
+    let found = 0;
+    for (let seed = 1; seed <= 400; seed++) {
+      const r = lcg(seed);
+      const list = Array.from({ length: Math.floor(r(0, 60)) }, () => ({ x: r(60, 700), y: r(20, 570), w: r(10, 110), h: r(10, 90), vx: r(-6, 6), vy: r(-6, 6) }));
+      const w = r(60, 320), h = r(20, 45);
+      let prev: { x: number; y: number } | null = null;
+      for (let step = 0; step < 6; step++) {
+        for (const o of list) { o.x += o.vx; o.y += o.vy; }
+        const at = placeText(w, h, { x: r(0, 800), y: r(0, 600) }, list, AREA, prev);
+        if (at) {
+          found++;
+          const b = boxAt(at, w, h);
+          expect(list.some((o) => overlap(b, o)), `seed ${seed}`).toBe(false);
+          expect(b.x).toBeGreaterThanOrEqual(AREA.x - 1e-6);
+          expect(b.y).toBeGreaterThanOrEqual(AREA.y - 1e-6);
+          expect(b.x + w).toBeLessThanOrEqual(AREA.x + AREA.w + 1e-6);
+          expect(b.y + h).toBeLessThanOrEqual(AREA.y + AREA.h + 1e-6);
+          if (prev && !list.some((o) => overlap(boxAt(prev!, w, h), o))) expect(at).toEqual(prev); // stays put
+        }
+        prev = at;
+      }
+    }
+    expect(found).toBeGreaterThan(1200);
+  });
+
+  it("goes above the event first, then below, and to the free gap far away when all is crowded", () => {
+    const body = still(380, 280, 40, 40), anchor = { x: 400, y: 300 };
+    const above = placeText(120, 30, anchor, [body], AREA)!;
+    expect(above.x).toBe(400);
+    expect(above.y).toBeLessThan(265);
+    expect(above.y).toBeGreaterThan(230);
+    const below = placeText(120, 30, anchor, [body, still(300, 150, 200, 130)], AREA)!;
+    expect(below.x).toBe(400);
+    expect(below.y).toBeGreaterThan(335);
+    const gap = placeText(120, 30, anchor, [still(100, 50, 600, 420), still(100, 470, 440, 100)], AREA)!;
+    expect(gap.x).toBeGreaterThan(600);
+    expect(gap.y).toBeGreaterThan(484);
+  });
+
+  it("moves only as far as it must when something walks into it, and avoids what is about to come", () => {
+    const at = { x: 400, y: 300 };
+    expect(placeText(120, 30, at, [still(0, 0, 90, 40)], AREA, at)).toEqual(at);
+    const moved = placeText(120, 30, { x: 150, y: 500 }, [still(330, 290, 40, 40)], AREA, at)!;
+    expect(Math.hypot(moved.x - at.x, moved.y - at.y)).toBeLessThan(70); // near where it was, not back at the event
+    const walker = { ...still(280, 285, 30, 30), vx: 8 }; // free now, reaches the text within half a second
+    const safe = placeText(120, 30, at, [walker], AREA)!;
+    expect(safe).not.toEqual(at);
+    expect(overlap(boxAt(safe, 120, 30), { ...walker, w: 30 + 60 })).toBe(false);
+  });
+
+  it("gives up when everything is covered or the text does not fit", () => {
+    expect(placeText(120, 30, { x: 400, y: 300 }, [still(0, 0, 900, 700)], AREA)).toBeNull();
+    expect(placeText(601, 30, { x: 400, y: 300 }, [], AREA)).toBeNull();
+  });
+});
+
+describe("the event text in a crowd", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** A canvas that keeps its transform and records on-screen boxes of all circles (bodies, rings, pips, bombs) and texts. */
+  function screenCtx() {
+    type S = Record<string, any>;
+    let t: S = { globalAlpha: 1, ox: 0, oy: 0, k: 1 };
+    const stack: S[] = [];
+    const circles: Box[] = [], texts: Array<{ s: string; box: Box }> = [];
+    const px = () => Number(/([\d.]+)px/.exec(String(t.font))?.[1]);
+    let path: Box[] = [];
+    const draw = (stroke: boolean) => () => {
+      if (t.globalAlpha === 0.32) return; // marks on the floor
+      const o = stroke ? (t.lineWidth * t.k) / 2 : 0;
+      for (const b of path) circles.push({ x: b.x - o, y: b.y - o, w: b.w + 2 * o, h: b.h + 2 * o });
+    };
+    const api: Record<string, unknown> = {
+      save: () => { stack.push({ ...t }); }, restore: () => { t = stack.pop() ?? t; },
+      translate: (x: number, y: number) => { t.ox += x * t.k; t.oy += y * t.k; }, scale: (k: number) => { t.k *= k; },
+      beginPath: () => { path = []; },
+      arc: (x: number, y: number, r: number) => { path.push({ x: t.ox + (x - r) * t.k, y: t.oy + (y - r) * t.k, w: 2 * r * t.k, h: 2 * r * t.k }); },
+      fill: draw(false), stroke: draw(true),
+      measureText: (s: string) => ({ width: s.length * px() * 0.6 }),
+      fillText: (s: string, x: number, y: number) => {
+        const w = s.length * px() * t.k * 0.6, h = px() * t.k, cx = t.ox + x * t.k, cy = t.oy + y * t.k;
+        texts.push({ s, box: { x: t.textAlign === "left" ? cx : cx - w / 2, y: cy - h * (t.textBaseline === "alphabetic" ? 0.8 : 0.5), w, h } });
+      },
+      createRadialGradient: () => ({ addColorStop() {} }), createLinearGradient: () => ({ addColorStop() {} }),
+    };
+    const ctx: any = new Proxy({}, {
+      get: (_t, prop) => (prop in api ? api[prop as string] : prop in t ? t[prop as string] : () => undefined),
+      set: (_t, prop, v) => { t[prop as string] = v; return true; },
+    });
+    return { ctx, circles, texts };
+  }
+
+  it("overlaps no body, ring, pip, bomb or name on any screen, while everything moves and shakes", () => {
+    const sprite = screenCtx().ctx;
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => sprite }) });
+    const drawn: Record<string, number> = {};
+    let clear = 0;
+    let time = 30000;
+    for (const [W, H] of [[390, 844], [844, 390], [800, 600], [853, 480], [768, 1024], [1280, 720], [1920, 1080]]) for (const [run, n] of [6, 12, 20].entries()) {
+      const r = lcg(W * 31 + run);
+      const cell = (count: number) => (Math.floor(r(1, count - 1)) + 0.5) * config.cell;
+      const names: Record<string, string> = {};
+      const ents: Ents = {};
+      for (let i = 0; i < n; i++) {
+        const id = `p${i}`, dead = i % 5 === 4;
+        names[id] = "Longest name there is".slice(0, 3 + ((i * 5) % 17));
+        ents[id] = {
+          ...ent(id, "player", {
+            dead, revenge: dead && i % 2 ? 40 : 0, respawn: 40, lead: i === 1 || i === 9, shield: i % 6 === 1, koRange: dead ? 0 : i % 5, bombs: 1 + (i % 2), extraIn: 100,
+            hunt: i % 7 === 2 ? 100 : 0, boost: i % 6 === 3 ? 60 : 0, protect: i % 6 === 5 ? 20 : 0,
+          }, cell(config.cols), cell(config.rows)),
+          r: 15, vx: i % 2 ? r(-5, 5) : 0, vy: i % 2 ? 0 : r(-5, 5),
+        };
+      }
+      ["normal", "normal", REVENGE_BOMB, SPILL_BOMB, "normal"].slice(0, n / 2).forEach((type, i) => {
+        ents[`b${i}`] = { ...ent(`b${i}`, "bomb", { type, owner: `p${i}`, fuse: 10, fuseMax: 45, dx: i === 1 ? 1 : 0, dy: 0, slide: i === 1 ? 20 : 0 }, cell(config.cols), cell(config.rows)), r: 15.2 };
+      });
+      ents[REACTOR_ID] = { ...ent(REACTOR_ID, "bomb", { type: REACTOR_BOMB, range: 3, grow: 50, fuse: 1e6, fuseMax: 1e6 }, (REACTOR_CX + 0.5) * config.cell, (REACTOR_CY + 0.5) * config.cell), r: 15.2 };
+      const round = roundEnt();
+      Object.assign(round.data as object, { ticksLeft: 900, sinkIn: 300 });
+      time += 100;
+      const camera = new Camera().resize(W, H);
+      const fx = Object.assign(mockFx(time), { camera, me: run ? "p0" : "", names });
+      const layout = hudLayout(W, H);
+      camera.zoom = layout.zoom;
+      camera.bounds = layout.bounds;
+      onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round }, fx);
+      const before = { ...ents.p0, data: { ...(ents.p0.data as object), deaths: 0 } } as Entity;
+      ents.p0 = { ...before, data: { ...(before.data as object), deaths: 1, killer: "p1" } } as Entity;
+      onSnapshot({ round, ...ents, p0: before }, { round, ...ents }, fx);
+      camera.shake(12, 0.5);
+      const label = `${names.p1} +1 KO`;
+      for (let f = 0; f < 45; f++) {
+        fx.time = time + f / 30;
+        for (const e of Object.values(ents)) {
+          e.x += e.vx / 2; // half a tick per frame
+          e.y += e.vy / 2;
+          if (e.x < 60 || e.x > 540) e.vx = -e.vx;
+          if (e.y < 60 || e.y > 460) e.vy = -e.vy;
+        }
+        const c = screenCtx();
+        camera.follow(300, 260).update(1 / 30);
+        camera.apply(c.ctx); // the frame as apps/client/src/game/main.ts draws it
+        const list = Object.values(ents);
+        const shapes = list.map((e) => { const from = c.circles.length; drawEntity(c.ctx, e, fx); return c.circles.slice(from); }).flat();
+        Object.assign(c.ctx, { textAlign: "center", textBaseline: "alphabetic" });
+        for (const e of list) {
+          if (!names[e.id]) continue;
+          const st = nameStyle(e, names[e.id], fx);
+          c.ctx.font = `650 ${Math.max(st.size!, 12 / camera.zoom)}px Geist`;
+          c.ctx.fillText(names[e.id], e.x, e.y - e.r - 6 + st.dy!);
+          const d = e.data as Record<string, unknown>;
+          if (st.alpha! < (!d.dead ? 1 : d.revenge ? 0.9 : 0.4)) continue; // found no place, or has just found one
+          clear++;
+          const { box } = c.texts[c.texts.length - 1];
+          const at = `${names[e.id]} (${e.id}) on ${W}x${H}, ${n} players, frame ${f}`;
+          expect(shapes.filter((b) => overlap(b, box)), at).toEqual([]);
+          expect(c.texts.slice(0, -1).filter((t) => overlap(t.box, box)).map((t) => t.s), at).toEqual([]);
+        }
+        camera.reset(c.ctx);
+        const solid = c.texts.length; // names and marks on the players
+        drawOverlay(c.ctx, fx);
+        const where = `${W}x${H} ${n} players frame ${f}`;
+        const texts = c.texts.slice(solid).filter((t) => t.s.includes(" +1 KO"));
+        expect(texts.length, where).toBeLessThanOrEqual(1);
+        expect(c.texts.slice(solid).filter((t) => overlap(t.box, layout.arena) && !texts.includes(t)).map((t) => t.s), where).toEqual([]);
+        if (!texts.length) continue;
+        drawn[`${W}x${H} ${n}`] = (drawn[`${W}x${H} ${n}`] ?? 0) + 1;
+        const { s, box } = texts[0];
+        expect(s, where).toBe(label);
+        expect(c.circles.filter((b) => overlap(b, box)), where).toEqual([]);
+        expect(c.texts.slice(0, solid).filter((t) => overlap(t.box, box)).map((t) => t.s), where).toEqual([]);
+        expect(box.x, where).toBeGreaterThanOrEqual(layout.arena.x);
+        expect(box.y, where).toBeGreaterThanOrEqual(layout.arena.y);
+        expect(box.x + box.w, where).toBeLessThanOrEqual(layout.arena.x + layout.arena.w);
+        expect(box.y + box.h, where).toBeLessThanOrEqual(layout.arena.y + layout.arena.h);
+      }
+      if (n < 20) expect(drawn[`${W}x${H} ${n}`], `${W}x${H} ${n} players: frames with the text`).toBe(45);
+    }
+    expect(clear).toBeGreaterThan(5000); // of 11970: it did not skip nearly all of them
+  });
+});
+
+describe("no text on the field", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("draws every entity in every state, and the background, without a single text", () => {
+    const texts: string[] = [];
+    let drawn = 0;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "fillText" || prop === "strokeText") return (s: string) => { texts.push(s); };
+        if (prop === "fill" || prop === "stroke") return () => { drawn++; };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return prop in t ? t[prop as string] : () => undefined;
+      },
+    });
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
+    const blast = { ticksLeft: 5, up: 1, down: 1, left: 1, right: 1 };
+    const states: Array<[string, Record<string, unknown>]> = [
+      ...[{}, { hunt: 100 }, { hunt: 1 }, { lead: true, leadTicks: 50, hunt: 50, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { koRange: 5, bombs: 2 },
+        { dead: true }, { dead: true, revenge: 30 }, { dead: true, revenge: 30, lead: true }, { dead: true, drowned: true, respawn: 40 }, { dead: true, drowned: true, respawn: 10, revenge: 5 },
+      ].map((d): [string, Record<string, unknown>] => ["player", d]),
+      ...["normal", REVENGE_BOMB, SPILL_BOMB].map((type): [string, Record<string, unknown>] => ["bomb", { type, owner: "a", fuse: 10, fuseMax: 45, slide: 10, dx: 1, dy: 0 }]),
+      ...[2, 3, 4, 5, 6].map((range): [string, Record<string, unknown>] => ["bomb", { type: REACTOR_BOMB, range, grow: 50 }]),
+      ...["blast+1", SPEED_PICKUP, SHIELD_PICKUP].map((type): [string, Record<string, unknown>] => ["pickup", { type }]),
+      ["blast", blast], ["blast", { ...blast, revenge: true }], ["blast", { ...blast, spill: "a" }],
+    ];
+    const fx = Object.assign(mockFx(25000), { me: "a", names: { a: "Ada" } });
+    const waiting = roundEnt();
+    Object.assign(waiting.data as object, { reactorIn: 100, sunk: 0, sinkIn: 10 });
+    onSnapshot(null, { round: waiting }, fx);
+    drawBackground(ctx, fx); // with the marker of the next reactor and a ring about to sink
+    for (const [kind, data] of states) {
+      const e = ent("a", kind, data);
+      onSnapshot(null, { round: roundEnt(), [kind === "bomb" && data.type === REACTOR_BOMB ? REACTOR_ID : "a"]: e }, fx);
+      const before = drawn;
+      drawBackground(ctx, fx);
+      drawEntity(ctx, e, fx);
+      if (kind !== "bomb" || data.type !== SPILL_BOMB) if (data.spill === undefined) expect(drawn, `${kind} ${JSON.stringify(data)}`).toBeGreaterThan(before);
+    }
+    expect(texts).toEqual([]);
+  });
+});
+
+describe("names", () => {
+  const NAMES: Record<string, string> = { a: "Adelaide", b: "Benjamin", c: "Clementine", me: "Myself" };
+  let now = 40000;
+  const sprite: any = new Proxy({}, { get: (_t, p) => (p === "createRadialGradient" ? () => ({ addColorStop() {} }) : p === "measureText" ? (s: string) => ({ width: s.length * 8 }) : () => undefined), set: () => true });
+  beforeEach(() => { now += 100; vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => sprite }) }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const at = (id: string, x: number, y: number, data: Record<string, unknown> = {}) => ({ ...ent(id, "player", data, x, y), r: 15 }) as Entity;
+  /** One frame as the renderer draws it: the style of each name and the room it takes. */
+  function frame(list: Entity[], dt = 1 / 30, me = "", zoom = 1) {
+    now += dt;
+    const fx = Object.assign(mockFx(now), { me, names: NAMES });
+    fx.camera.zoom = zoom;
+    for (const e of list) drawEntity(sprite, e, fx);
+    const out: Record<string, { dy: number; alpha: number; box: Box }> = {};
+    for (const e of list) {
+      if (!NAMES[e.id]) continue;
+      const st = nameStyle(e, NAMES[e.id], fx), size = Math.max(st.size!, 12 / zoom), w = (NAMES[e.id].length * 8 * size) / 13;
+      expect(st.alpha).toBeGreaterThanOrEqual(0.3);
+      expect(st.dy).toBeGreaterThanOrEqual(-60);
+      expect(st.dy).toBeLessThanOrEqual(20);
+      out[e.id] = { dy: st.dy!, alpha: st.alpha!, box: { x: e.x - w / 2, y: e.y - e.r - 6 + st.dy! - size * 0.8, w, h: size } };
+    }
+    return out;
+  }
+  const USUAL = () => frame([at("a", 300, 300)], 100).a.dy;
+  /** Bombs all over the reach of a name at (300, 300). */
+  const wall = [[265, 215], [300, 215], [335, 215], [265, 250], [300, 250], [335, 250]].map(([x, y], i) => ({ ...ent(`w${i}`, "bomb", { fuse: 30, fuseMax: 45 }, x, y), r: 15.2 }) as Entity);
+
+  it("puts two players' names side by side on two rows, on phones too", () => {
+    for (const zoom of [1, 0.64]) {
+      const f = frame([at("a", 300, 300), at("b", 340, 300)], 100, "", zoom);
+      expect(overlap(f.a.box, f.b.box)).toBe(false);
+      expect([f.a.alpha, f.b.alpha]).toEqual([1, 1]);
+      expect(f.b.dy).toBeLessThan(f.a.dy);
+    }
+  });
+
+  it("moves a name up over a player or a bomb above", () => {
+    for (const above of [at("b", 300, 255), { ...ent("w", "bomb", { fuse: 30, fuseMax: 45 }, 300, 262), r: 15.2 } as Entity]) {
+      const usual = USUAL();
+      const a = frame([at("a", 300, 300), above], 100).a;
+      expect(a.dy).toBeLessThan(usual - 10);
+      expect(a.alpha).toBe(1);
+      expect(overlap(a.box, { x: above.x - 19, y: above.y - 19, w: 38, h: 38 })).toBe(false);
+    }
+  });
+
+  it("stays at the usual place, see-through, when everything is taken, and fades there and back", () => {
+    const usual = USUAL(), a = at("a", 300, 300);
+    expect(frame([a, ...wall], 100).a).toMatchObject({ dy: usual, alpha: 0.3 });
+    const alphas = [frame([a], 100).a, ...Array.from({ length: 8 }, () => frame([a, ...wall]).a)].map((s) => s.alpha);
+    expect(alphas[0]).toBe(1);
+    expect(alphas[1]).toBeGreaterThan(0.6);
+    expect(alphas.at(-1)).toBeCloseTo(0.3);
+    for (let i = 1; i < alphas.length; i++) expect(alphas[i]).toBeLessThanOrEqual(alphas[i - 1]);
+    const back = frame([a]).a;
+    expect(back.dy).toBe(usual);
+    expect(back.alpha).toBeLessThan(0.6);
+  });
+
+  it("never moves while the neighbours stand still, nor for one who only passes by", () => {
+    const still = [at("a", 300, 300), at("b", 340, 300), at("c", 320, 260), at("me", 280, 260)];
+    const first = frame(still, 100, "me");
+    for (let i = 0; i < 60; i++) expect(frame(still, 1 / 30, "me")).toEqual(first);
+
+    const a = at("a", 300, 300), b = at("b", 300, 255), usual = USUAL();
+    const up = frame([a, b], 100).a.dy;
+    for (let i = 0; i < 8; i++) expect(frame([a]).a.dy).toBe(up); // free again, but not for long enough
+    expect(frame([a, b]).a.dy).toBe(up);
+    const after = Array.from({ length: 15 }, () => frame([a]).a.dy);
+    expect(after[5]).toBe(up);
+    expect(after.at(-1)).toBe(usual);
+    expect(new Set(after).size).toBe(2);
+  });
+
+  it("gives the local player's name its usual place, wherever they are in the list", () => {
+    const me = at("me", 320, 300), usual = USUAL();
+    const f = frame([at("a", 300, 300), at("b", 340, 300), me], 100, "me");
+    expect(f.me).toMatchObject({ dy: usual, alpha: 1 });
+    expect(f.a.dy).toBeLessThan(usual);
+    expect(overlap(f.a.box, f.b.box)).toBe(false);
+  });
+
+  it("does not rise out of the arena into the HUD", () => {
+    const top = frame([at("a", 300, 60), at("b", 310, 60), at("c", 320, 60)], 100);
+    for (const { box } of Object.values(top)) expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(top.c.alpha).toBe(0.3);
   });
 });
 
@@ -758,33 +1249,6 @@ describe("sinking rings", () => {
     }
   });
 
-  it("shows the countdown large and clear of the scoreboard on a phone", () => {
-    for (const [viewH, top] of [[844, 285], [664, 195]]) {
-      for (const sinkIn of [300, 45]) {
-        const fx = mockFx(2150);
-        Object.assign(fx.camera, { viewW: 390, viewH, worldToScreen: (x: number) => ({ x, y: top }) });
-        onSnapshot(null, { round: island(0, sinkIn), a: ent("a", "player", {}), b: ent("b", "player", {}), c: ent("c", "player", {}) }, fx);
-        let font = 0;
-        let pill = { size: 0, x: 0, y: 0, w: 0 };
-        const ctx: any = new Proxy({}, {
-          get(_t, prop) {
-            if (prop === "measureText") return (s: string) => ({ width: s.length * font * 0.55 });
-            if (prop === "fillText") return (s: string, x: number, y: number) => { if (/ring sinks/i.test(s)) pill = { size: font, x, y, w: s.length * font * 0.55 }; };
-            return () => undefined;
-          },
-          set(_t, prop, v) { if (prop === "font") font = Number(/(\d+)px/.exec(v)?.[1]); return true; },
-        });
-        drawOverlay(ctx, fx);
-        expect(pill.size).toBeGreaterThanOrEqual(viewH === 844 ? 22 : 16);
-        expect(pill.x - pill.w / 2).toBeGreaterThan(0);
-        expect(pill.x + pill.w / 2).toBeLessThan(390);
-        // Board: x 8..188 at most, y 128..219. Timer: y 62..116.
-        expect(pill.y - pill.size / 2).toBeGreaterThan(120);
-        expect(pill.y - pill.size / 2 > 219 || pill.x - pill.w / 2 > 188).toBe(true);
-      }
-    }
-  });
-
   it("counts down to the next sink in the HUD until the last ring is gone", () => {
     const hud = (round: Entity) => {
       onSnapshot(null, { round }, mockFx(2100));
@@ -811,7 +1275,7 @@ describe("sinking rings", () => {
     expect(wet.strokes).toContain(RING);
     expect(wet.fills).not.toContain(GHOST);
     expect(wet.texts).toEqual([]);
-    expect(draw({ drowned: true, respawn: start - 5, killer: "k" }, 2200).texts).toEqual(["SPLASH!"]);
+    expect(draw({ drowned: true, respawn: start - 5, killer: "k" }, 2200).texts).toEqual([]);
     const later = draw({ drowned: true, respawn: start - 25, killer: "k" }, 2202);
     expect(new Set(later.strokes)).toEqual(new Set([BUBBLE]));
     expect(later.texts).toEqual([]);
@@ -905,18 +1369,21 @@ describe("chain leader", () => {
     expect(over.to - over.from).toBeCloseTo(Math.PI * 2);
   });
 
-  it("shows the x2 badge only while the hunt runs", () => {
-    const badge = (hunt: number) => draw({ hunt }).texts.find((t) => t.s === "x2");
-    expect(badge(config.leaderHuntTicks)?.style).toBe(RED);
-    expect(badge(1)).toBeDefined();
-    expect(badge(0)).toBeUndefined();
+  it("shows a red crosshair, no text, only while the hunt runs", () => {
+    const badge = (hunt: number, time = 1) => draw({ hunt }, time);
+    const ring = (c: ReturnType<typeof draw>) => c.arcs.find((a) => a.style === RED);
+    expect(ring(badge(config.leaderHuntTicks))).toMatchObject({ r: 7, alpha: 1 });
+    expect(badge(config.leaderHuntTicks).texts).toEqual([]);
+    expect(ring(badge(0))).toBeUndefined();
+    // It blinks at the end.
+    expect([Math.PI / 48, Math.PI / 16].map((t) => ring(badge(1, t))!.alpha)).toEqual([1, 0.25]);
   });
 
-  it("pops up the leader bounty when bountySeq rises, in place of the KO popup", () => {
+  it("pops up the leader bounty when bountySeq rises, in place of the KO text", () => {
     onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(3000)); // clears what earlier tests left
     const from = { bountySeq: 0, ko: 0, chainSeq: 0, score: 0 };
     const hit = change(from, { bountySeq: 1, ko: 1, chainSeq: 1, chain: 2, score: 6 }, 3000, "a");
-    const bounty = find(hit.texts, "+5 LEADER KO! x2")!;
+    const bounty = find(hit.texts, "+5 LEADER KO!")!;
     expect(bounty).toBeDefined();
     expect(find(hit.texts, "+1 KO")).toBeUndefined();
     expect(find(hit.texts, "2 chain")).toBeUndefined();
@@ -976,16 +1443,6 @@ describe("chain leader", () => {
     const marks = (leads: Record<string, boolean>) => ["a", "b"].map((owner) => bombMarks(leads, { owner }).length);
     expect(marks({ a: true, b: false })).toEqual([1, 0]);
     expect(marks({ a: false, b: true })).toEqual([0, 1]);
-  });
-
-  it("pops up the stolen chain when stealSeq rises, in place of the other popups of that moment", () => {
-    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(3050)); // clears what earlier tests left
-    const from = { stealSeq: 0, steal: 0, bountySeq: 0, ko: 0, score: 0 };
-    const to = { stealSeq: 1, steal: 2, bountySeq: 1, ko: 1, score: 6, chain: 4 };
-    const { texts } = change(from, to, 3050);
-    const stolen = texts.find((t) => t.s === "+2 CHAIN STOLEN")!;
-    expect(stolen.style).toBe(RED);
-    for (const other of ["+1 KO", "LEADER KO"]) expect(find(texts, other)).toBeUndefined();
   });
 
   it("pops up no stolen chain without a rise or across a round change", () => {
@@ -1066,10 +1523,11 @@ describe("ghost revenge", () => {
     const name = (revenge: number) => nameStyle(ghost({ revenge }), "a", mockFx(1));
     expect(name(FULL).dy).toBeLessThan(-20);
     expect(name(FULL).alpha).toBeGreaterThan(0.8);
-    expect(name(0)).toMatchObject({ dy: -2, alpha: 0.4 });
+    expect(name(0).alpha).toBe(0.4);
+    expect(name(0).dy).toBeGreaterThan(-20);
   });
 
-  it("draws the ghost's bomb at least 12 px big, over the other popups, with REVENGE! on top and clear of them", () => {
+  it("draws the ghost's bomb at least 12 px big, with REVENGE! on top and clear of it", () => {
     const fx = mockFx(4150);
     const log: { s: string; y: number }[] = [];
     let arc = { y: 0, r: 0 };
@@ -1087,16 +1545,15 @@ describe("ghost revenge", () => {
         return () => undefined;
       },
     });
-    const g = ghost({ revenge: FULL, deaths: 1, killer: "k", revengeSeq: 1 });
-    onSnapshot({ round: roundEnt(), a: ent("a", "player", { deaths: 0, revengeSeq: 0 }) }, { round: roundEnt(), a: g }, fx);
+    const g = ghost({ revenge: FULL, revengeSeq: 1 });
+    onSnapshot({ round: roundEnt(), a: ent("a", "player", { revengeSeq: 0 }) }, { round: roundEnt(), a: g }, fx);
     drawEntity(recCtx().ctx, g, fx);
     drawOverlay(ctx, fx);
     const at = (s: string) => log.findIndex((l) => l.s === s);
-    expect(at("+1 player")).toBeGreaterThanOrEqual(0);
-    expect(at("mark")).toBeGreaterThan(at("+1 player"));
+    expect(at("mark")).toBeGreaterThanOrEqual(0);
     expect(at("outline REVENGE!")).toBeGreaterThan(at("mark"));
     expect(at("REVENGE!")).toBeGreaterThan(at("outline REVENGE!"));
-    expect(log[at("REVENGE!")].y - log[at("+1 player")].y).toBeGreaterThan(40);
+    expect(Math.abs(log[at("REVENGE!")].y - log[at("mark")].y - 12)).toBeGreaterThan(12 + 13);
     // The name's baseline (6 px over the head, plus dy) is above the bomb.
     expect(g.y - g.r - 6 + nameStyle(g, "a", fx).dy!).toBeLessThan(log[at("mark")].y);
     // Each marker lasts one frame: a ghost that is gone leaves none behind.
@@ -1150,66 +1607,6 @@ describe("ghost revenge", () => {
     };
     expect(texts(0, 1, 4200).find((t) => t.s === "REVENGE!")?.style).toBe("#d9a6ff");
     expect(texts(1, 1, 4210).map((t) => t.s)).not.toContain("REVENGE!");
-  });
-
-  /** The local player's HUD on a `viewW` x `viewH` screen: texts with font size and place, and the panels. */
-  function hud(data: Record<string, unknown>, viewW = 800, viewH = 600, names: Record<string, string> = { k: "Kim" }) {
-    const fx = mockFx(4400);
-    const zoom = Math.min(viewW / (config.cols * config.cell + 24), (viewH - 90) / (config.rows * config.cell + 24));
-    const top = (viewH - config.rows * config.cell * zoom) / 2;
-    Object.assign(fx, { me: "a", names });
-    // Wide screens have the HUD in a column (208 px) left of the arena.
-    const left = viewW > viewH ? 208 + Math.max(0, (viewW - 208 - config.cols * config.cell * zoom) / 2) : 0;
-    Object.assign(fx.camera, { viewW, viewH, zoom, shakeX: 0, worldToScreen: (x: number, y: number) => ({ x: left + x * zoom, y: top + y * zoom }) });
-    const others = ["b", "c"].map((id) => [id, ent(id, "player", {})]);
-    const round = ent("round", "round", { phase: "play", round: 1, sunk: 0, sinkIn: 300, tiles: ".".repeat(config.cols * config.rows) });
-    onSnapshot(null, { round, a: ent("a", "player", data), ...Object.fromEntries(others) }, fx);
-    const texts: { s: string; y: number; left: number; w: number; size: number; style: string }[] = [];
-    const t: Record<string, unknown> = {};
-    const size = () => Number(/(\d+)px/.exec(String(t.font))?.[1]);
-    const ctx: any = new Proxy(t, {
-      get(_t, prop) {
-        if (prop === "measureText") return (s: string) => ({ width: s.length * size() * 0.55 });
-        if (prop === "fillText") return (s: string, x: number, y: number, max = Infinity) => {
-          const w = Math.min(max, s.length * size() * 0.55);
-          texts.push({ s, y, left: t.textAlign === "center" ? x - w / 2 : t.textAlign === "right" ? x - w : x, w, size: size(), style: String(t.fillStyle) });
-        };
-        return () => undefined;
-      },
-    });
-    drawOverlay(ctx, fx);
-    return texts;
-  }
-  const HINT = "Move + drop your REVENGE bomb!";
-  const PLACED = "Revenge bomb placed";
-
-  it("tells the knocked-out local player to drop the revenge bomb, then that it is placed", () => {
-    const armed = hud({ dead: true, killer: "k", respawn: 30, revenge: 30 });
-    expect(armed.find((t) => t.s === HINT)?.style).toBe("#d9a6ff");
-    expect(armed.map((t) => t.s)).toContain("Knocked out by Kim · Respawn in 2");
-    expect(armed.map((t) => t.s)).not.toContain(PLACED);
-    const used = hud({ dead: true, killer: "", respawn: 15, revenge: 0 });
-    expect(used.map((t) => t.s)).toContain("Knocked out! · Respawn in 1");
-    expect(used.map((t) => t.s)).toContain(PLACED);
-    expect(used.map((t) => t.s)).not.toContain(HINT);
-    expect(used.find((t) => t.s === PLACED)!.size).toBeLessThan(armed.find((t) => t.s === HINT)!.size);
-    expect(hud({ dead: false, revenge: 0 }).map((t) => t.s).join("|")).not.toMatch(/revenge|knocked|respawn/i);
-  });
-
-  it("keeps the knocked-out banner in the upper arena, readable and inside its width", () => {
-    for (const [w, h] of [[390, 844], [390, 664], [844, 390], [1280, 720]]) {
-      const zoom = Math.min(w / (config.cols * config.cell + 24), (h - 90) / (config.rows * config.cell + 24));
-      const texts = hud({ dead: true, killer: "k", respawn: 30, revenge: 30 }, w, h, { k: "A very long player name" });
-      const lines = texts.filter((t) => /revenge|knocked/i.test(t.s));
-      expect(lines).toHaveLength(2);
-      for (const l of lines) {
-        expect(l.size).toBeGreaterThanOrEqual(14);
-        expect(l.w).toBeLessThan(Math.min(w, config.cols * config.cell * zoom));
-        expect(l.y + 14).toBeLessThan(h / 2 - config.cell * zoom);
-        const beside = (o: { left: number; w: number }) => o.left + o.w <= l.left || l.left + l.w <= o.left;
-        for (const o of texts) if (!lines.includes(o) && !beside(o)) expect(Math.abs(o.y - l.y)).toBeGreaterThanOrEqual(14);
-      }
-    }
   });
 
   it("does not count a revenge bomb as one of the owner's bombs", () => {
@@ -1363,7 +1760,6 @@ describe("sliding bombs", () => {
 
 describe("knockout streak", () => {
   const PIP = "#ffc21a";
-  const TEXT = "#ffd23a";
 
   /** Records texts and filled arcs of pip size with their place and colour. */
   function recCtx() {
@@ -1390,16 +1786,6 @@ describe("knockout streak", () => {
     drawOverlay(c.ctx, mockFx(1));
     return c.pips;
   }
-  /** Popups a spectator sees after player "a" went from one state to the next. */
-  function change(from: Record<string, unknown>, to: Record<string, unknown>, time: number, round = roundEnt(), at = 100, later = 0) {
-    const fx = mockFx(time);
-    onSnapshot({ round: roundEnt(), a: ent("a", "player", from, 300, at) }, { round, a: ent("a", "player", to, 300, at) }, fx);
-    fx.time += later;
-    const c = recCtx();
-    drawOverlay(c.ctx, fx);
-    return { texts: c.texts, all: c.texts.map((t) => t.s).join("|"), find: (part: string) => c.texts.find((t) => t.s.includes(part)) };
-  }
-
   beforeEach(() => {
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
   });
@@ -1420,198 +1806,6 @@ describe("knockout streak", () => {
     expect(y({ lead: true })).toBeGreaterThanOrEqual(100 + 14 + 11 + 8.5); // ring's outer edge plus the pip
   });
 
-  it("pops up the earned cell for everyone, clear of the popups of the same moment", () => {
-    const from = { ko: 0, koRange: 0, range: 2, bombs: 1, chainSeq: 0, bountySeq: 0 };
-    const to = { ko: 1, koRange: 1, range: 3, bombs: 2, chainSeq: 1, chain: 3, bountySeq: 1 };
-    const hit = change(from, to, 6000);
-    const streak = hit.find("BLAST +1")!;
-    expect(streak).toMatchObject({ s: "BLAST +1", style: TEXT });
-    // Below the player and its pips; the others start above the player and rise, so none ever crosses it.
-    expect(streak.y).toBeGreaterThanOrEqual(pips({ koRange: 1 })[0].y + 8.5 + 12);
-    expect(streak.y - hit.find("LEADER KO")!.y).toBeGreaterThanOrEqual(24);
-    expect(streak.y - change(from, { ...to, bountySeq: 0 }, 6002).find("+1 KO")!.y).toBeGreaterThanOrEqual(24);
-    expect(change(from, to, 6005, roundEnt(), 100, 1).find("BLAST +1")!.y).toBe(streak.y);
-    expect(change(from, { ...from, ko: 2, koRange: 2, range: 4 }, 6010).all).toContain("BLAST +2");
-    expect(change(from, from, 6020).all).not.toContain("BLAST");
-  });
-
-  it("keeps the popup of a scorer in the top row below the timer panel, and in the arena in the bottom row", () => {
-    const from = { ko: 0, koRange: 0, range: 2, bombs: 1 };
-    const y = (row: number, more: Record<string, unknown>, time: number) =>
-      change(from, { ko: 1, koRange: 1, range: 3, ...more }, time, roundEnt(), (row + 0.5) * config.cell, 1.5).find("BLAST +1")!.y;
-    const panelBottom = 8 + 58;
-    expect(y(1, {}, 6030) - 12).toBeGreaterThan(panelBottom);
-    expect(y(config.rows - 2, { lead: true }, 6040)).toBeLessThanOrEqual(config.rows * config.cell - 10);
-  });
-
-  it("says MAX BLAST when a knockout adds no more range", () => {
-    const from = { ko: 3, koRange: 3, range: config.koRangeMax, bombs: 1 };
-    const hit = change(from, { ...from, ko: 4, bombs: 2 }, 6100);
-    expect(hit.find("MAX BLAST")).toMatchObject({ s: "MAX BLAST", style: TEXT });
-    expect(hit.all).not.toContain("BLAST +");
-    expect(change(from, { ...from, bombs: 2 }, 6110).all).not.toContain("MAX BLAST");
-    expect(change({ ...from, koRange: 2, range: 4 }, { ...from, ko: 4 }, 6120).all).not.toContain("MAX BLAST");
-  });
-
-  it("does not say +1 BOMB on a knockout, but still does for the timer", () => {
-    const from = { ko: 0, koRange: 0, range: 2, bombs: 1 };
-    expect(change(from, { ko: 1, koRange: 1, range: 3, bombs: 2 }, 6200).all).not.toContain("+1 BOMB");
-    expect(change(from, { ...from, bombs: 2 }, 6210).all).toContain("+1 BOMB");
-  });
-
-  it("says STREAK LOST under the KO popup when a player with a streak is knocked out, not on a new round", () => {
-    const from = { koRange: 2, range: 4, deaths: 0, dead: false };
-    const out = { koRange: 0, range: 2, deaths: 1, dead: true };
-    const lost = change(from, out, 6300);
-    expect(lost.find("STREAK LOST")!.y).toBeGreaterThan(lost.find("KO!")!.y + 24);
-    expect(change({ ...from, koRange: 0 }, out, 6310).all).not.toContain("STREAK LOST");
-    const later = ent("round", "round", { phase: "play", round: 2 });
-    expect(change(from, { ...out, deaths: 0, dead: false }, 6320, later).all).not.toContain("STREAK LOST");
-  });
-});
-
-describe("fuse pressure timer", () => {
-  const LEFT = 1350;
-  const round = (more: Record<string, unknown>) => {
-    const r = roundEnt();
-    Object.assign(r.data as object, { ticksLeft: LEFT, level: 0, fuse: 45, nextIn: 1080, ...more });
-    return r;
-  };
-  /** Texts in the middle of the 800 x 600 screen. */
-  function centreTexts(time: number) {
-    const c = badgeCtx();
-    drawOverlay(c.ctx, mockFx(time));
-    return c.texts.filter((t) => t.x === 400 && Math.abs(t.y - 300) < 80);
-  }
-  const at = (more: Record<string, unknown>, time: number) => {
-    onSnapshot(null, { round: round(more) }, mockFx(time));
-    return centreTexts(time);
-  };
-
-  it("counts down to the next step and names the current one", () => {
-    expect(pressureTimer(0, 45, 1080, 2430)).toEqual({ digits: "1:12", caption: "SHORT FUSES IN", sub: null, urgent: false });
-    expect(pressureTimer(0, 45, 900, 2250).digits).toBe("1:00");
-    expect(pressureTimer(0, 45, 885, 2235).digits).toBe("59");
-    expect(pressureTimer(0, 45, 135, 1485)).toMatchObject({ digits: "9", urgent: true });
-    expect(pressureTimer(0, 45, 151, 1501)).toMatchObject({ digits: "11", urgent: false });
-    expect(pressureTimer(1, 30, 300, LEFT)).toEqual({ digits: "20", caption: "FUSE 2.0s", sub: "NEXT STEP", urgent: false });
-    expect([26, 23, 19, 15].map((f, i) => pressureTimer(i + 2, f, 300, LEFT).caption))
-      .toEqual(["FUSE 1.75s · BLAST +1", "FUSE 1.5s · BLAST +2", "FUSE 1.25s · BLAST +3", "FUSE 1.0s · BLAST +4"]);
-  });
-
-  it("has no digits when no further step comes this round", () => {
-    for (const nextIn of [0, 300]) {
-      expect(pressureTimer(5, 15, nextIn, 150)).toEqual({ digits: null, caption: "FUSE 1.0s · BLAST +4", sub: null, urgent: false });
-    }
-    expect(at({ level: 5, fuse: 15, nextIn: 300, ticksLeft: 150 }, 8000).map((t) => t.s)).toEqual(["FUSE 1.0s · BLAST +4"]);
-  });
-
-  it("draws big see-through digits in the centre during play, not in the results or without the data", () => {
-    const [digits, caption] = at({}, 8100);
-    expect(digits).toMatchObject({ s: "1:12", x: 400, y: 300, style: "#ffffff", alpha: config.pressureTimerAlpha });
-    expect(digits.font).toContain(`${config.pressureTimerPx}px`);
-    expect(caption.s).toBe("SHORT FUSES IN");
-    expect(at({ phase: "results", nextIn: 0 }, 8110).map((t) => t.s).join("|")).not.toMatch(/FUSE|\d:\d\d/);
-    expect(at({ level: undefined }, 8120)).toEqual([]);
-  });
-
-  it("turns red and beats in the last 10 seconds", () => {
-    onSnapshot(null, { round: round({ nextIn: 135 }) }, mockFx(8200));
-    const on = centreTexts(8200)[0], off = centreTexts(8200.9)[0];
-    expect(on).toMatchObject({ s: "9", style: "#fca5a5" });
-    expect(on.alpha).toBeCloseTo(0.6);
-    expect(off.alpha).toBeLessThan(0.45);
-    expect(parseInt(on.font.slice(5))).toBeGreaterThan(parseInt(off.font.slice(5)));
-  });
-
-  it("announces a level when it rises, then returns to the countdown", () => {
-    const rise = (from: Record<string, unknown>, to: Record<string, unknown>, time: number) => {
-      onSnapshot({ round: round(from) }, { round: round(to) }, mockFx(time));
-      return centreTexts(time);
-    };
-    const one = { level: 1, fuse: 30, nextIn: 300 }, two = { level: 2, fuse: 26, nextIn: 300 };
-    const news = (time: number) => {
-      const c = badgeCtx();
-      drawOverlay(c.ctx, mockFx(time));
-      return c.texts.filter((t) => t.x === 400 && t.y > 66 && t.y < 200); // under the timer panel, in the upper third
-    };
-    expect(rise({ nextIn: 1 }, one, 8300).map((t) => t.s)).toEqual(["20", "FUSE 2.0s", "NEXT STEP"]);
-    const first = news(8300);
-    expect(first.map((t) => t.s)).toEqual(["SHORT FUSES!", "2.0s"]);
-    for (const t of first) expect(t.alpha).toBeCloseTo(0.6);
-    expect(news(8300 + config.pressureFlashSeconds - 0.05)[0].alpha).toBeLessThan(0.3);
-    expect(news(8300 + config.pressureFlashSeconds + 1)).toEqual([]);
-    expect(centreTexts(8300 + config.pressureFlashSeconds + 1).map((t) => t.s)).toEqual(["20", "FUSE 2.0s", "NEXT STEP"]);
-    rise(one, two, 8310);
-    expect(news(8310).map((t) => t.s)).toEqual(["FUSE 1.75s", "BLAST +1"]);
-    // No announcement without a rise, at the end of the round, or for a client that joins late.
-    expect(rise(two, two, 8320)[0].s).toBe("20");
-    expect(news(8320)).toEqual([]);
-    expect(rise(two, { phase: "results", level: 0, nextIn: 0 }, 8330).map((t) => t.s).join("|")).not.toMatch(/FUSE/);
-    expect(news(8330)).toEqual([]);
-    expect(at(two, 8340)[0].s).toBe("20");
-    expect(news(8340)).toEqual([]);
-    expect(rise({ level: undefined }, two, 8350)[0].s).toBe("20");
-    expect(news(8350)).toEqual([]);
-  });
-
-  it("keeps the announcement off the centre and off the rest of the HUD on every screen", () => {
-    type Box = { s: string; x: number; y: number; left: number; right: number; top: number; bottom: number; alpha: number };
-    const shown: string[] = [];
-    for (const [W, H] of [[390, 844], [390, 664], [844, 390], [800, 600], [1280, 720]]) {
-      for (const sinkIn of [0, 300, 45]) for (const dead of [false, true]) {
-        const zoom = Math.min(W / (config.cols * config.cell + 24), (H - 90) / (config.rows * config.cell + 24));
-        const fx = mockFx(8400);
-        const top = (H - config.rows * config.cell * zoom) / 2;
-        Object.assign(fx, { me: "a", names: { a: "A long player name", b: "Another long name" } });
-        Object.assign(fx.camera, { viewW: W, viewH: H, zoom, worldToScreen: (x: number, y: number) => ({ x: x * zoom, y: top + y * zoom }) });
-        const players = Object.fromEntries(["a", "b", "c"].map((id) => [id, ent(id, "player", id === "a" ? { dead, respawn: 30 } : {})]));
-        const sink = { sunk: 0, sinkIn };
-        onSnapshot({ round: round({ level: 1, fuse: 30, nextIn: 1, ...sink }), ...players }, { round: round({ level: 2, fuse: 26, nextIn: 300, ...sink }), ...players }, fx);
-        const boxes: Box[] = [];
-        const t: Record<string, unknown> = {};
-        const size = () => Number(/(\d+)px/.exec(String(t.font))?.[1]);
-        const ctx: any = new Proxy(t, {
-          get(_t, prop) {
-            if (prop === "measureText") return (s: string) => ({ width: s.length * size() * 0.6 });
-            if (prop === "fillText") return (s: string, x: number, y: number, max = Infinity) => {
-              const w = Math.min(max, s.length * size() * 0.6);
-              const left = t.textAlign === "left" ? x : t.textAlign === "right" ? x - w : x - w / 2;
-              boxes.push({ s, x, y, left, right: left + w, top: y - size() / 2, bottom: y + size() / 2, alpha: Number(t.globalAlpha) });
-            };
-            return () => undefined;
-          },
-        });
-        drawOverlay(ctx, fx);
-        const where = `${W}x${H} sinkIn ${sinkIn} dead ${dead}`;
-        const news = boxes.filter((b) => /^(FUSE 1\.75s|BLAST \+1|FUSE 1\.75s BLAST \+1)$/.test(b.s));
-        for (const n of news) {
-          expect(n.alpha, where).toBeCloseTo(0.6);
-          expect(Math.abs(n.y - H / 2), where).toBeGreaterThan(H * 0.1);
-          if (!dead) expect(n.y, where).toBeLessThan(H / 3);
-          expect(n.left, where).toBeGreaterThanOrEqual(0);
-          expect(n.right, where).toBeLessThanOrEqual(W);
-          for (const o of boxes) {
-            if (news.includes(o)) continue;
-            expect(n.left < o.right && o.left < n.right && n.top < o.bottom && o.top < n.bottom, `${where}: ${n.s} over ${o.s}`).toBe(false);
-          }
-        }
-        if (news.length) shown.push(where);
-        else expect(where).toMatch(/^(844x390|1280x720) /); // wide: the HUD column names the level instead
-      }
-    }
-    expect(shown.length).toBe(18);
-  });
-
-  it("draws nothing stronger than 0.6 within 80 px of the centre during an announcement", () => {
-    onSnapshot({ round: round({ nextIn: 1 }) }, { round: round({ level: 1, fuse: 30, nextIn: 300 }) }, mockFx(8500));
-    const c = badgeCtx();
-    drawOverlay(c.ctx, mockFx(8500));
-    const near = c.texts.filter((t) => Math.hypot(t.x - 400, t.y - 300) < 80);
-    expect(near.length).toBeGreaterThan(0);
-    for (const t of near) expect(t.alpha).toBeLessThanOrEqual(0.6);
-    expect(c.texts.find((t) => t.s === "SHORT FUSES!")!.y).toBeLessThan(200);
-  });
 });
 
 describe("reactor", () => {
@@ -1627,12 +1821,12 @@ describe("reactor", () => {
     return r;
   };
 
-  /** Records stroked arcs, floor rects, texts and evenodd clips. */
+  /** Records stroked arcs, filled circles, floor rects, and texts. */
   function recCtx() {
     const arcs: { x: number; y: number; r: number; from: number; to: number; style: string }[] = [];
     const rects: { x: number; y: number; w: number; h: number; style: string; alpha: number }[] = [];
+    const discs: { x: number; y: number; r: number; style: string }[] = [];
     const texts: { s: string; x: number; y: number }[] = [];
-    const clips: { x: number; y: number }[] = [];
     const images: { img: unknown; x: number; y: number }[] = [];
     let cur = { x: 0, y: 0, r: 0, from: 0, to: 0 };
     const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
@@ -1640,8 +1834,8 @@ describe("reactor", () => {
         if (prop === "globalAlpha") return t.globalAlpha;
         if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { cur = { x, y, r, from, to }; };
         if (prop === "stroke") return () => { arcs.push({ ...cur, style: String(t.strokeStyle) }); };
+        if (prop === "fill") return () => { discs.push({ x: cur.x, y: cur.y, r: cur.r, style: String(t.fillStyle) }); };
         if (prop === "drawImage") return (img: unknown, x: number, y: number) => { images.push({ img, x, y }); };
-        if (prop === "clip") return () => { clips.push({ x: cur.x, y: cur.y }); };
         if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { rects.push({ x, y, w, h, style: String(t.fillStyle), alpha: Number(t.globalAlpha) }); };
         if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x, y }); };
         if (prop === "measureText") return () => ({ width: 50 });
@@ -1649,7 +1843,7 @@ describe("reactor", () => {
         return () => undefined;
       },
     });
-    return { ctx, arcs, rects, texts, clips, images };
+    return { ctx, arcs, discs, rects, texts, images };
   }
   /** Draws a whole frame of these entities. */
   function frame(ents: Ents, time = 9000) {
@@ -1661,7 +1855,7 @@ describe("reactor", () => {
     drawOverlay(c.ctx, fx);
     return c;
   }
-  const inCell = (c: ReturnType<typeof frame>) => c.texts.filter((t) => Math.hypot(t.x - X, t.y - Y) < 5).map((t) => t.s);
+  const pips = (c: ReturnType<typeof frame>) => c.discs.filter((d) => d.style === "#ffffff" && Math.hypot(d.x - X, d.y - Y) < 15);
   /** The part of the green or orange progress ring that is filled, 0 without one. */
   const filled = (c: ReturnType<typeof frame>, color: string) =>
     Math.max(0, ...c.arcs.filter((a) => a.style === color && a.from === -Math.PI / 2).map((a) => (a.to - a.from) / (Math.PI * 2)));
@@ -1671,15 +1865,28 @@ describe("reactor", () => {
   });
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it("is green with its range on it, unlike a bomb, and looks the same whatever its fuse", () => {
+  it("shows its range as pips, like a die, apart from each other and inside the ring", () => {
+    for (let range = config.reactorRange; range <= config.reactorMaxRange; range++) {
+      const c = frame({ round: round(), [REACTOR_ID]: reactor(range, 90) });
+      const list = pips(c);
+      expect(list).toHaveLength(range);
+      for (const [i, p] of list.entries()) {
+        expect(p.r).toBeGreaterThan(3);
+        expect(Math.hypot(p.x - X, p.y - Y) + p.r).toBeLessThan(15);
+        for (const q of list.slice(0, i)) expect(Math.hypot(p.x - q.x, p.y - q.y)).toBeGreaterThan(2 * p.r + 1);
+      }
+    }
+  });
+
+  it("is green, unlike a bomb, and looks the same whatever its fuse", () => {
     for (const range of [2, 5]) {
       const c = frame({ round: round(), [REACTOR_ID]: reactor(range, 90) });
-      expect(inCell(c)).toEqual([String(range)]);
+      expect(pips(c)).toHaveLength(range);
       expect(c.arcs.map((a) => a.style)).toContain(GREEN);
       expect(c.arcs.map((a) => a.style)).not.toContain("#d6c7a1"); // no fuse cord
     }
     const bomb = frame({ round: round(), b: ent("b", "bomb", { owner: "a", fuse: 25, fuseMax: 45 }, X, Y) });
-    expect(inCell(bomb)).toEqual([]);
+    expect(pips(bomb)).toEqual([]);
     expect(bomb.arcs.map((a) => a.style)).not.toContain(GREEN);
     expect(bomb.arcs.map((a) => a.style)).toContain("#d6c7a1");
     const e = reactor(3, 90);
@@ -1714,27 +1921,19 @@ describe("reactor", () => {
     expect(wash({ round: round() })).toEqual([]);
   });
 
-  it("counts down to the next one on its cell, during play only", () => {
+  it("marks where the next one appears with a filling ring and no pips, during play only", () => {
     const T = config.reactorRespawnTicks;
     const wait = (reactorIn: number, more: Record<string, unknown> = {}) => frame({ round: round({ reactorIn, ...more }) });
-    expect(inCell(wait(T))).toEqual([String(T / config.tickHz)]);
-    expect(inCell(wait(16))).toEqual(["2"]);
-    expect(inCell(wait(15))).toEqual(["1"]);
+    for (const left of [T, 16]) {
+      expect(pips(wait(left))).toEqual([]);
+      expect(wait(left).arcs.map((a) => a.style)).toContain(GREEN);
+    }
     expect(filled(wait(T), GREEN)).toBe(0);
     expect(filled(wait(T / 5), GREEN)).toBeCloseTo(0.8);
     for (const none of [wait(0), wait(100, { phase: "results" })]) {
-      expect(inCell(none)).toEqual([]);
+      expect(pips(none)).toEqual([]);
       expect(none.arcs.map((a) => a.style)).not.toContain(GREEN);
     }
-  });
-
-  it("keeps the calm pressure digits off the reactor and its respawn marker", () => {
-    const pressure = { level: 0, fuse: 45, nextIn: 900, ticksLeft: 2000 };
-    expect(frame({ round: round(pressure), [REACTOR_ID]: reactor(2, 90) }).clips).toEqual([{ x: X, y: Y }]);
-    expect(frame({ round: round({ ...pressure, reactorIn: 60 }) }).clips).toEqual([{ x: X, y: Y }]);
-    expect(frame({ round: round(pressure) }).clips).toEqual([]);
-    // The last seconds before a step are shown whole.
-    expect(frame({ round: round({ ...pressure, nextIn: 60 }), [REACTOR_ID]: reactor(2, 90) }).clips).toEqual([]);
   });
 
   it("does not draw the spectator camera, alone or next to bombs", () => {
@@ -1938,63 +2137,4 @@ describe("spilled bombs", () => {
     expect(own.pitch).toBeLessThan(pitch(boom({ spill: undefined })).pitch - 0.2);
   });
 
-  it("names the event once per victim with the number of bombs, over the popup of the knockout", () => {
-    const victim = (id: string, deaths: number, x: number) => ent(id, "player", { deaths, killer: deaths ? "k" : "", dead: deaths > 0 }, x, 300);
-    const bomb = (id: string, owner: string, x: number) => ({ ...spill({ owner }, x, 300), id });
-    onSnapshot(
-      { round: roundEnt(), a: victim("a", 0, 300), b: victim("b", 0, 380) },
-      { round: roundEnt(), a: victim("a", 1, 300), b: victim("b", 1, 380), s1: bomb("s1", "a", 300), s2: bomb("s2", "a", 260), s3: bomb("s3", "b", 380) },
-      mockFx(9900),
-    );
-    const texts = (time: number) => {
-      const c = badgeCtx();
-      drawOverlay(c.ctx, mockFx(time));
-      return c.texts;
-    };
-    const now = texts(9900);
-    const spills = now.filter((t) => t.s.startsWith("SPILL"));
-    expect(spills.map((t) => [t.s, t.style]).sort()).toEqual([["SPILL +1", playerColor("b")], ["SPILL +2", playerColor("a")]]);
-    expect(Math.abs(spills[0].y - spills[1].y)).toBeGreaterThanOrEqual(28); // neighbours do not cover each other
-    for (const t of spills) expect(Number(/(\d+)px/.exec(t.font)![1])).toBeGreaterThanOrEqual(26);
-    const ko = now.find((t) => t.s === "+1 player")!;
-    expect(ko.y - Math.max(...spills.map((t) => t.y))).toBeGreaterThanOrEqual(25);
-    const late = texts(9901.2).filter((t) => t.s === "SPILL +2");
-    expect(late).toHaveLength(1);
-    expect(late[0].alpha).toBeGreaterThan(0.6);
-    expect(late[0].y).toBeLessThan(spills.find((t) => t.s === "SPILL +2")!.y);
-    expect(texts(9902).some((t) => t.s.startsWith("SPILL"))).toBe(false);
-  });
-
-  it("shows only the newest of them on one spot", () => {
-    const fall = (id: string, x: number, time: number) => onSnapshot({ round: roundEnt() }, { round: roundEnt(), [id]: { ...spill({ owner: id }, x, 300), id } }, mockFx(time));
-    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(9930));
-    fall("a", 300, 9930);
-    fall("b", 340, 9930.1);
-    const c = badgeCtx();
-    drawOverlay(c.ctx, mockFx(9930.1));
-    expect(c.texts.filter((t) => t.s === "SPILL +1").map((t) => t.style)).toEqual([playerColor("b")]);
-  });
-
-  it("keeps the texts of neighbouring spills apart when many players spill at once", () => {
-    const ids = ["a", "b", "c", "d", "e"];
-    const spills = Object.fromEntries(ids.map((id, i) => [`s${id}`, { ...spill({ owner: id }, 180 + i * 80, 300), id: `s${id}` }]));
-    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(9940));
-    onSnapshot({ round: roundEnt() }, { round: roundEnt(), ...spills }, mockFx(9940));
-    const c = badgeCtx();
-    drawOverlay(c.ctx, mockFx(9940));
-    const shown = c.texts.filter((t) => t.s === "SPILL +1").sort((a, b) => a.x - b.x);
-    expect(shown.map((t) => t.x)).toEqual(ids.map((_, i) => 180 + i * 80));
-    for (let i = 1; i < shown.length; i++) expect(Math.abs(shown[i].y - shown[i - 1].y)).toBeGreaterThanOrEqual(28);
-  });
-
-  it("names a spill in the top row under the bomb, clear of the timer and the sink countdown", () => {
-    onSnapshot({ round: roundEnt() }, { round: roundEnt(), s: spill({}, 300, 60) }, mockFx(9950));
-    for (const time of [9950, 9951.2]) {
-      const c = badgeCtx();
-      drawOverlay(c.ctx, mockFx(time));
-      const text = c.texts.find((t) => t.s === "SPILL +1")!;
-      expect(text.y).toBeGreaterThan(60 + 40);
-      expect(text.y).toBeLessThan(60 + 100);
-    }
-  });
 });
