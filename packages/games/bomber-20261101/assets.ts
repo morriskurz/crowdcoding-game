@@ -1,7 +1,7 @@
 import { clamp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -47,6 +47,12 @@ const PRESSURE_URGENT_COLOR = "#fca5a5"; // its digits in the last seconds befor
 const PRESSURE_URGENT_SECS = 10;
 const PRESSURE_FADE_SECS = 0.4; // the announcement fades out this long
 const PRESSURE_NEWS_ALPHA = 0.6; // the announcement stays see-through
+const REACTOR_COLOR = "#7cff3a"; // the neutral bomb in the middle: glow, charge ring, reach hint, respawn marker
+const REACTOR_HOT = "#ffb020"; // its ring and glow once it is fully charged
+const REACTOR_R = 18; // px, its metal casing: always bigger than a bomb
+const REACTOR_RING_R = 14.5; // px, the charge ring on the casing
+const REACTOR_NUMBER_PX = 21; // its range, in arena px
+const REACTOR_PULSE_SECS = 1.6; // slow and steady: it has no fuse
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -64,6 +70,7 @@ interface Popup { x: number; y: number; text: string; color: string; t0: number;
 const popups: Popup[] = []; // a `top` popup stays put, over the ghost markers and all other popups
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles and popups
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
+const reactorMarks: number[] = []; // range of the reactor drawn this frame; the overlay puts the number over the pressure timer
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null;
 let flashStart = -Infinity;
@@ -272,7 +279,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   for (let cy = 0; cy < ROWS; cy++) {
     for (let cx = 0; cx < COLS; cx++) {
       const x = cx * C, y = cy * C;
-      const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0) ? "#" : ".";
+      const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0 && !(cy === REACTOR_CY && Math.abs(cx - REACTOR_CX) <= 1)) ? "#" : ".";
       if (t === WATER) sea.push([cx, cy]);
       else if (t === "#") drawWall(ctx, x, y, cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1);
       else {
@@ -287,10 +294,13 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawShore(ctx, tiles, fx.time);
   }
   const doomed = nextRing();
-  if (doomed < 0) return;
-  drawDoomedRing(ctx, doomed, fx.time);
-  drawSinkWarning(ctx, fx.time);
-  drawDoomedFoam(ctx, doomed);
+  if (doomed >= 0) {
+    drawDoomedRing(ctx, doomed, fx.time);
+    drawSinkWarning(ctx, fx.time);
+    drawDoomedFoam(ctx, doomed);
+  }
+  drawReactorReach(ctx, tiles);
+  drawReactorRespawn(ctx, fx);
 }
 
 function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
@@ -1053,6 +1063,153 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
+/** How far the reactor is on its way to the next +1 (0..1); a full ring once it has its maximum range. */
+export function reactorCharge(range: number, grow: number): { share: number; full: boolean } {
+  const full = range >= config.reactorMaxRange;
+  return { share: full ? 1 : clamp(1 - grow / config.reactorGrowTicks, 0, 1), full };
+}
+
+/** The cells each arm of the reactor's blast covers at `range`, nearest first: up to a wall, the sea or the border, over bricks. */
+export function reactorReach(tiles: string, range: number): Array<Array<[number, number]>> {
+  return ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).map(([dx, dy]) => {
+    const arm: Array<[number, number]> = [];
+    for (let k = 1; k <= range; k++) {
+      const x = REACTOR_CX + dx * k, y = REACTOR_CY + dy * k;
+      const t = x > 0 && y > 0 && x < COLS - 1 && y < ROWS - 1 ? tiles[y * COLS + x] : undefined;
+      if (t === undefined || t === "#" || t === WATER) break;
+      arm.push([x, y]);
+    }
+    return arm;
+  });
+}
+
+/** Faint hint on the floor of how far the reactor would blast now: a green wash, and a bar at the end of each arm. */
+function drawReactorReach(ctx: CanvasRenderingContext2D, tiles: string): void {
+  const reactor = latest[REACTOR_ID];
+  if (!reactor || !tiles || !playing()) return;
+  const range = num(dataOf(reactor).range, config.reactorRange);
+  ctx.save();
+  ctx.fillStyle = reactorCharge(range, 0).full ? REACTOR_HOT : REACTOR_COLOR;
+  for (const arm of reactorReach(tiles, range)) {
+    ctx.globalAlpha = 0.12;
+    for (const [cx, cy] of arm) ctx.fillRect(cx * C, cy * C, C, C);
+    const tip = arm[arm.length - 1];
+    if (!tip) continue;
+    const dx = Math.sign(tip[0] - REACTOR_CX), dy = Math.sign(tip[1] - REACTOR_CY);
+    const w = dx !== 0 ? 3 : 22, h = dx !== 0 ? 22 : 3;
+    ctx.globalAlpha = 0.5;
+    ctx.fillRect(centre(tip[0]) + dx * (C / 2 - 4) - w / 2, centre(tip[1]) + dy * (C / 2 - 4) - h / 2, w, h);
+  }
+  ctx.restore();
+}
+
+/** A bold number with a dark outline, centred on (x, y). */
+function reactorNumber(ctx: CanvasRenderingContext2D, n: number, x: number, y: number, px: number): void {
+  ctx.font = `bold ${px}px system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = px * 0.2;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.strokeText(String(n), x, y + px * 0.06);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(String(n), x, y + px * 0.06);
+}
+
+/** Where the next reactor will appear: a dim dashed outline, a ring that fills as the wait runs, and the seconds left. */
+function drawReactorRespawn(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const left = num(playing()?.reactorIn, 0);
+  if (left <= 0 || latest[REACTOR_ID]) return;
+  const x = centre(REACTOR_CX), y = centre(REACTOR_CY);
+  const share = clamp(1 - left / config.reactorRespawnTicks, 0, 1);
+  ctx.save();
+  ctx.fillStyle = "rgba(8,14,10,0.45)";
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = REACTOR_COLOR;
+  ctx.globalAlpha = 0.45 + 0.15 * pulse(fx.time, REACTOR_PULSE_SECS);
+  ctx.lineWidth = 2;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_R, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (share > 0) {
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, REACTOR_RING_R, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 0.9;
+  reactorNumber(ctx, Math.ceil(left / config.tickHz), x, y, 15);
+  ctx.restore();
+}
+
+/**
+ * The neutral reactor: a bolted metal casing around a glowing core, no fuse and no owner's colour. The ring fills
+ * clockwise from the top until the range next grows, and turns orange at the maximum. The overlay adds the number.
+ */
+function drawReactor(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const d = dataOf(e);
+  const range = num(d.range, config.reactorRange);
+  const { share, full } = reactorCharge(range, num(d.grow, 0));
+  const power = clamp((range - config.reactorRange) / (config.reactorMaxRange - config.reactorRange), 0, 1);
+  const beat = pulse(fx.time, REACTOR_PULSE_SECS);
+  const color = full ? REACTOR_HOT : REACTOR_COLOR;
+  const { x, y } = e;
+  ctx.save();
+  drawGlow(ctx, x, y, 42 + 12 * power + 5 * beat, color, 0.5 + 0.15 * power + 0.3 * beat);
+  // Four lugs and the casing: not the outline of a round bomb.
+  ctx.fillStyle = "#0b0e14";
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_R + 1, 0, Math.PI * 2);
+  ctx.fill();
+  for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+    const lx = x + sx * 13.5, ly = y + sy * 13.5;
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(lx - 4.5, ly - 4.5, 9, 9);
+    ctx.fillStyle = "#c3ccd8";
+    ctx.fillRect(lx - 3, ly - 3, 6, 6);
+  }
+  ctx.fillStyle = "#1a2029";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 0.6 + 0.4 * beat;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  // Core.
+  const core = REACTOR_RING_R - 3;
+  const g = ctx.createRadialGradient(x, y, 1, x, y, core);
+  g.addColorStop(0, full ? "#ffa01a" : "#6cf02e");
+  g.addColorStop(1, full ? "#a84a00" : "#1f7a10");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, core, 0, Math.PI * 2);
+  ctx.fill();
+  drawGlow(ctx, x, y, core, color, 0.2 + 0.3 * beat);
+  // Charge: a dark track and the part already filled.
+  ctx.lineCap = "butt";
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = full ? "#5a3000" : "#1c4a14";
+  ctx.beginPath();
+  ctx.arc(x, y, REACTOR_RING_R, 0, Math.PI * 2);
+  ctx.stroke();
+  if (share > 0) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, REACTOR_RING_R, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+  reactorMarks.push(range);
+}
+
 /** A ghost's bomb: purple with a skull, pulsing fast, on a lit tile: the only one it burns. */
 function drawRevengeBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const beat = 0.5 + 0.5 * Math.sin(fx.time * 30);
@@ -1274,6 +1431,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   if (e.kind === "player") drawPlayer(ctx, e, fx);
   else if (e.kind === "bomb") {
     if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
+    else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
     else drawBomb(ctx, e, fx);
   } else if (e.kind === "blast") {
     if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
@@ -1339,7 +1497,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
-    if (e.kind !== "bomb" || dataOf(e).type === REVENGE_BOMB) continue; // a revenge bomb uses up none of the owner's
+    // A revenge bomb uses up none of the owner's, and the reactor has no owner.
+    if (e.kind !== "bomb" || dataOf(e).type === REVENGE_BOMB || dataOf(e).type === REACTOR_BOMB) continue;
     const owner = str(dataOf(e).owner, "");
     liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
   }
@@ -1366,7 +1525,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 
   for (const e of Object.values(next)) {
     if (prev[e.id]) continue;
-    if (e.kind === "bomb" && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
+    if (e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
     if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
       fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
     }
@@ -1546,7 +1705,7 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
     const w = players.find((p) => p.id === rd.winner);
     if (w) return { x: w.x, y: w.y, focus: w.id };
   }
-  const bombs = list.filter((e) => e.kind === "bomb");
+  const bombs = list.filter((e) => e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB); // the reactor just stands there
   if (bombs.length) {
     let best: Entity[] = [];
     for (const b of bombs) {
@@ -1707,6 +1866,15 @@ function drawPressureTimer(ctx: CanvasRenderingContext2D, rd: Record<string, unk
     ctx.restore();
     return;
   }
+  const hole = !t.urgent && (latest[REACTOR_ID] !== undefined || num(rd.reactorIn, 0) > 0);
+  if (hole) {
+    // The calm digits stay off the reactor, or its respawn marker: both sit in the middle of the arena.
+    const s = fx.camera.worldToScreen(centre(REACTOR_CX), centre(REACTOR_CY));
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    ctx.arc(s.x, s.y, (REACTOR_R + 4) * fx.camera.zoom, 0, Math.PI * 2);
+    ctx.clip("evenodd");
+  }
   let size = px, alpha: number = config.pressureTimerAlpha;
   if (t.urgent) {
     // One beat per second, strongest when the number changes.
@@ -1743,6 +1911,12 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillRect(0, 0, W, H);
   }
   drawPressureTimer(ctx, rd, fx); // under popups, chain numbers and the rest of the HUD
+  ctx.globalAlpha = 1;
+  for (const range of reactorMarks) {
+    const s = fx.camera.worldToScreen(centre(REACTOR_CX), centre(REACTOR_CY));
+    reactorNumber(ctx, range, s.x, s.y, REACTOR_NUMBER_PX * fx.camera.zoom);
+  }
+  reactorMarks.length = 0;
 
   for (let i = popups.length - 1; i >= 0; i--) if (fx.time - popups[i].t0 > (popups[i].life ?? 1.4)) popups.splice(i, 1);
   ctx.globalAlpha = 1;
