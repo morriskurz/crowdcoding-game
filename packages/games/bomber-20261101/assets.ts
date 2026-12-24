@@ -42,6 +42,10 @@ const TRAIL_LEN = 28; // px, the middle streak at its longest
 const GUIDE_ALPHA = 0.32; // the local player's "a bomb would slide here" marks
 const DUST_COLOR = "#d5d9e0"; // puff where a sliding bomb is stopped
 const BADGE_FADE_SECS = 0.4; // the chain number is solid until this long before it goes
+const PRESSURE_COLOR = "#ff7a2e"; // the "new level" announcement of the centre timer
+const PRESSURE_URGENT_COLOR = "#fca5a5"; // its digits in the last seconds before a step, like the round clock
+const PRESSURE_URGENT_SECS = 10;
+const PRESSURE_FADE_SECS = 0.4; // the announcement fades out this long, then the timer fades back in
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -62,6 +66,7 @@ const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pi
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null;
 let flashStart = -Infinity;
+let pressureStart = -Infinity; // fx.time when the fuse pressure level last rose
 const chainHits: Array<{ killer: string; t: number }> = []; // recent chain knockouts: 5 within a second flash the screen
 const chainBadges = new Map<string, { x: number; y: number; n: number; t0: number }>(); // by origin cell: a longer chain from there replaces its number
 let latestAt = 0; // fx.time of the last snapshot
@@ -389,11 +394,11 @@ export function bombTrail(dx: number, dy: number, slide: number, r: number = C *
   });
 }
 
-/** Cells a bomb dropped at (cx, cy) would slide through now: open floor without a blocker, at most the fuse's worth. */
-export function slideGuide(tiles: string, blocked: ReadonlySet<number>, cx: number, cy: number, dx: number, dy: number): Array<[number, number]> {
+/** Cells a bomb dropped at (cx, cy) with this fuse (ticks) would slide through now: open floor without a blocker, at most the fuse's worth. */
+export function slideGuide(tiles: string, blocked: ReadonlySet<number>, cx: number, cy: number, dx: number, dy: number, fuse: number = config.fuseTicks): Array<[number, number]> {
   const cells: Array<[number, number]> = [];
   if (dx === 0 && dy === 0) return cells;
-  const max = Math.floor(config.bombSlideTicks / config.bombSlideTicksPerCell);
+  const max = Math.min(Math.floor(config.bombSlideTicks / config.bombSlideTicksPerCell), Math.ceil((fuse - 1) / config.bombSlideTicksPerCell));
   for (let k = 1; k <= max; k++) {
     const x = cx + dx * k, y = cy + dy * k;
     if (x < 0 || y < 0 || x >= COLS || y >= ROWS) break;
@@ -437,7 +442,8 @@ function drawSlideGuide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
   ctx.lineWidth = 3;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  for (const [x, y] of slideGuide(tilesOf(latest["round"]), blocked, cx, cy, dx, dy)) {
+  const fuse = num(dataOf(latest["round"]).fuse, config.fuseTicks);
+  for (const [x, y] of slideGuide(tilesOf(latest["round"]), blocked, cx, cy, dx, dy, fuse)) {
     ctx.beginPath();
     ctx.arc(centre(x) - (dx * C) / 2, centre(y) - (dy * C) / 2, 2, 0, Math.PI * 2);
     ctx.fill();
@@ -1344,7 +1350,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (wEnt) fx.particles.emit({ x: wEnt.x, y: wEnt.y, count: 70, color: "#ffd54a", speed: 240, life: 1.3, size: 3, drag: 2 });
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; chainBadges.clear(); flashStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; chainBadges.clear(); flashStart = -Infinity; pressureStart = -Infinity; chainHits.length = 0; }
+  if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) pressureStart = fx.time;
 
   // Broken bricks: debris where a block turned into floor.
   const t0 = tilesOf(prev["round"]), t1 = tilesOf(next["round"]);
@@ -1611,6 +1618,87 @@ function drawChainBadges(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.globalAlpha = 1;
 }
 
+/** Fuse ticks as seconds to the nearest quarter: "2.0s", "1.75s", "1.5s". */
+function fuseText(ticks: number): string {
+  const quarters = Math.round((ticks / config.tickHz) * 4);
+  return `${(quarters / 4).toFixed(quarters % 2 === 0 ? 1 : 2)}s`;
+}
+
+const pressureBlast = (level: number) => Math.max(0, level - 1) * config.pressureRangeStep;
+
+/** What the centre-screen timer says. `digits` is null when no further step comes this round. */
+export function pressureTimer(level: number, fuseTicks: number, nextIn: number, ticksLeft: number): { digits: string | null; caption: string; sub: string | null; urgent: boolean } {
+  const blast = pressureBlast(level);
+  const now = `FUSE ${fuseText(fuseTicks)}${blast > 0 ? ` · BLAST +${blast}` : ""}`;
+  if (nextIn <= 0 || nextIn > ticksLeft) return { digits: null, caption: now, sub: null, urgent: false };
+  const secs = Math.ceil(nextIn / config.tickHz);
+  return {
+    digits: secs >= 60 ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : String(secs),
+    caption: level > 0 ? now : "SHORT FUSES IN",
+    sub: level > 0 ? "NEXT STEP" : null,
+    urgent: secs <= PRESSURE_URGENT_SECS,
+  };
+}
+
+/** One centred, outlined line; shrunk to fit the screen. */
+function centreText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, px: number, maxW: number, color: string, alpha: number): void {
+  const font = (size: number) => { ctx.font = `bold ${size}px system-ui, sans-serif`; };
+  font(px);
+  const w = ctx.measureText(text).width;
+  if (w > maxW) font(Math.floor((px * maxW) / w));
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.lineJoin = "round";
+  ctx.lineWidth = px > 30 ? 5 : 3;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
+/** Fuse pressure in the middle of the screen: a see-through countdown to the next step, and a short bright announcement of each. */
+function drawPressureTimer(ctx: CanvasRenderingContext2D, rd: Record<string, unknown>, fx: Fx): void {
+  if (rd.phase !== "play" || typeof rd.level !== "number" || typeof rd.fuse !== "number" || typeof rd.nextIn !== "number") return;
+  const { level, fuse, nextIn } = rd as unknown as RoundData;
+  const W = fx.camera.viewW, H = fx.camera.viewH;
+  const x = W / 2, y = H / 2, maxW = W - 32;
+  const px = Math.round(config.pressureTimerPx * (W < 700 || H < 500 ? 2 / 3 : 1));
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  const age = fx.time - pressureStart;
+  if (level > 0 && age >= 0 && age < config.pressureFlashSeconds) {
+    const alpha = 0.9 * clamp((config.pressureFlashSeconds - age) / PRESSURE_FADE_SECS, 0, 1);
+    const size = Math.round(px * 0.7);
+    const blast = pressureBlast(level);
+    centreText(ctx, level === 1 ? "SHORT FUSES!" : `FUSE ${fuseText(fuse)}`, x, y - size * 0.3, size, maxW, PRESSURE_COLOR, alpha);
+    centreText(ctx, blast > 0 ? `BLAST +${blast}` : fuseText(fuse), x, y + size * 0.6, Math.round(size * 0.6), maxW, "#ffffff", alpha);
+    ctx.restore();
+    return;
+  }
+
+  const shown = age >= 0 ? clamp((age - config.pressureFlashSeconds) / PRESSURE_FADE_SECS, 0, 1) : 1;
+  const t = pressureTimer(level, fuse, nextIn, num(rd.ticksLeft, 0));
+  const small = 0.45 * shown;
+  if (t.digits === null) {
+    if (level > 0) centreText(ctx, t.caption, x, y, 18, maxW, "#ffffff", small);
+    ctx.restore();
+    return;
+  }
+  let size = px, alpha: number = config.pressureTimerAlpha;
+  if (t.urgent) {
+    // One beat per second, strongest when the number changes.
+    const left = nextIn / config.tickHz - (fx.time - latestAt);
+    const beat = (1 - (Math.ceil(left) - left)) ** 2;
+    size = Math.round(px * (1 + 0.12 * beat));
+    alpha = 0.4 + 0.2 * beat; // never as faint as the calm digits: red gets lost on brick
+  }
+  centreText(ctx, t.digits, x, y, size, maxW, t.urgent ? PRESSURE_URGENT_COLOR : "#ffffff", alpha * shown);
+  centreText(ctx, t.caption, x, y - px * 0.5 - 8, 18, maxW, "#ffffff", small);
+  if (t.sub) centreText(ctx, t.sub, x, y + px * 0.5 + 6, 16, maxW, "#ffffff", small);
+  ctx.restore();
+}
+
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = fx.camera.viewW;
   const H = fx.camera.viewH;
@@ -1632,6 +1720,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillStyle = "#ffd54a";
     ctx.fillRect(0, 0, W, H);
   }
+  drawPressureTimer(ctx, rd, fx); // under popups, chain numbers and the rest of the HUD
 
   for (let i = popups.length - 1; i >= 0; i--) if (fx.time - popups[i].t0 > (popups[i].life ?? 1.4)) popups.splice(i, 1);
   ctx.globalAlpha = 1;

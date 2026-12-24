@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, slideGuide, torchTimer } from "./assets.js";
+import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureTimer, slideGuide, torchTimer } from "./assets.js";
 import { config } from "./config.js";
 import { REVENGE_BOMB, ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
 
@@ -1211,6 +1211,20 @@ describe("sliding bombs", () => {
     expect(slideGuide(floor(), none, 5, 5, 0, 0)).toEqual([]);
   });
 
+  it("guides fewer cells when the fuse is shorter", () => {
+    const cells = (fuse?: number) => slideGuide(floor(), new Set(), 5, 5, 1, 0, fuse).length;
+    expect([undefined, 45, 30, 26, 23, 19, 15].map(cells)).toEqual([3, 3, 2, 2, 2, 2, 1]);
+    // The marks on the floor follow the round's fuse.
+    const a = ent("a", "player", { bombs: 1, fx: 1, fy: 0 });
+    const marks = (fuse: number) => {
+      const round = roundEnt();
+      Object.assign(round.data as object, { fuse });
+      onSnapshot(null, { round, a }, mockFx(5000));
+      return draw(a, "a").filter((p) => p.op === "stroke" && p.style === "#ffffff" && p.pts.length === 3 && p.alpha > 0.2 && p.alpha < 0.4).length;
+    };
+    expect([45, 30, 15].map(marks)).toEqual([3, 2, 1]);
+  });
+
   it("shows the guide to the local player only, while they hold a ready bomb", () => {
     const a = ent("a", "player", { bombs: 1, fx: 1, fy: 0 });
     const marks = (me: string, more: Ents = {}, e = a) => {
@@ -1338,5 +1352,78 @@ describe("knockout streak", () => {
     expect(change({ ...from, koRange: 0 }, out, 6310).all).not.toContain("STREAK LOST");
     const later = ent("round", "round", { phase: "play", round: 2 });
     expect(change(from, { ...out, deaths: 0, dead: false }, 6320, later).all).not.toContain("STREAK LOST");
+  });
+});
+
+describe("fuse pressure timer", () => {
+  const LEFT = 1350;
+  const round = (more: Record<string, unknown>) => {
+    const r = roundEnt();
+    Object.assign(r.data as object, { ticksLeft: LEFT, level: 0, fuse: 45, nextIn: 1080, ...more });
+    return r;
+  };
+  /** Texts in the middle of the 800 x 600 screen. */
+  function centreTexts(time: number) {
+    const c = badgeCtx();
+    drawOverlay(c.ctx, mockFx(time));
+    return c.texts.filter((t) => t.x === 400 && Math.abs(t.y - 300) < 80);
+  }
+  const at = (more: Record<string, unknown>, time: number) => {
+    onSnapshot(null, { round: round(more) }, mockFx(time));
+    return centreTexts(time);
+  };
+
+  it("counts down to the next step and names the current one", () => {
+    expect(pressureTimer(0, 45, 1080, 2430)).toEqual({ digits: "1:12", caption: "SHORT FUSES IN", sub: null, urgent: false });
+    expect(pressureTimer(0, 45, 900, 2250).digits).toBe("1:00");
+    expect(pressureTimer(0, 45, 885, 2235).digits).toBe("59");
+    expect(pressureTimer(0, 45, 135, 1485)).toMatchObject({ digits: "9", urgent: true });
+    expect(pressureTimer(0, 45, 151, 1501)).toMatchObject({ digits: "11", urgent: false });
+    expect(pressureTimer(1, 30, 300, LEFT)).toEqual({ digits: "20", caption: "FUSE 2.0s", sub: "NEXT STEP", urgent: false });
+    expect([26, 23, 19, 15].map((f, i) => pressureTimer(i + 2, f, 300, LEFT).caption))
+      .toEqual(["FUSE 1.75s · BLAST +1", "FUSE 1.5s · BLAST +2", "FUSE 1.25s · BLAST +3", "FUSE 1.0s · BLAST +4"]);
+  });
+
+  it("has no digits when no further step comes this round", () => {
+    for (const nextIn of [0, 300]) {
+      expect(pressureTimer(5, 15, nextIn, 150)).toEqual({ digits: null, caption: "FUSE 1.0s · BLAST +4", sub: null, urgent: false });
+    }
+    expect(at({ level: 5, fuse: 15, nextIn: 300, ticksLeft: 150 }, 8000).map((t) => t.s)).toEqual(["FUSE 1.0s · BLAST +4"]);
+  });
+
+  it("draws big see-through digits in the centre during play, not in the results or without the data", () => {
+    const [digits, caption] = at({}, 8100);
+    expect(digits).toMatchObject({ s: "1:12", x: 400, y: 300, style: "#ffffff", alpha: config.pressureTimerAlpha });
+    expect(digits.font).toContain(`${config.pressureTimerPx}px`);
+    expect(caption.s).toBe("SHORT FUSES IN");
+    expect(at({ phase: "results", nextIn: 0 }, 8110).map((t) => t.s).join("|")).not.toMatch(/FUSE|\d:\d\d/);
+    expect(at({ level: undefined }, 8120)).toEqual([]);
+  });
+
+  it("turns red and beats in the last 10 seconds", () => {
+    onSnapshot(null, { round: round({ nextIn: 135 }) }, mockFx(8200));
+    const on = centreTexts(8200)[0], off = centreTexts(8200.9)[0];
+    expect(on).toMatchObject({ s: "9", style: "#fca5a5" });
+    expect(on.alpha).toBeCloseTo(0.6);
+    expect(off.alpha).toBeLessThan(0.45);
+    expect(parseInt(on.font.slice(5))).toBeGreaterThan(parseInt(off.font.slice(5)));
+  });
+
+  it("announces a level when it rises, then returns to the countdown", () => {
+    const rise = (from: Record<string, unknown>, to: Record<string, unknown>, time: number) => {
+      onSnapshot({ round: round(from) }, { round: round(to) }, mockFx(time));
+      return centreTexts(time);
+    };
+    const one = { level: 1, fuse: 30, nextIn: 300 }, two = { level: 2, fuse: 26, nextIn: 300 };
+    const first = rise({ nextIn: 1 }, one, 8300);
+    expect(first.map((t) => t.s)).toEqual(["SHORT FUSES!", "2.0s"]);
+    expect(first[0].alpha).toBeCloseTo(0.9);
+    expect(centreTexts(8300 + config.pressureFlashSeconds + 1).map((t) => t.s)).toEqual(["20", "FUSE 2.0s", "NEXT STEP"]);
+    expect(rise(one, two, 8310).map((t) => t.s)).toEqual(["FUSE 1.75s", "BLAST +1"]);
+    // No announcement without a rise, at the end of the round, or for a client that joins late.
+    expect(rise(two, two, 8320)[0].s).toBe("20");
+    expect(rise(two, { phase: "results", level: 0, nextIn: 0 }, 8330).map((t) => t.s).join("|")).not.toMatch(/FUSE/);
+    expect(at(two, 8340)[0].s).toBe("20");
+    expect(rise({ level: undefined }, two, 8350)[0].s).toBe("20");
   });
 });
