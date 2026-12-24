@@ -1,96 +1,56 @@
 [
   {
     "id": "t1",
-    "title": "config: crater start, interval and warning time",
+    "title": "assets: the chain badge counts knockouts, always visible in play; no chain text or pale rings",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 12,
+    "done": false
+  },
+  {
+    "id": "t2",
+    "title": "assets: remove every golden tile visual, sound and effect",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 12,
+    "done": false
+  },
+  {
+    "id": "t3",
+    "title": "rules: chain = knockouts of the round, kept until it ends; most knockouts leads + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "done": false
+  },
+  {
+    "id": "t4",
+    "title": "rules: remove the golden tile, its bonus, blast and bot behaviour + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "done": false
+  },
+  {
+    "id": "t5",
+    "title": "config: remove the golden tile numbers",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 4,
-    "actualMin": 1.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.5
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "rules: from 90 s a random open tile becomes a crater every 15 s + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 20,
-    "actualMin": 7.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 7.7
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "assets: cracking warning, crater hole, collapse effect and status line + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 18,
-    "actualMin": 4.8,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.8
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "rules: a crater never cuts the land; without a safe tile it is skipped",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 5,
-    "actualMin": 1.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.5
-      }
-    ]
-  },
-  {
-    "id": "t5",
-    "title": "assets: warning cracks reach further from the start",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 5,
-    "actualMin": 1.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.4
-      }
-    ]
+    "estMin": 3,
+    "done": false
   }
 ]
