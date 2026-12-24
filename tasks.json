@@ -1,96 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "assets: remove torch drawings, chain bonus label and multiplier ring",
+    "title": "config: shield drop chance, lifetime, grace after an absorbed blast",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 20,
-    "actualMin": 2.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.5
-      }
-    ]
+    "estMin": 3,
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: remove torch and chain bonus/multiplier, every knockout scores 1 + tests",
+    "title": "rules: bricks drop shields, a shield absorbs one blast, uncollected ones expire, bots fetch them + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 3,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 3
-      }
-    ]
+    "estMin": 15,
+    "done": false
   },
   {
     "id": "t3",
-    "title": "config: delete torch and chain multiplier settings",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 5,
-    "actualMin": 1.3,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.3
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: chain number only for chains of 2 or more bombs",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 10,
-    "actualMin": 1.6,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.6
-      }
-    ]
-  },
-  {
-    "id": "t5",
-    "title": "assets: at most one floating text per player at a time",
+    "title": "assets: shield pickup, bubble around the carrier, shatter when it absorbs a blast",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 15,
-    "actualMin": 3,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 3
-      }
-    ]
+    "done": false
   }
 ]
