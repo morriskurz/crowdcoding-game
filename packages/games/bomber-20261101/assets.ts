@@ -1,7 +1,7 @@
 import { clamp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
+import { REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -22,6 +22,13 @@ const FOAM_W = 4; // px
 const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring, hunt badge, popups
 const LEADER_ARC_COLOR = "#ffe3ea"; // progress to the survival bonus, on the red ring
 const HUNT_ENDING_TICKS = 30; // the x2 badge blinks for the last 2 s
+const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
+const REVENGE_DARK = "#2a0a4a";
+const REVENGE_TEXT = "#d9a6ff"; // popup: lighter, to read over its dark outline
+const REVENGE_LIGHT = "#f3e4ff";
+const REVENGE_RING_GAP = 8; // px between the ghost's body and its timer ring; more when it also wears the leader's ring
+const REVENGE_RING_GAP_LEAD = 14;
+const REVENGE_ICON_R = 7; // the bomb over the head of a ghost that still has one
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -43,7 +50,7 @@ let flashStart = -Infinity;
 const chainHits: Array<{ killer: string; t: number }> = [];
 let latestAt = 0; // fx.time of the last snapshot
 const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
-const splashStart = new Map<string, number>(); // fx.time each drowned player hit the water
+const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
 const emberAt = new Map<string, number>(); // fx.time of each torch holder's last ember
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
@@ -474,16 +481,18 @@ function drawHeldTorch(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
-/** A player in the sea: a splash for the first second, then bubbles until the respawn. */
+/** A player in the sea: a splash for the first second, then bubbles until the respawn. Both stay where the player went
+ *  under; the ghost shows while it can still take revenge and wherever it has drifted away from there. */
 function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
   // The rules count in ticks; the start is remembered so the splash runs smoothly at the frame rate.
   const ticks = config.respawnTicks - num(d.respawn, config.respawnTicks);
-  let t0 = splashStart.get(e.id);
-  if (t0 === undefined || Math.abs(fx.time - t0 - ticks / config.tickHz) > 0.25) {
-    t0 = fx.time - ticks / config.tickHz;
-    splashStart.set(e.id, t0);
+  let spot = splashStart.get(e.id);
+  if (!spot || Math.abs(fx.time - spot.t - ticks / config.tickHz) > 0.25) {
+    spot = { t: fx.time - ticks / config.tickHz, x: e.x, y: e.y };
+    splashStart.set(e.id, spot);
   }
-  const age = Math.max(0, fx.time - t0);
+  const { x, y } = spot;
+  const age = Math.max(0, fx.time - spot.t);
   ctx.save();
   if (age < SPLASH_SECS) {
     const t = age / SPLASH_SECS;
@@ -494,7 +503,7 @@ function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string,
       ctx.globalAlpha = 1 - grow * grow;
       ctx.lineWidth = 5 - 2.5 * grow;
       ctx.beginPath();
-      ctx.arc(e.x, e.y, 6 + grow * 32, 0, Math.PI * 2);
+      ctx.arc(x, y, 6 + grow * 32, 0, Math.PI * 2);
       ctx.stroke();
     }
     // Droplets thrown out and up, falling back into the water.
@@ -505,7 +514,7 @@ function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string,
       const out = t * (18 + (k % 3) * 7);
       const up = Math.sin(Math.min(1, t * 1.2) * Math.PI) * (16 + (k % 2) * 10);
       ctx.beginPath();
-      ctx.arc(e.x + Math.cos(a) * out, e.y + Math.sin(a) * out * 0.6 - up, 3.6 - t * 1.6, 0, Math.PI * 2);
+      ctx.arc(x + Math.cos(a) * out, y + Math.sin(a) * out * 0.6 - up, 3.6 - t * 1.6, 0, Math.PI * 2);
       ctx.fill();
     }
     if (str(d.killer, "")) {
@@ -516,9 +525,9 @@ function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string,
       ctx.lineJoin = "round";
       ctx.lineWidth = 4;
       ctx.strokeStyle = "#0b2c52";
-      ctx.strokeText("SPLASH!", e.x, e.y - 42);
+      ctx.strokeText("SPLASH!", x, y - 42);
       ctx.fillStyle = "#ffffff";
-      ctx.fillText("SPLASH!", e.x, e.y - 42); // the name sits right below
+      ctx.fillText("SPLASH!", x, y - 42); // the name sits right below
     }
   } else {
     ctx.strokeStyle = "#d8f2ff";
@@ -527,9 +536,97 @@ function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string,
       const rise = (age * 0.8 + k * 0.27) % 1;
       ctx.globalAlpha = 0.9 * (1 - rise);
       ctx.beginPath();
-      ctx.arc(e.x + (k - 1.5) * 6 + Math.sin(age * 5 + k * 2) * 2, e.y + 9 - rise * 22, 2 + (k % 2) * 1.2 + rise * 1.5, 0, Math.PI * 2);
+      ctx.arc(x + (k - 1.5) * 6 + Math.sin(age * 5 + k * 2) * 2, y + 9 - rise * 22, 2 + (k % 2) * 1.2 + rise * 1.5, 0, Math.PI * 2);
       ctx.stroke();
     }
+  }
+  ctx.restore();
+  if (num(d.revenge, 0) > 0 || Math.hypot(e.x - x, e.y - y) > e.r) drawGhost(ctx, e, d, fx);
+}
+
+/** Vertical float of a ghost. The phase comes from the id: the position changes while it drifts. */
+function ghostBob(id: string, time: number): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 628;
+  return Math.sin(time * 4 + h / 100) * 3;
+}
+
+/** White skull with dark eyes, about 1.3 `r` wide: the face of a revenge bomb. */
+function drawSkull(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(x, y - r * 0.12, r * 0.62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillRect(x - r * 0.34, y + r * 0.3, r * 0.68, r * 0.38);
+  ctx.fillStyle = REVENGE_DARK;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.arc(x + side * r * 0.26, y - r * 0.08, r * 0.19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(x + side * r * 0.12 - r * 0.04, y + r * 0.42, r * 0.08, r * 0.26);
+  }
+}
+
+/** A knocked-out player: faint, or bright purple with a bomb over its head and a timer ring while it can take revenge. */
+function drawGhost(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const r = e.r;
+  const y = e.y + ghostBob(e.id, fx.time);
+  const share = clamp(num(d.revenge, 0) / config.revengeWindowTicks, 0, 1);
+  const armed = share > 0;
+  ctx.save();
+  if (armed) drawGlow(ctx, e.x, e.y - 4, r * 2.6, REVENGE_COLOR, 0.65 + 0.25 * pulse(fx.time, 0.6));
+  ctx.globalAlpha = armed ? 0.75 : 0.35;
+  ctx.fillStyle = armed ? REVENGE_COLOR : playerColor(e.id);
+  ctx.beginPath();
+  ctx.arc(e.x, y - 6, r, Math.PI, 0);
+  ctx.lineTo(e.x + r, y + r - 6);
+  for (let i = 0; i < 4; i++) ctx.lineTo(e.x + r - (i + 0.5) * (r / 2), y + r - 6 - (i % 2 === 0 ? 5 : 0));
+  ctx.lineTo(e.x - r, y + r - 6);
+  ctx.closePath();
+  ctx.fill();
+  if (armed) {
+    ctx.globalAlpha = 1;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = REVENGE_LIGHT;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  // X eyes.
+  ctx.globalAlpha = armed ? 1 : 0.7;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.lineWidth = armed ? 2.5 : 2;
+  for (const ex of [-5, 5]) {
+    ctx.beginPath();
+    ctx.moveTo(e.x + ex - 2.5, y - 9);
+    ctx.lineTo(e.x + ex + 2.5, y - 4);
+    ctx.moveTo(e.x + ex + 2.5, y - 9);
+    ctx.lineTo(e.x + ex - 2.5, y - 4);
+    ctx.stroke();
+  }
+  if (armed) {
+    // What is left of the time to drop it: the gap opens at the top and grows clockwise, over a dark track.
+    const ringR = r + (d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP);
+    ctx.lineCap = "butt";
+    ctx.strokeStyle = "rgba(20,5,40,0.55)";
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y - 3, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = REVENGE_COLOR;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y - 3, ringR, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
+    ctx.stroke();
+    // The bomb it holds, clear of the ring.
+    const by = e.y - 3 - ringR - REVENGE_ICON_R - 3;
+    ctx.fillStyle = REVENGE_COLOR;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(e.x, by, REVENGE_ICON_R, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    drawSkull(ctx, e.x, by, REVENGE_ICON_R * 0.8); // small enough to leave a purple rim
   }
   ctx.restore();
 }
@@ -589,28 +686,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.save();
   drawTrail(ctx, e, fx);
   if (dead) {
-    // Ghost: faded, floating, X eyes.
-    const bob = Math.sin(fx.time * 4 + e.x) * 3;
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y - 6 + bob, r, Math.PI, 0);
-    ctx.lineTo(e.x + r, e.y + r - 6 + bob);
-    for (let i = 0; i < 4; i++) ctx.lineTo(e.x + r - (i + 0.5) * (r / 2), e.y + r - 6 + bob - (i % 2 === 0 ? 5 : 0));
-    ctx.lineTo(e.x - r, e.y + r - 6 + bob);
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalAlpha = 0.7;
-    ctx.strokeStyle = "#0b0e14";
-    ctx.lineWidth = 2;
-    for (const ex of [-5, 5]) {
-      ctx.beginPath();
-      ctx.moveTo(e.x + ex - 2.5, e.y - 9 + bob);
-      ctx.lineTo(e.x + ex + 2.5, e.y - 4 + bob);
-      ctx.moveTo(e.x + ex + 2.5, e.y - 9 + bob);
-      ctx.lineTo(e.x + ex - 2.5, e.y - 4 + bob);
-      ctx.stroke();
-    }
+    drawGhost(ctx, e, d, fx);
     if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
     ctx.restore();
     return;
@@ -811,6 +887,51 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
+/** A ghost's bomb: purple with a skull, pulsing fast, on a lit tile: the only one it burns. */
+function drawRevengeBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const beat = 0.5 + 0.5 * Math.sin(fx.time * 30);
+  const r = e.r * (0.86 + 0.1 * beat);
+  const x0 = e.x - C / 2, y0 = e.y - C / 2;
+  ctx.save();
+  ctx.globalAlpha = 0.4 + 0.25 * beat;
+  ctx.fillStyle = REVENGE_COLOR;
+  ctx.fillRect(x0, y0, C, C);
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = REVENGE_LIGHT;
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(x0 + 1.5, y0 + 1.5, C - 3, C - 3);
+  drawGlow(ctx, e.x, e.y, r * 2, REVENGE_COLOR, 0.4 + 0.4 * beat);
+  const g = ctx.createRadialGradient(e.x - r * 0.4, e.y - r * 0.4, r * 0.1, e.x, e.y, r);
+  g.addColorStop(0, "#dcb0ff");
+  g.addColorStop(0.45, REVENGE_COLOR);
+  g.addColorStop(1, "#4a1580");
+  ctx.fillStyle = g;
+  ctx.strokeStyle = REVENGE_DARK;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  drawSkull(ctx, e.x, e.y, r);
+  ctx.restore();
+}
+
+/** Purple burst that fills its own cell and nothing else. */
+function drawRevengeBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const life = clamp(num(dataOf(e).ticksLeft, 0) / config.blastTicks, 0, 1);
+  const wob = 1 + 0.05 * Math.sin(fx.time * 40 + e.x);
+  ctx.save();
+  ctx.globalAlpha = 0.3 + 0.7 * life;
+  drawGlow(ctx, e.x, e.y, C, REVENGE_COLOR, 0.7 * life);
+  for (const [share, color] of [[1, "#8a1fe0"], [0.8, "#d65cff"], [0.52, REVENGE_LIGHT]] as const) {
+    const w = share === 1 ? C : C * share * (0.5 + 0.5 * life) * wob; // the edge keeps to the cell: that is what burns
+    ctx.fillStyle = color;
+    roundRectPath(ctx, e.x - w / 2, e.y - w / 2, w, w, share === 1 ? 7 : w * 0.4);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const life = clamp(num(d.ticksLeft, 0) / config.blastTicks, 0, 1);
@@ -982,8 +1103,13 @@ function drawTorchPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void
 
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (e.kind === "player") drawPlayer(ctx, e, fx);
-  else if (e.kind === "bomb") drawBomb(ctx, e, fx);
-  else if (e.kind === "blast") drawBlast(ctx, e, fx);
+  else if (e.kind === "bomb") {
+    if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
+    else drawBomb(ctx, e, fx);
+  } else if (e.kind === "blast") {
+    if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
+    else drawBlast(ctx, e, fx);
+  }
   else if (e.kind === "pickup") {
     if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
     else if (dataOf(e).type === TORCH_PICKUP) drawTorchPickup(ctx, e, fx);
@@ -994,6 +1120,11 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
 export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
   const d = dataOf(e);
   const dead = d.dead === true;
+  if (dead && num(d.revenge, 0) > 0) {
+    // Above the bomb the ghost holds.
+    const gap = d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP;
+    return { color: playerColor(e.id), alpha: 0.9, dy: -(gap + 2 * REVENGE_ICON_R + 4), size: 12 };
+  }
   // The renderer's baseline is 6 px above the head; a living player's name sits on top of the bomb pips.
   return { color: playerColor(e.id), alpha: dead ? 0.4 : 1, dy: dead ? -2 : -(headroom(d) + 2 * PIP_R), size: 12 };
 }
@@ -1030,7 +1161,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
-    if (e.kind !== "bomb") continue;
+    if (e.kind !== "bomb" || dataOf(e).type === REVENGE_BOMB) continue; // a revenge bomb uses up none of the owner's
     const owner = str(dataOf(e).owner, "");
     liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
   }
@@ -1066,6 +1197,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (e.kind === "blast") {
       const d = dataOf(e);
       const vol = nearMe(next, e.x, e.y, fx);
+      if (d.revenge === true) {
+        fx.sfx.play("explode", { volume: 0.7 * vol, pitch: 1.4 });
+        fx.particles.emit({ x: e.x, y: e.y, count: 24, color: REVENGE_COLOR, speed: 130, life: 0.5, size: 4, drag: 3 });
+        continue;
+      }
       fx.sfx.play("explode", { volume: vol, pitch: 0.9 + ((e.x + e.y) % 7) * 0.03 });
       if (vol > 0.6) fx.camera.shake(6 + 6 * vol, 0.35);
       fx.particles.emit({ x: e.x, y: e.y, count: 30, color: "#ffb238", speed: 220, life: 0.6, size: 4, drag: 3 });
@@ -1186,6 +1322,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
+    if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) popup(p.x, p.y - 30, "REVENGE!", REVENGE_TEXT, fx, 1.4, 20, true);
     const unhit = num(b.unhitSeq, 0) > num(a.unhitSeq, 0);
     if (unhit) {
       popup(p.x, p.y - 84, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", fx, 2, 20, true);
