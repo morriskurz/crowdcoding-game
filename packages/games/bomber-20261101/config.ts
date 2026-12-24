@@ -57,9 +57,11 @@ export const config = {
   reactorMaxRange: 6, // it never grows past this
   reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
 
-  // Knockout chains (a player's chain = their knockouts of this round) and the chain leader (red ring)
+  // Knockout chains (a player's chain = their banked knockouts of this round) and the chain leader (red ring)
   chainBadgePx: 32, // diameter in screen px of the HUD badge showing the player's knockouts of this round
   leaderBountyPoints: 5, // the only leader bonus, paid on top of the knockout's 1 point for knocking out the chain leader (red ring)
+  bankTicks: 120, // 8 s; a player's pending knockouts count (points and chain) once they have been alive this long after their latest knockout
+  inheritShare: 0.5, // share of a knocked-out player's pending knockouts that goes to whoever knocked them out (rounded up); the rest is lost
 
   // Score burst (particles at the scorer when its score rises)
   scoreBurstCount: 36, // particles for a gain of 1 point

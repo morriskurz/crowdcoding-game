@@ -7,6 +7,9 @@ import { CRATER, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB,
 
 type Ents = Record<string, Entity>;
 
+const SCREENS = [[390, 844], [360, 640], [800, 600], [1024, 768], [1280, 720], [1920, 1080], [844, 390], [853, 480], [688, 387], [768, 1024], [600, 600]];
+const MORE_SCREENS = [[375, 667], [390, 664], [412, 915], [667, 375], [932, 430], [2560, 1080]];
+
 function ent(id: string, kind: string, data: Record<string, unknown>, x = 100, y = 100): Entity {
   return { id, kind, x, y, vx: 0, vy: 0, r: 14, data } as unknown as Entity;
 }
@@ -42,7 +45,7 @@ function mockCtx() {
 /** prev/next maps where `n` victims die to killer `k` for `n` credited knockouts. */
 function scenario(n: number): { prev: Ents; next: Ents } {
   const prev: Ents = { round: roundEnt(), k: ent("k", "player", { deaths: 0, ko: 0 }, 300, 300) };
-  const next: Ents = { round: roundEnt(), k: ent("k", "player", { deaths: 0, ko: n }, 300, 300) };
+  const next: Ents = { round: roundEnt(), k: ent("k", "player", { deaths: 0, ko: 0, pend: n }, 300, 300) };
   for (let i = 0; i < n; i++) {
     const id = `v${i}`;
     prev[id] = ent(id, "player", { deaths: 0, killer: "", ko: 0 }, 100 + i * 10, 100);
@@ -461,8 +464,6 @@ describe("bomb pips", () => {
 });
 
 describe("HUD layout", () => {
-  const SCREENS = [[390, 844], [360, 640], [800, 600], [1024, 768], [1280, 720], [1920, 1080], [844, 390], [853, 480], [688, 387], [768, 1024], [600, 600]];
-
   /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
   function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}, time = 100, others: Record<string, Record<string, unknown>> = {}) {
     const boxes: Box[] = [], texts: { s: string; x: number; y: number; px: number; box: Box }[] = [];
@@ -664,8 +665,7 @@ describe("HUD layout", () => {
   });
 
   it("keeps a place for the chain badge clear of everything else, and its label inside, whole, without changing another panel", () => {
-    const more = [[375, 667], [390, 664], [412, 915], [667, 375], [932, 430], [2560, 1080]];
-    for (const [W, H] of [...SCREENS, ...more]) {
+    for (const [W, H] of [...SCREENS, ...MORE_SCREENS]) {
       const where = `${W}x${H}`;
       const l = hudLayout(W, H), c = l.chain;
       expect(c.h, where).toBeGreaterThanOrEqual(config.chainBadgePx);
@@ -789,7 +789,7 @@ describe("event text", () => {
     ["Kim +1 KO", KO],
     ["SPILL +2", (_prev, next) => { for (const id of ["s1", "s2"]) next[id] = ent(id, "bomb", { type: SPILL_BOMB, owner: "b", rootOwner: "k", fuse: 4, fuseMax: 4 }, 380, 300); }],
     [`BLAST +${2 * config.blastGrowCells}`, seq("round", { level: 1 }, { level: 2 })],
-    ["+6 LEADER KO!", seq("k", { bountySeq: 0 }, { bountySeq: 1 })],
+    ["+5 LEADER KO!", seq("k", { bountySeq: 0 }, { bountySeq: 1 })],
     ["Kim WINS!", seq("round", {}, { phase: "results", winner: "k" })],
   ];
   const event = (text: string) => EVENTS.find(([s]) => s === text)![1];
@@ -846,9 +846,9 @@ describe("event text", () => {
     happen(20200.3, [seq("a", { deaths: 0 }, { deaths: 1, killer: "c" })]);
     happen(20200.6, [event("REVENGE!"), event("SPEED +30%")]);
     expect(words(20200.7)).toEqual(["Kim +1 KO"]);
-    happen(20201.2, [event("+6 LEADER KO!")]);
-    expect(words(20201.2)).toEqual(["+6 LEADER KO!"]);
-    expect(words(20202.6)).toEqual(["+6 LEADER KO!"]);
+    happen(20201.2, [event("+5 LEADER KO!")]);
+    expect(words(20201.2)).toEqual(["+5 LEADER KO!"]);
+    expect(words(20202.6)).toEqual(["+5 LEADER KO!"]);
     expect(words(20202.8)).toEqual([]);
   });
 
@@ -881,11 +881,40 @@ describe("event text", () => {
 
   it("tells a knockout in one text, without the scorer's and the lost streak", () => {
     reset(20250);
-    happen(20250, [KO, seq("b", { koRange: 2 }, { koRange: 0 }), seq("k", { ko: 0, koRange: 0 }, { ko: 1, koRange: 1, bombs: 2 })], "k");
+    happen(20250, [KO, seq("b", { koRange: 2 }, { koRange: 0 }), seq("k", { bombs: 1, koRange: 0 }, { pend: 1, pendIn: 120, koRange: 1, bombs: 2 })], "k");
     expect(shown(20250.5)).toEqual([expect.objectContaining({ s: "Kim +1 KO", style: playerColor("k") })]);
     reset(20260);
     happen(20260, [seq("b", { deaths: 0 }, { deaths: 1, killer: "", drowned: true, dead: true })]);
     expect(words(20260)).toEqual(["KO!"]);
+  });
+
+  it("counts what the knockout puts into the killer's pot: 1 and half of the victim's pot, rounded up", () => {
+    for (const [i, [pot, n]] of [[0, 1], [1, 2], [2, 2], [3, 3], [5, 4]].entries()) {
+      const t = 20261 + i;
+      reset(t);
+      happen(t, [seq("b", { deaths: 0, pend: pot, pendIn: 50 }, { deaths: 1, killer: "k", dead: true, pend: 0, pendIn: 0 }), seq("k", {}, { pend: n, pendIn: 120 })]);
+      expect(words(t), `pot of ${pot}`).toEqual([`Kim +${n} KO`]);
+    }
+    reset(20267); // nobody gets it, and the loss has no text of its own
+    happen(20267, [seq("b", { deaths: 0, pend: 3 }, { deaths: 1, killer: "", dead: true, pend: 0 })]);
+    expect(words(20267)).toEqual(["KO!"]);
+  });
+
+  it("says +1 BOMB for an earned bomb only, not for the one a knockout hands over", () => {
+    const FULL = config.bankTicks;
+    const bomb = (t: number, from: Record<string, unknown>, to: Record<string, unknown>) => {
+      reset(t);
+      happen(t, [seq("m", { bombs: 1, ko: 2, deaths: 0, ...from }, { bombs: 2, ko: 2, deaths: 0, ...to })]);
+      return words(t).includes("+1 BOMB");
+    };
+    // Earned, while the pot rests, runs down or is banked.
+    expect(bomb(20271, {}, {})).toBe(true);
+    expect(bomb(20272, { pend: 2, pendIn: 9 }, { pend: 2, pendIn: 8 })).toBe(true);
+    expect(bomb(20273, { pend: 2, pendIn: 1 }, { pend: 0, pendIn: 0, ko: 4 })).toBe(true);
+    // Handed over: into an empty pot, a full one, and banked at once by the end of the round.
+    expect(bomb(20274, {}, { pend: 1, pendIn: FULL })).toBe(false);
+    expect(bomb(20275, { pend: 2, pendIn: FULL }, { pend: 3, pendIn: FULL })).toBe(false);
+    expect(bomb(20276, { pend: 2, pendIn: 9 }, { pend: 0, pendIn: 0, ko: 5 })).toBe(false);
   });
 
   it("shows pickups and earned bombs to the local player only", () => {
@@ -915,7 +944,7 @@ describe("event text", () => {
 
   it("still plays the sounds and sparks of the events that get no text", () => {
     reset(20340);
-    const fx = happen(20340, [event("Kim WINS!"), event("SPEED +30%"), event("SPILL +2"), event("+6 LEADER KO!"), KO, seq("k", { score: 0 }, { score: 6 })]);
+    const fx = happen(20340, [event("Kim WINS!"), event("SPEED +30%"), event("SPILL +2"), event("+5 LEADER KO!"), KO, seq("k", { score: 0 }, { score: 5 })]);
     const sounds = fx.sfx.play.mock.calls.map(([n]: any[]) => n), colors = fx.particles.emit.mock.calls.map(([o]: any[]) => o.color);
     for (const n of ["powerup", "pickup", "hurt"]) expect(sounds).toContain(n);
     for (const c of ["#ffd54a", "#35e0ff", "#ff2d2d", playerColor("b"), playerColor("k")]) expect(colors).toContain(c);
@@ -1488,15 +1517,43 @@ describe("chain leader", () => {
 
   it("pops up the leader bounty when bountySeq rises, in place of the KO text", () => {
     onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(3000)); // clears what earlier tests left
-    const from = { bountySeq: 0, ko: 0, score: 0 };
-    const hit = change(from, { bountySeq: 1, ko: 1, score: 6 }, 3000, "a");
-    const bounty = find(hit.texts, "+6 LEADER KO!")!;
+    const from = { bountySeq: 0, ko: 0, pend: 0, score: 0 };
+    const hit = change(from, { bountySeq: 1, pend: 1, score: 5 }, 3000, "a");
+    const bounty = find(hit.texts, "+5 LEADER KO!")!;
     expect(bounty).toBeDefined();
     expect(find(hit.texts, "+1 KO")).toBeUndefined();
     expect(hit.sounds).toContain("powerup");
-    const plain = change(from, { ...from, ko: 1, score: 1 }, 3010, "a");
+    const plain = change(from, { ...from, pend: 1 }, 3010, "a");
     expect(find(plain.texts, "LEADER KO")).toBeUndefined();
     expect(plain.sounds).not.toContain("powerup");
+  });
+
+  it("plays a coin when the local player's pot grows and the richer sound when it is banked", () => {
+    const pot = (pend: number, ko: number, more: Record<string, unknown> = {}) => ({ pend, pendIn: pend ? 60 : 0, ko, deaths: 0, ...more });
+    const sounds = (from: Record<string, unknown>, to: Record<string, unknown>, me = "a") => change(from, to, 3020, me).sounds.filter((n: string) => n === "coin" || n === "powerup");
+    expect(sounds(pot(0, 2), pot(1, 2))).toEqual(["coin"]);
+    expect(sounds(pot(2, 2), pot(4, 2))).toEqual(["coin"]);
+    expect(sounds(pot(3, 2), pot(1, 2, { deaths: 1, dead: true }))).toEqual(["coin"]); // scored in the tick of their own knockout
+    expect(sounds(pot(3, 2), pot(0, 5))).toEqual(["powerup"]);
+    expect(sounds(pot(3, 2), pot(3, 2))).toEqual([]);
+    expect(sounds(pot(3, 2), pot(0, 2, { deaths: 1, dead: true }))).toEqual([]); // lost
+    expect(sounds(pot(0, 2), pot(1, 2), "")).toEqual([]);
+    expect(sounds(pot(3, 2), pot(0, 5), "")).toEqual([]);
+  });
+
+  it("plays one sound, the round's own, when the end of the round banks the pot", () => {
+    for (const [winner, want] of [["a", "win"], ["b", "powerup"]]) {
+      const fx = Object.assign(mockFx(3030), { me: "a" });
+      const end = ent("round", "round", { phase: "results", round: 1, winner });
+      onSnapshot({ round: roundEnt(), a: player({ pend: 2, ko: 0 }), b: ent("b", "player", {}) }, { round: end, a: player({ pend: 0, ko: 2 }), b: ent("b", "player", {}) }, fx);
+      expect(fx.sfx.play.mock.calls.map(([n]: any[]) => n)).toEqual([want]);
+    }
+  });
+
+  it("points the spectator camera at the most knockouts, pot included, when no bomb lies", () => {
+    onSnapshot(null, { round: roundEnt() }, mockFx(3035));
+    const list = [player({ ko: 2, pend: 0 }), ent("b", "player", { ko: 1, pend: 2 }, 300, 300)];
+    expect(spectateTarget(list, {}, mockFx(3035))!.focus).toBe("b");
   });
 
   it("marks the leader on the scoreboard", () => {
@@ -1539,30 +1596,31 @@ describe("chain leader", () => {
   describe("badge in the HUD", () => {
     interface Mark { x: number; y: number; r: number; span: number; w: number; style: string; scale: number }
     /** The badge's texts, discs (filled) and rings (stroked) for players a (local unless `me` says otherwise) and b. */
-    function badge(a: Record<string, unknown>, o: { me?: string; b?: Record<string, unknown>; phase?: string; time?: number } = {}) {
+    function badge(a: Record<string, unknown>, o: { me?: string; b?: Record<string, unknown>; phase?: string; time?: number; size?: number[]; bob?: string } = {}) {
       const time = o.time ?? 3060;
       const fx = mockFx(time);
-      Object.assign(fx, { me: o.me ?? "a", names: { a: "Ann", b: "Bob" } });
+      Object.assign(fx, { me: o.me ?? "a", names: { a: "Ann", b: o.bob ?? "Bob" } });
+      if (o.size) [fx.camera.viewW, fx.camera.viewH] = o.size;
       const round = roundEnt();
       Object.assign(round.data as object, { phase: o.phase ?? "play" });
       onSnapshot(null, { round, a: player(a), b: ent("b", "player", o.b ?? {}) }, fx);
       return overlay(fx);
     }
     function overlay(fx: any) {
-      const texts: { s: string; style: string }[] = [], discs: Mark[] = [], rings: Mark[] = [];
+      const texts: { s: string; x: number; y: number; w: number; style: string }[] = [], discs: Mark[] = [], rings: Mark[] = [];
       let arc = { x: 0, y: 0, r: 0, span: 0 }, at = { x: 0, y: 0, scale: 1 };
       const stack: typeof at[] = [];
       const ctx: any = new Proxy({} as Record<string, unknown>, {
         get(t, prop) {
           if (prop === "save") return () => { stack.push({ ...at }); };
           if (prop === "restore") return () => { at = stack.pop()!; };
-          if (prop === "translate") return (x: number, y: number) => { at.x += x; at.y += y; };
+          if (prop === "translate") return (x: number, y: number) => { at.x += x * at.scale; at.y += y * at.scale; };
           if (prop === "scale") return (s: number) => { at.scale *= s; };
           if (prop === "beginPath") return () => { arc = { x: 0, y: 0, r: 0, span: 0 }; };
-          if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { arc = { x: at.x + x, y: at.y + y, r, span: to - from }; };
+          if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { arc = { x: at.x + x * at.scale, y: at.y + y * at.scale, r, span: to - from }; };
           if (prop === "fill") return () => { if (arc.r > 10) discs.push({ ...arc, w: 0, style: String(t.fillStyle), scale: at.scale }); };
           if (prop === "stroke") return () => { if (arc.r > 10) rings.push({ ...arc, w: Number(t.lineWidth), style: String(t.strokeStyle), scale: at.scale }); };
-          if (prop === "fillText") return (s: string) => { texts.push({ s, style: String(t.fillStyle) }); };
+          if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x: at.x + x * at.scale, y: at.y + y * at.scale, w: s.length * 7, style: String(t.fillStyle) }); };
           if (prop === "measureText") return (s: string) => ({ width: s.length * 7 });
           return () => undefined;
         },
@@ -1626,7 +1684,103 @@ describe("chain leader", () => {
       expect(said[i + 1]).toBe(" KO chain");
     });
 
-    it("is not there for spectators without a leader, nor in the results", () => {
+    const GOLD = "#ffc21a";
+    const POT = { ko: 4, pend: 2, pendIn: 60 };
+    /** The badge over two seconds, 50 frames a second. */
+    const beats = (a: Record<string, unknown>, o: Parameters<typeof badge>[1] = {}) => Array.from({ length: 100 }, (_, i) => badge(a, { ...o, time: 3070 + i / 50 }));
+
+    it("beats while knockouts are pending, smoothly, by a fifth and three times in 2 s, and is still without", () => {
+      const sizes = beats(POT).map((b) => b.discs[0].r * b.discs[0].scale);
+      expect(Math.max(...sizes) / Math.min(...sizes)).toBeCloseTo(1.2, 1);
+      for (let i = 1; i < sizes.length; i++) expect(Math.abs(sizes[i] - sizes[i - 1])).toBeLessThan(0.5); // px a frame
+      expect(sizes.filter((v, i) => i > 0 && i < 99 && v > sizes[i - 1] && v >= sizes[i + 1])).toHaveLength(3);
+      for (const lead of [false, true]) for (const pot of [{}, { pend: 0, pendIn: 0 }]) {
+        const [first, ...rest] = beats({ ko: 4, lead, ...pot });
+        for (const b of rest) expect(b).toEqual(first);
+        expect(first.discs[0].scale).toBe(1);
+        expect(first.rings.map((x) => x.style)).toEqual([lead ? RED : "#ffffff"]);
+      }
+    });
+
+    it("stays inside its panel and off its label at the peak, and its label inside, on every screen", () => {
+      for (const size of [...SCREENS, ...MORE_SCREENS]) for (const lead of [false, true]) for (const me of ["a", ""]) for (const bob of ["Bob", "Player number 2"]) {
+        const pot = { ko: 12, pend: 12, pendIn: 60, lead };
+        if (!me && !lead) continue; // no badge
+        const where = `${size.join("x")} ${me || bob}`;
+        const c = hudLayout(size[0], size[1]).chain;
+        let peak = 0;
+        for (const b of beats(me ? pot : {}, { me, b: me ? {} : pot, size, bob })) {
+          const label = b.texts.filter((t) => t.y === c.y + c.h / 2 && t.x > c.x + c.h / 2 + 1 && t.x < c.x + c.w);
+          expect(label.map((t) => t.s).join(""), where).toContain("+12");
+          for (const m of [...b.discs, ...b.rings]) {
+            const reach = (m.r + m.w / 2) * m.scale;
+            peak = Math.max(peak, reach);
+            expect(m.x - reach, where).toBeGreaterThanOrEqual(c.x - 0.01);
+            expect(m.y - reach, where).toBeGreaterThanOrEqual(c.y - 0.01);
+            expect(m.y + reach, where).toBeLessThanOrEqual(c.y + c.h + 0.01);
+            expect(m.x + reach, where).toBeLessThan(label[0].x - 3);
+          }
+          for (const t of label) expect(t.x + t.w, where).toBeLessThanOrEqual(c.x + c.w);
+        }
+        expect(peak, where).toBeGreaterThanOrEqual(16.9); // never smaller than the still badge at its peak
+      }
+    });
+
+    it("runs a gold ring down to the moment the pot is banked, inside the leader's whole red one", () => {
+      for (const lead of [false, true]) {
+        for (const share of [1, 0.75, 0.25]) {
+          const { rings } = badge({ ...POT, lead, pendIn: share * config.bankTicks });
+          const gold = rings.filter((x) => x.style === GOLD);
+          expect(gold.map((x) => x.span / CIRCLE)).toEqual([expect.closeTo(share)]);
+          const red = rings.filter((x) => x.style === RED);
+          expect(red).toHaveLength(lead ? 1 : 0);
+          for (const x of red) {
+            expect(x.span).toBeCloseTo(CIRCLE);
+            expect(x.r - x.w / 2).toBeGreaterThanOrEqual(gold[0].r + gold[0].w / 2);
+          }
+        }
+      }
+    });
+
+    it("says in gold what is pending, for spectators after the leader's name, and the count stays the banked one", () => {
+      const own = badge(POT);
+      const off = badge({}, { me: "" }).said;
+      expect(added(own.said, off)).toEqual(["4", "+2 pending"]);
+      expect(own.texts.find((t) => t.s === "+2 pending")!.style).toBe(GOLD);
+      const label = (bob: string) => badge({}, { me: "", b: { ...POT, lead: true }, bob, size: [390, 844] }).texts.slice(-2);
+      expect(label("Bob").map((t) => [t.s, t.style])).toEqual([["Bob", playerColor("b")], [" +2 pending", GOLD]]);
+      const [name, stake] = label("Bartholomew the Third");
+      expect(name.s).toMatch(/^Barth.*…$/);
+      expect([stake.s, stake.style]).toEqual([" +2", GOLD]);
+    });
+
+    it("shows spectators the biggest pot while nobody leads, beating, and the leader as soon as there is one", () => {
+      const pot = (pend: number) => ({ ko: 0, pend, pendIn: 60 });
+      const whose = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+        const r = badge(a, { me: "", b, size: [390, 844] });
+        expect(r.discs.length).toBeLessThanOrEqual(1);
+        return r.discs.length ? r.texts.slice(-2)[0].s : null;
+      };
+      expect(whose(pot(1), {})).toBe("Ann");
+      expect(whose(pot(1), pot(2))).toBe("Bob");
+      expect(whose(pot(1), pot(1))).toBe("Bob"); // a tie: it stays
+      expect(whose(pot(2), pot(1))).toBe("Ann");
+      expect(whose(pot(1), pot(1))).toBe("Ann");
+      expect(whose({ ...pot(3), dead: true }, pot(1))).toBe("Bob");
+      expect(whose({}, {})).toBeNull();
+      expect(whose(pot(1), pot(1))).toBe("Ann"); // nobody had it: the first id
+      expect(whose(pot(3), { ko: 1, lead: true })).toBe("Bob");
+      const sizes = beats({}, { me: "", b: pot(1) }).map((b) => b.discs[0].scale);
+      expect(Math.max(...sizes) / Math.min(...sizes)).toBeCloseTo(1.2, 1);
+    });
+
+    it("keeps showing a local player their own, whoever has a pot", () => {
+      const { said } = badge({ ko: 0 }, { b: { ko: 0, pend: 3, pendIn: 60 } });
+      expect(said).toContain("Your KO chain");
+      expect(said.join("|")).not.toContain("pending");
+    });
+
+    it("is not there for spectators while nobody leads or carries a pot, nor in the results", () => {
       for (const r of [
         badge({ ko: 3 }, { me: "" }),
         badge({ ko: 4, lead: true }, { phase: "results" }),
@@ -1650,6 +1804,88 @@ describe("chain leader", () => {
           expect(said).toContain("2");
         }
       }
+    });
+  });
+
+  describe("glow of a player with a pot", () => {
+    const GOLD = "#ffc21a";
+    /** The gold glows of a player: size and brightness, and how many sprites and shapes were drawn before each. */
+    function glows(data: Record<string, unknown>, time = 1, before: Entity[] = [], cuts: number[][] = []) {
+      const out: { r: number; alpha: number; order: number }[] = [], texts: string[] = [];
+      let order = 0, arc: number[] = [];
+      const canvas = () => {
+        const c: any = { width: 0, height: 0, color: "" };
+        c.getContext = () => new Proxy({}, { get: (_t, prop) => prop === "createRadialGradient"
+          ? () => ({ addColorStop: (at: number, color: string) => { if (at === 1 && color === "rgba(255,194,26,0)") c.color = GOLD; } }) : () => undefined });
+        return c;
+      };
+      vi.stubGlobal("document", { createElement: canvas });
+      const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+        get(t, prop) {
+          if (prop === "globalAlpha" || prop === "globalCompositeOperation") return t[prop];
+          if (prop === "drawImage") return (img: any, x: number, _y: number, w: number) => {
+            if (img.color === GOLD) { out.push({ r: w / 2, alpha: Number(t.globalAlpha), order }); expect(x + w / 2).toBe(100); }
+            order++;
+          };
+          if (prop === "fill" || prop === "stroke") return () => { order++; };
+          if (prop === "arc") return (...a: number[]) => { arc = a; };
+          if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+          if (prop === "clip") return (rule?: string) => { if (rule === "evenodd") cuts.push(arc); };
+          if (prop === "fillText") return (s: string) => { texts.push(s); };
+          if (prop === "measureText") return () => ({ width: 50 });
+          return () => undefined;
+        },
+      });
+      const fx = mockFx(time);
+      drawEntity(ctx, ent("elsewhere", "bomb", {}, 500, 500), mockFx(time - 1)); // an earlier frame
+      for (const e of before) drawEntity(ctx, e, fx);
+      order = 0;
+      drawEntity(ctx, player(data), fx);
+      expect(texts).toEqual([]);
+      return out;
+    }
+
+    it("is there only while knockouts are pending and the player lives, under everything else", () => {
+      for (const more of [{}, { lead: true }, { shield: true }, { boost: 60 }, { protect: 20 }]) {
+        const on = glows({ pend: 1, pendIn: 60, ...more });
+        expect(on).toHaveLength(1);
+        expect(on[0].order).toBeLessThanOrEqual(1); // only the trail lies deeper
+        for (const off of [{ pend: 0 }, {}, { ko: 5, koRange: 3 }]) expect(glows({ ...off, ...more })).toEqual([]);
+      }
+      for (const gone of [{ dead: true }, { dead: true, revenge: 30 }, { dead: true, drowned: true }]) expect(glows({ pend: 2, ...gone })).toEqual([]);
+    });
+
+    it("leaves out the players and bombs drawn before it, and only those within its reach", () => {
+      const near = [ent("n", "player", {}, 126, 100), ent("bm", "bomb", { owner: "n", fuse: 20, fuseMax: 45 }, 100, 130)];
+      const cuts: number[][] = [];
+      expect(glows({ pend: 3 }, 6000, [...near, ent("far", "player", {}, 200, 100)], cuts)).toHaveLength(1);
+      expect(cuts.map(([x, y]) => [x, y])).toEqual([[126, 100], [100, 130]]);
+      for (const c of cuts) expect(c[2]).toBeGreaterThan(14 * 1.12);
+    });
+
+    it("reaches beyond the ring its player wears", () => {
+      for (const [worn, ring] of [[{ lead: true }, 26], [{ boost: 60 }, 21], [{ shield: true }, 23], [{ lead: true, shield: true }, 29]] as const) {
+        expect(glows({ pend: 1, ...worn })[0].r).toBeGreaterThan(ring + 6);
+      }
+    });
+
+    it("grows and brightens with the pot up to three knockouts", () => {
+      const [one, two, three, many] = [1, 2, 3, 12].map((pend) => glows({ pend })[0]);
+      for (const [a, b] of [[one, two], [two, three]]) {
+        expect(b.r).toBeGreaterThan(a.r + 1);
+        expect(b.alpha).toBeGreaterThan(a.alpha + 0.05);
+      }
+      expect(many).toEqual(three);
+    });
+
+    it("swells and fades smoothly, three times in 2 s, at a size a phone shows", () => {
+      const list = Array.from({ length: 100 }, (_, i) => glows({ pend: 1 }, 5000 + i / 50)[0]);
+      const alphas = list.map((g) => g.alpha), body = 14 * 1.12;
+      expect(alphas.filter((v, i) => i > 0 && i < 99 && v > alphas[i - 1] && v >= alphas[i + 1])).toHaveLength(3);
+      for (let i = 1; i < list.length; i++) expect(Math.abs(alphas[i] - alphas[i - 1])).toBeLessThan(0.05);
+      expect(Math.min(...alphas)).toBeGreaterThan(0.4); // never gone
+      expect(Math.max(...alphas) - Math.min(...alphas)).toBeGreaterThan(0.2);
+      for (const g of list) expect([g.r > body * 1.6, g.r < body * 2.1]).toEqual([true, true]);
     });
   });
 

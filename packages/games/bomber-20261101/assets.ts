@@ -10,7 +10,11 @@ const SPEED_COLOR = "#35e0ff";
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
 const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
-const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player
+const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player; also the pot of pending knockouts
+const POT_TRACK = "#5a4310"; // under the pot's ring, where its time is used up
+const POT_PULSE = 1.2; // the badge's size at the peak of a beat, against its smallest
+const POT_PULSE_HZ = 1.5;
+const POT_GLOW_STEPS = 3; // a carrier's glow grows and brightens up to this many pending knockouts
 const STREAK_CORE = "#ff3b0a";
 const STREAK_PIP_R = 7;
 const STREAK_PIP_GAP = 17;
@@ -84,7 +88,8 @@ const spillBombMarks: Entity[] = []; // spilled bombs of this frame; the overlay
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
-let leader: string | null = null; // the spectator camera's top scorer
+let leader: string | null = null; // the player the spectator camera is on when no bomb lies: the most knockouts, pot included
+let potHolder: string | null = null; // whose badge spectators see while nobody leads: the biggest pot
 let flashStart = -Infinity;
 const koHits: Array<{ killer: string; t: number }> = []; // recent knockouts: 5 by one player within a second flash the screen
 let latestAt = 0; // fx.time of the last snapshot
@@ -282,7 +287,7 @@ export interface HudLayout {
   goal: { x: number; y: number; w: number; h: number; px: number }; // GOAL_TEXT, centred in it at a font size of px
   board: { x: number; y: number; w: number; rows: number };
   timer: { x: number; y: number; w: number }; // the room it has; the panel is centred in it
-  chain: Box; // the KO chain badge and its label; empty for spectators without a leader, and in the results
+  chain: Box; // the KO chain badge and its label; empty for spectators while nobody leads or carries a pot, and in the results
 }
 
 /**
@@ -645,6 +650,48 @@ function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
+}
+
+/** The beat of everything that shows a pot of pending knockouts, 0..1: the badge and the carrier's glow swell together. */
+const potBeat = (time: number): number => pulse(time, 1 / POT_PULSE_HZ);
+
+const discs: Array<{ id: string; x: number; y: number; r: number }> = []; // the players and bombs drawn so far this frame, without their rings
+const potGlows = new Map<number, Sprite>(); // by the share of the radius that lies under the player
+
+/** A gold disc, solid up to `share` of its radius and fading to nothing at the rim. Not additive: that turns grey on the sea's blue. */
+function potGlow(share: number): Sprite {
+  let s = potGlows.get(share);
+  if (!s) {
+    s = makeSprite(128, 128, (g) => {
+      const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      for (const [at, alpha] of [[0, 1], [share, 1], [share + (1 - share) * 0.5, 0.55], [1, 0]]) grad.addColorStop(at, `rgba(255,194,26,${alpha})`); // STREAK_COLOR
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 128, 128);
+    });
+    potGlows.set(share, s);
+  }
+  return s;
+}
+
+/** Gold glow under a living player who carries pending knockouts, around whatever ring they wear. It leaves out the players
+ *  and bombs drawn before this one, so it lies under them too. */
+function drawPotGlow(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const pend = num(d.pend, 0);
+  if (pend <= 0) return;
+  const step = clamp(pend, 1, POT_GLOW_STEPS) - 1, beat = potBeat(fx.time);
+  const inner = d.shield === true ? e.r + shieldGap(d) + 2 : d.lead === true ? e.r + 12 : num(d.boost, 0) > 0 ? e.r + 6 : e.r * 1.12;
+  const radius = inner + 10 + 2 * step + 3.5 * beat;
+  ctx.save();
+  for (const o of discs) {
+    if (o.id === e.id || Math.hypot(o.x - e.x, o.y - e.y) >= radius + o.r) continue;
+    ctx.beginPath();
+    ctx.rect(e.x - radius, e.y - radius, radius * 2, radius * 2);
+    ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2);
+    ctx.clip("evenodd");
+  }
+  ctx.globalAlpha = 0.55 + 0.1 * step + 0.25 * beat;
+  ctx.drawImage(potGlow(Math.round((inner / (inner + 14)) * 20) / 20) as CanvasImageSource, e.x - radius, e.y - radius, radius * 2, radius * 2);
+  ctx.restore();
 }
 
 /** Speed boost, drawn under the body: streaks behind the movement and a pulsing ring that blinks at the end. */
@@ -1219,6 +1266,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     return;
   }
   startShatter(e, d, fx);
+  drawPotGlow(ctx, e, d, fx);
   const boost = num(d.boost, 0);
   if (boost > 0) drawBoost(ctx, e, boost, fx);
   const shoved = num(d.shoved, 0);
@@ -1983,6 +2031,7 @@ function offerText(fx: Fx, rank: number, text: string, color: string, x: number,
 
 function forgetFrame(): void {
   bodies.length = 0;
+  discs.length = 0;
   nameTags.clear();
   nameWidths.clear();
   self = null;
@@ -2001,6 +2050,7 @@ function recordBody(e: Entity, fx: Fx): void {
   startFrame(fx);
   const d = dataOf(e);
   const r = e.r;
+  discs.push({ id: e.id, x: e.x, y: e.y, r: r * 1.12 + 1 });
   const still = e.kind === "bomb"; // bombs never move
   const vx = still ? 0 : num(e.vx, 0), vy = still ? 0 : num(e.vy, 0);
   const add = (left: number, top: number, right: number, bottom: number) => {
@@ -2138,6 +2188,12 @@ function shieldGone(e: Entity, prev: Readonly<Ents>, next: Readonly<Ents>, fx: F
   } else if (num(dataOf(e).ttl, Infinity) <= 5) {
     fx.particles.emit({ x: e.x, y: e.y, count: 5, color: SHIELD_SHADE, speed: 35, life: 0.35, size: 2.5, drag: 2, additive: false });
   }
+}
+
+/** Knockouts a player was credited with between two snapshots of a round; what they had in their pot is lost if they were knocked out. */
+function knockoutsScored(a: Record<string, unknown>, b: Record<string, unknown>): number {
+  const kept = num(b.deaths, 0) > num(a.deaths, 0) ? 0 : num(a.pend, 0);
+  return num(b.pend, 0) + num(b.ko, 0) - num(a.ko, 0) - kept;
 }
 
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
@@ -2291,7 +2347,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       fx.sfx.play(mine ? "die" : "hurt", { volume: mine ? 1 : 0.45 * nearMe(next, p.x, p.y, fx) });
       if (mine) fx.camera.shake(12, 0.5);
       const killer = str(b.killer, "");
-      offerText(fx, RANK.knockout, killer ? `${nameOf(killer)} +1 KO` : "KO!", killer ? playerColor(killer) : "#ff6b6b", p.x, p.y, mine || isMe(killer));
+      const n = 1 + Math.ceil(num(a.pend, 0) * config.inheritShare); // what goes into the killer's pot, as in the rules
+      offerText(fx, RANK.knockout, killer ? `${nameOf(killer)} +${n} KO` : "KO!", killer ? playerColor(killer) : "#ff6b6b", p.x, p.y, mine || isMe(killer));
       if (killer) {
         koHits.push({ killer, t: fx.time });
         for (let i = koHits.length - 1; i >= 0; i--) {
@@ -2304,19 +2361,21 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         }
       }
     }
-    const koUp = num(b.ko, 0) > num(a.ko, 0);
+    const scored = pr.round === nr.round && knockoutsScored(a, b) > 0;
     // A knockout hands over a bomb too, but has its own text.
-    if (mine && !koUp && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity)) {
+    if (mine && !scored && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity)) {
       offerText(fx, RANK.bomb, "+1 BOMB", "#ffb02e", p.x, p.y, true);
     }
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
     if (gain > 0) scoreFountain(p, gain, fx);
-    if (koUp && mine) fx.sfx.play("coin");
+    if (scored && mine) fx.sfx.play("coin");
+    // Their pot is banked. At the end of a round its own sound plays instead.
+    if (mine && nr.phase !== "results" && num(b.ko, 0) > num(a.ko, 0)) fx.sfx.play("powerup");
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
-      // All the knockout gives: its own point and the bounty.
-      offerText(fx, RANK.bounty, `+${1 + config.leaderBountyPoints} LEADER KO!`, LEADER_COLOR, p.x, p.y, mine || p.id === myHunter);
+      // The points paid at once; the knockout itself waits in the pot.
+      offerText(fx, RANK.bounty, `+${config.leaderBountyPoints} LEADER KO!`, LEADER_COLOR, p.x, p.y, mine || p.id === myHunter);
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
@@ -2326,7 +2385,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   }
 }
 
-/** Spectator camera: the winner during results, else the biggest bunch of bombs, else the top scorer. */
+/** Spectator camera: the winner during results, else the biggest bunch of bombs, else whoever has the most knockouts, banked or in the pot. */
 export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<string, string>>, _fx: Fx): { x: number; y: number; focus?: string } | null {
   const players = list.filter((e) => e.kind === "player");
   const rd = dataOf(latest["round"]);
@@ -2347,7 +2406,7 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
     return { x, y, focus: players.some((p) => p.id === owner) ? owner : undefined };
   }
   if (!players.length) return null;
-  const ko = (e: Entity) => num(dataOf(e).ko, 0);
+  const ko = (e: Entity) => num(dataOf(e).ko, 0) + num(dataOf(e).pend, 0);
   let top = players.find((p) => p.id === leader) ?? players[0];
   for (const p of players) if (ko(p) > ko(top)) top = p;
   leader = top.id;
@@ -2401,50 +2460,91 @@ function drawGoal(ctx: CanvasRenderingContext2D, goal: HudLayout["goal"]): void 
   ctx.fillText(GOAL_TEXT, goal.x + goal.w / 2, goal.y + goal.h / 2);
 }
 
+/** Whose badge spectators see: the leader's, else the living player's with the biggest pot. On a tie it stays where it is. */
+function badgeForSpectators(players: readonly Entity[]): Entity | undefined {
+  const lead = players.find((p) => dataOf(p).lead === true);
+  const pot = (p: Entity) => (dataOf(p).dead === true ? 0 : num(dataOf(p).pend, 0));
+  let top: Entity | undefined;
+  if (!lead) for (const p of players) {
+    const more = pot(p) - (top ? pot(top) : 0);
+    if (more > 0 || (more === 0 && top && (p.id === potHolder || (top.id !== potHolder && p.id < top.id)))) top = p;
+  }
+  potHolder = top?.id ?? null;
+  return lead ?? top;
+}
+
 /**
- * The KO chain badge: a player's knockouts of the round in a ring, and whose they are.
- * The local player's, from 0 on and as a ghost too; spectators see the leader's.
+ * The KO chain badge: a player's banked knockouts of the round in a ring, and whose they are.
+ * The local player's, from 0 on and as a ghost too; spectators see the leader's,
+ * and before anyone leads that of whoever carries the biggest pot.
+ * While knockouts wait in the player's pot it beats, a gold ring runs down to the moment they are banked, and the label
+ * says how many there are.
  */
-function drawChainBadge(ctx: CanvasRenderingContext2D, box: Box, p: Entity, mine: boolean, name: string): void {
+function drawChainBadge(ctx: CanvasRenderingContext2D, box: Box, p: Entity, mine: boolean, name: string, time: number): void {
   const d = dataOf(p);
-  const count = String(num(d.ko, 0));
-  const r = config.chainBadgePx / 2, rim = 4;
+  const count = String(num(d.ko, 0)), pend = num(d.pend, 0), lead = d.lead === true;
+  const r = config.chainBadgePx / 2;
   const cx = box.x + box.h / 2, cy = box.y + box.h / 2;
   ctx.save();
   ctx.globalAlpha = 1;
   ctx.setLineDash([]);
   panel(ctx, box.x, box.y, box.w, box.h, 0.82);
 
+  const ring = (color: string, radius: number, width: number, share = 1) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
+    ctx.stroke();
+  };
+  ctx.save();
+  let rim = 4;
+  if (pend > 0) {
+    // At its peak it fills the panel's height, or is POT_PULSE times its usual size where there is more room.
+    const peak = Math.min(POT_PULSE, box.h / 2 / r);
+    const scale = (peak / POT_PULSE) * (1 + (POT_PULSE - 1) * potBeat(time));
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+    ctx.translate(-cx, -cy);
+  }
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.fillStyle = "#0b0e14";
   ctx.fill();
-  ctx.strokeStyle = d.lead === true ? LEADER_COLOR : "#ffffff";
-  ctx.lineWidth = rim;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r - rim / 2, 0, Math.PI * 2);
-  ctx.stroke();
+  if (pend > 0) {
+    // As on a ghost's ring, the gap opens at the top and grows clockwise. The leader keeps a whole red ring around it.
+    const gold = lead ? 3 : 4, red = lead ? 2.5 : 0;
+    rim = gold + red;
+    if (lead) ring(LEADER_COLOR, r - red / 2, red);
+    ring(POT_TRACK, r - red - gold / 2, gold);
+    ring(STREAK_COLOR, r - red - gold / 2, gold, clamp(num(d.pendIn, 0) / config.bankTicks, 0, 1));
+  } else ring(lead ? LEADER_COLOR : "#ffffff", r - rim / 2, rim);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = font(fitPx(ctx, count, 21, 2 * (r - rim) - 3), 700);
   ctx.fillStyle = "#ffffff";
   ctx.fillText(count, cx, cy + 1);
+  ctx.restore();
 
   const x = cx + r + 8, room = box.x + box.w - 8 - x;
   ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
   ctx.font = font(13, 600);
   const fits = (s: string) => ctx.measureText(s).width <= room;
-  const own = "Your KO chain", short = "KO chain", of = ` ${short}`;
+  const own = "Your KO chain", short = "KO chain", stake = `+${pend} pending`;
+  const color = pend > 0 ? STREAK_COLOR : HUD.dim;
+  // With a pot, a name that would be cut leaves out the word instead: the gold number still says it.
+  const of = pend > 0 ? (fits(`${name} ${stake}`) ? ` ${stake}` : ` +${pend}`) : ` ${short}`;
   // Too narrow for the whole label, or for a letter of the name: without whose it is.
   if (mine || !fits(`${name.slice(0, 1)}…${of}`)) {
-    ctx.fillStyle = HUD.dim;
-    ctx.fillText(mine && fits(own) ? own : short, x, cy);
+    ctx.fillStyle = color;
+    ctx.fillText(pend > 0 ? (fits(stake) ? stake : `+${pend}`) : mine && fits(own) ? own : short, x, cy);
   } else {
     const whose = fitText(ctx, name, room - ctx.measureText(of).width);
     ctx.fillStyle = playerColor(p.id);
     ctx.fillText(whose, x, cy);
     const w = ctx.measureText(whose).width;
-    ctx.fillStyle = HUD.dim;
+    ctx.fillStyle = color;
     ctx.fillText(of, x + w, cy);
   }
   ctx.restore();
@@ -2528,8 +2628,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     })), !wide);
   }
 
-  const chained = me ?? players.find((p) => dataOf(p).lead === true);
-  if (play && chained) drawChainBadge(ctx, layout.chain, chained, chained === me, name(chained.id));
+  const chained = me ?? badgeForSpectators(players);
+  if (play && chained) drawChainBadge(ctx, layout.chain, chained, chained === me, name(chained.id), fx.time);
   ctx.restore();
 }
 

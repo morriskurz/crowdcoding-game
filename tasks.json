@@ -1,51 +1,31 @@
 [
   {
     "id": "t1",
-    "title": "assets: the chain badge counts knockouts, always visible in play; no chain text or pale rings",
+    "title": "config: bank time and inherited share",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 12,
-    "actualMin": 3.4,
+    "estMin": 2,
+    "actualMin": 1.3,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 3.4
+        "minutes": 1.3
       }
     ]
   },
   {
     "id": "t2",
-    "title": "assets: remove every golden tile visual, sound and effect",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 12,
-    "actualMin": 2.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.2
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "rules: chain = knockouts of the round, kept until it ends; most knockouts leads + tests",
+    "title": "rules: knockouts pend, bank after 8 s alive, killer inherits half + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 18,
+    "estMin": 20,
     "actualMin": 4.6,
     "done": true,
     "attempts": [
@@ -57,39 +37,40 @@
     ]
   },
   {
-    "id": "t4",
-    "title": "rules: remove the golden tile, its bonus, blast and bot behaviour + tests",
+    "id": "t3",
+    "title": "assets: badge pulses while knockouts are pending; texts and sounds follow",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 18,
-    "actualMin": 5.6,
+    "estMin": 15,
+    "actualMin": 4.9,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 5.6
+        "minutes": 4.9
       }
     ]
   },
   {
-    "id": "t5",
-    "title": "config: remove the golden tile numbers",
+    "id": "t4",
+    "title": "assets: pulsing gold glow on players who carry pending knockouts",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 3,
-    "actualMin": 1.3,
+    "estMin": 12,
+    "actualMin": 4.5,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.3
+        "minutes": 4.5
       }
     ]
   }
