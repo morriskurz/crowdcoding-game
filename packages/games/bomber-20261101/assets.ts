@@ -20,7 +20,6 @@ const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's
 const DOOMED_FOAM = "#ffffff";
 const FOAM_W = 4; // px
 const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring and event text
-const CHAIN_COLOR = "#d5d9e3"; // scoreboard ring of everyone else with a chain
 const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
 const REVENGE_DARK = "#2a0a4a";
 const REVENGE_TEXT = "#d9a6ff"; // its text: lighter, to read over a dark outline
@@ -103,7 +102,7 @@ const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pi
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null; // the spectator camera's top scorer
 let flashStart = -Infinity;
-const chainHits: Array<{ killer: string; t: number }> = []; // recent chain knockouts: 5 within a second flash the screen
+const koHits: Array<{ killer: string; t: number }> = []; // recent knockouts: 5 by one player within a second flash the screen
 let latestAt = 0; // fx.time of the last snapshot
 const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
@@ -301,7 +300,7 @@ export interface HudLayout {
   goal: { x: number; y: number; w: number; h: number; px: number }; // GOAL_TEXT, centred in it at a font size of px
   board: { x: number; y: number; w: number; rows: number };
   timer: { x: number; y: number; w: number }; // the room it has; the panel is centred in it
-  chain: Box; // the chain badge and its label; kept free while there is no chain
+  chain: Box; // the KO chain badge and its label; empty for spectators without a leader, and in the results
 }
 
 /**
@@ -1083,14 +1082,14 @@ function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
   ctx.restore();
 }
 
-/** A scoreboard dot in a small ring: red for the leader, as in the arena, pale for everyone else with a chain. */
-function drawChainDot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string, lead: boolean): void {
+/** The leader's scoreboard dot: in a small red ring, as in the arena. */
+function drawLeaderDot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string): void {
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.arc(x, y, r - 2.5, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = lead ? LEADER_COLOR : CHAIN_COLOR;
-  ctx.lineWidth = lead ? 2.5 : 2;
+  ctx.strokeStyle = LEADER_COLOR;
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.arc(x, y, r + 0.5, 0, Math.PI * 2);
   ctx.stroke();
@@ -2236,7 +2235,6 @@ const TEXT_POP_SECS = 0.12; // it grows to its full size this fast
 const TEXT_PX = 26; // on screen
 const TEXT_PX_SMALL = 22; // phones
 const TEXT_OUTLINE = 6;
-const CHAIN_TEXT_MIN = 3; // bombs
 const LOOKAHEAD_TICKS = 7.5; // 0.5 s
 const LOOKAHEAD_MARGIN = 10; // px; also absorbs a screen shake
 const RING_STEP = 12; // px between two candidate places in the same direction
@@ -2245,7 +2243,7 @@ const GRID_COST = 40; // px a place off the event's axes counts as further away
 const UNSTABLE_COST = 120; // the same for a place that something is about to walk into
 
 /** Importance of the events. The local player's own beat others of the same rank, never those above. */
-const RANK = { winner: 9, bounty: 8, blastGrow: 7, chain: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2, bomb: 1 } as const;
+const RANK = { winner: 8, bounty: 7, blastGrow: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2, bomb: 1 } as const;
 
 interface Point { x: number; y: number }
 export interface Box { x: number; y: number; w: number; h: number }
@@ -2459,7 +2457,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); claims.clear(); flashStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); claims.clear(); flashStart = -Infinity; koHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) {
     offerText(fx, RANK.blastGrow, `BLAST +${num(nr.level, 0) * config.blastGrowCells}`, BLAST_GROW_COLOR, scene.width / 2, C);
   }
@@ -2588,15 +2586,14 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       if (mine) fx.camera.shake(12, 0.5);
       const killer = str(b.killer, "");
       offerText(fx, RANK.knockout, killer ? `${nameOf(killer)} +1 KO` : "KO!", killer ? playerColor(killer) : "#ff6b6b", p.x, p.y, mine || isMe(killer));
-      const killerEnt = killer ? next[killer] : undefined;
-      if (killer && killerEnt && num(dataOf(killerEnt).chain, 0) >= 2) {
-        chainHits.push({ killer, t: fx.time });
-        for (let i = chainHits.length - 1; i >= 0; i--) {
-          if (fx.time - chainHits[i].t > 1) chainHits.splice(i, 1);
+      if (killer) {
+        koHits.push({ killer, t: fx.time });
+        for (let i = koHits.length - 1; i >= 0; i--) {
+          if (fx.time - koHits[i].t > 1) koHits.splice(i, 1);
         }
-        for (const h of chainHits) {
+        for (const h of koHits) {
           let n = 0;
-          for (const o of chainHits) if (o.killer === h.killer) n++;
+          for (const o of koHits) if (o.killer === h.killer) n++;
           if (n >= 5) { flashStart = fx.time; break; }
         }
       }
@@ -2610,11 +2607,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     const gain = num(b.score, 0) - num(a.score, 0);
     if (gain > 0) scoreFountain(p, gain, fx);
     if (koUp && mine) fx.sfx.play("coin");
-    // The bomb count of a finished chain, at the cell of its first bomb.
-    const links = num(b.chain, 0), cx = num(b.chainCx, -1), cy = num(b.chainCy, -1);
-    if (pr.round === nr.round && num(b.chainSeq, 0) > num(a.chainSeq, 0) && links >= CHAIN_TEXT_MIN && cx >= 0 && cy >= 0) {
-      offerText(fx, RANK.chain, `CHAIN x${links}`, "#ffffff", centre(cx), centre(cy), mine);
-    }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
       // All the knockout gives: its own point and the bounty.
@@ -2704,12 +2696,12 @@ function drawGoal(ctx: CanvasRenderingContext2D, goal: HudLayout["goal"]): void 
 }
 
 /**
- * The chain badge: the longest chain of the round in a ring, and whose it is.
- * The local player's chain; without one the chain leader's.
+ * The KO chain badge: a player's knockouts of the round in a ring, and whose they are.
+ * The local player's, from 0 on and as a ghost too; spectators see the leader's.
  */
 function drawChainBadge(ctx: CanvasRenderingContext2D, box: Box, p: Entity, mine: boolean, name: string): void {
   const d = dataOf(p);
-  const chain = String(num(d.chain, 0));
+  const count = String(num(d.ko, 0));
   const r = config.chainBadgePx / 2, rim = 4;
   const cx = box.x + box.h / 2, cy = box.y + box.h / 2;
   ctx.save();
@@ -2728,23 +2720,26 @@ function drawChainBadge(ctx: CanvasRenderingContext2D, box: Box, p: Entity, mine
   ctx.stroke();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = font(fitPx(ctx, chain, 21, 2 * (r - rim) - 3), 700);
+  ctx.font = font(fitPx(ctx, count, 21, 2 * (r - rim) - 3), 700);
   ctx.fillStyle = "#ffffff";
-  ctx.fillText(chain, cx, cy + 1);
+  ctx.fillText(count, cx, cy + 1);
 
   const x = cx + r + 8, room = box.x + box.w - 8 - x;
   ctx.textAlign = "left";
   ctx.font = font(13, 600);
-  if (mine) {
+  const fits = (s: string) => ctx.measureText(s).width <= room;
+  const own = "Your KO chain", short = "KO chain", of = ` ${short}`;
+  // Too narrow for the whole label, or for a letter of the name: without whose it is.
+  if (mine || !fits(`${name.slice(0, 1)}…${of}`)) {
     ctx.fillStyle = HUD.dim;
-    ctx.fillText("Your chain", x, cy);
+    ctx.fillText(mine && fits(own) ? own : short, x, cy);
   } else {
-    const whose = fitText(ctx, name, room - ctx.measureText(" chain").width);
+    const whose = fitText(ctx, name, room - ctx.measureText(of).width);
     ctx.fillStyle = playerColor(p.id);
     ctx.fillText(whose, x, cy);
     const w = ctx.measureText(whose).width;
     ctx.fillStyle = HUD.dim;
-    ctx.fillText(" chain", x + w, cy);
+    ctx.fillText(of, x + w, cy);
   }
   ctx.restore();
 }
@@ -2822,15 +2817,13 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const { x: bx, y: by, w: bw } = layout.board;
     hudBoard(ctx, bx, by, bw, "", top.map((p, i) => ({
       name: meBelow && p === me ? `${myRank}. ${name(p.id)}` : name(p.id), value: String(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
-      // Everyone with a chain wears a ring; the leader's (the bounty target) is red, as in the arena.
-      icon: dataOf(p).lead === true || num(dataOf(p).chain, 0) >= 1
-        ? (g, x, y, r) => drawChainDot(g, x, y, r, playerColor(p.id), dataOf(p).lead === true)
-        : undefined,
+      // Only the leader (the bounty target) wears a ring, red as in the arena.
+      icon: dataOf(p).lead === true ? (g, x, y, r) => drawLeaderDot(g, x, y, r, playerColor(p.id)) : undefined,
     })), !wide);
   }
 
   const chained = me ?? players.find((p) => dataOf(p).lead === true);
-  if (play && chained && num(dataOf(chained).chain, 0) > 0) drawChainBadge(ctx, layout.chain, chained, chained === me, name(chained.id));
+  if (play && chained) drawChainBadge(ctx, layout.chain, chained, chained === me, name(chained.id));
   ctx.restore();
 }
 
