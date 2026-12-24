@@ -117,6 +117,11 @@ describe("chain badge", () => {
     expect(badges(7200)).toHaveLength(0);
   });
 
+  it("shows no number for a single bomb", () => {
+    finish(7250, 1, 6, 3);
+    expect(badges(7250)).toHaveLength(0);
+  });
+
   it("clears the numbers when the next round starts", () => {
     finish(7300, 4, 6, 3);
     expect(badges(7300)).toHaveLength(1);
@@ -599,6 +604,47 @@ describe("popups where a lot happens at once", () => {
       const t = 5040 + i * 3.37; // near the top edge and zoomed out, as on the stream: that is where the rounding shows
       expect(shown([t, t, t], t + 0.007 * (i % 90), 0, -(i % 97) * 0.21, (i % 31) - 10, 0.7115384615384616).length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("wide screens", () => {
+  const wideFx = (time: number) => {
+    const fx = mockFx(time);
+    const zoom = 464 / (config.rows * config.cell);
+    Object.assign(fx, { names: { k: "Kim", v0: "Vic", v1: "Val" } });
+    Object.assign(fx.camera, { viewW: 853, viewH: 480, zoom, shakeX: 0, worldToScreen: (x: number, y: number) => ({ x: 262 + x * zoom, y: 8 + y * zoom }) });
+    return fx;
+  };
+  /** Texts on screen after two knockouts at once by the hunter of the chain leader, with a stolen chain. */
+  function frame(time: number, at = time) {
+    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, wideFx(time));
+    const { prev, next } = scenario(2, 6);
+    Object.assign(prev.k.data as object, { koRange: 0, chainSeq: 0, bountySeq: 0, stealSeq: 0 });
+    Object.assign(next.k.data as object, { koRange: 1, chainSeq: 1, chainCx: 5, chainCy: 5, bountySeq: 1, stealSeq: 1, steal: 2 });
+    const pressure = { level: 1, fuse: 30, nextIn: 300, ticksLeft: 1350 };
+    Object.assign(next.round.data as object, pressure);
+    onSnapshot(prev, next, wideFx(time));
+    const c = badgeCtx();
+    drawOverlay(c.ctx, wideFx(at));
+    const px = (f: string) => Number(/(\d+)px/.exec(f)![1]);
+    return { column: c.texts.filter((t) => t.x < 262).map((t) => t.s), large: c.texts.filter((t) => t.x >= 262 && px(t.font) >= 20).map((t) => t.s) };
+  }
+
+  // Their times lie ahead of the other tests': a new round clears what is left.
+  afterEach(() => { onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, wideFx(12300)); });
+
+  it("keeps one large popup on the field and lists the events in the column", () => {
+    const { column, large } = frame(12000);
+    expect(large.filter((t) => t !== "6")).toEqual(["+2 CHAIN STOLEN"]);
+    expect(large).toContain("6"); // the chain's number is not a popup
+    for (const line of ["Kim", "KO x2", `LEADER KO +${config.leaderBountyPoints}`, "STOLE CHAIN +2"]) expect(column).toContain(line);
+    expect(frame(12100, 12107).column).not.toContain("KO x2"); // gone after a while
+  });
+
+  it("counts down to shorter fuses in the column, not on the field", () => {
+    const { column, large } = frame(12200);
+    expect(column).toContain("FUSE 2.0s · NEXT 20");
+    expect(large.join("|")).not.toMatch(/FUSE|20|NEXT/);
   });
 });
 
@@ -1551,10 +1597,10 @@ describe("fuse pressure timer", () => {
           }
         }
         if (news.length) shown.push(where);
-        else expect(where).toMatch(/^844x390 .* dead true$/); // no room beside the knocked-out banner
+        else expect(where).toMatch(/^(844x390|1280x720) /); // wide: the HUD column names the level instead
       }
     }
-    expect(shown.length).toBeGreaterThanOrEqual(27);
+    expect(shown.length).toBe(18);
   });
 
   it("draws nothing stronger than 0.6 within 80 px of the centre during an announcement", () => {

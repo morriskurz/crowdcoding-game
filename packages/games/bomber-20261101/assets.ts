@@ -1,4 +1,4 @@
-import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, isNarrow, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, isNarrow, fitText, makeSprite, outlined, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
@@ -81,7 +81,7 @@ type Ents = Record<string, Entity>;
 
 // Client-only effect state, fed by snapshots (never game state).
 let latest: Ents = {};
-interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; layer?: Layer; lift?: number; push?: number }
+interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; layer?: Layer; lift?: number; push?: number; rank?: number }
 type Layer = "top" | "spill"; // `top` popups stay put, over the ghost markers and the rising ones; `spill` ones rise, over everything in the arena
 const POPUP_RISE = 28; // px per second
 const popupFont = (p: Popup): string => `bold ${p.size ?? 17}px Geist, system-ui, sans-serif`;
@@ -1494,7 +1494,7 @@ function drawSpillBlasts(ctx: CanvasRenderingContext2D, list: ReadonlyArray<{ bl
     crossPath(ctx, blast);
     ctx.stroke();
   }
-  for (const { blast, t } of list.slice(-3)) { // the newest: more shockwaves at once hide the arena
+  for (const { blast, t } of list.slice(-1)) { // the newest only: several shockwaves at once hide the arena
     const end = (Math.max(blast.up, blast.down, blast.left, blast.right) + 1.2) * C; // past the tips
     const radius = C * 0.5 + (end - C * 0.5) * (1 - (1 - t) ** 2);
     for (const [color, w, alpha] of [[SPILL_DARK, 9, 0.6], [blast.color, 5, 1]] as const) {
@@ -1713,10 +1713,22 @@ const POPUP_SPOT = 1.5 * C; // one floating text per layer within this distance
 const sameSpot = (p: Popup, x: number, y: number, layer?: Layer): boolean => p.layer === layer && Math.hypot(p.x - x, p.y - y) <= POPUP_SPOT;
 
 /** A new text replaces the older ones of its layer around the same spot. */
-function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean, layer?: Layer): void {
+function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean, layer?: Layer): Popup {
   for (let i = popups.length - 1; i >= 0; i--) if (sameSpot(popups[i], x, y, layer)) popups.splice(i, 1);
-  popups.push({ x, y, text, color, t0: fx.time, life, size, outline, layer });
+  const p: Popup = { x, y, text, color, t0: fx.time, life, size, outline, layer };
+  popups.push(p);
   if (popups.length > 40) popups.shift();
+  return p;
+}
+
+/** One line of the event list in the HUD column of wide screens: who did what. */
+interface News { who: string; text: string; color: string; t0: number }
+const NEWS_SECS = 6;
+const news: News[] = []; // newest last
+
+function addNews(who: string, text: string, color: string, fx: Fx): void {
+  news.push({ who, text, color, t0: fx.time });
+  if (news.length > 12) news.shift();
 }
 
 /** "SPILL +N" over a knocked-out player whose `bombs` just fell; higher up when another one is close by (one on the same spot is replaced). */
@@ -1730,8 +1742,7 @@ function spillPopup(victim: Entity | undefined, bombs: readonly Entity[], color:
     lift = near[0].lift;
     popups.splice(popups.indexOf(near[0]), 1);
   }
-  popup(x, y, `SPILL +${bombs.length}`, color, fx, 1.8, 28, true, "spill");
-  popups[popups.length - 1].lift = lift;
+  Object.assign(popup(x, y, `SPILL +${bombs.length}`, color, fx, 1.8, 28, true, "spill"), { lift, rank: 2 });
 }
 
 /** The bomb count of a finished chain, on the cell of its first bomb. A lone bomb is no chain: its cell shows none. */
@@ -1799,7 +1810,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (wEnt) fx.particles.emit({ x: wEnt.x, y: wEnt.y, count: 70, color: "#ffd54a", speed: 240, life: 1.3, size: 3, drag: 2 });
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; chainBadges.clear(); spillGlows.clear(); shatters.clear(); flashStart = -Infinity; pressureStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; news.length = 0; chainBadges.clear(); spillGlows.clear(); shatters.clear(); flashStart = -Infinity; pressureStart = -Infinity; chainHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) pressureStart = fx.time;
 
   // Broken bricks: debris where a block turned into floor.
@@ -1951,6 +1962,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (koUp) {
       popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
       if (mine) fx.sfx.play("coin");
+      const kos = num(b.ko, 0) - num(a.ko, 0);
+      const victims = Object.values(next).filter((v) => v.kind === "player" && prev[v.id] && num(dataOf(v).deaths, 0) > num(dataOf(prev[v.id]).deaths, 0) && dataOf(v).killer === p.id);
+      addNews(p.id, kos > 1 ? `KO x${kos}` : victims.length === 1 ? `KO ${fx.names?.[victims[0].id] ?? "player"}` : "KO", "#ffd54a", fx);
       const cells = num(b.koRange, 0) - num(a.koRange, 0);
       if (cells > 0) popup(p.x, streakPopupY(p, b), `BLAST +${cells}`, STREAK_TEXT, fx, 2, 24, true, "top");
       else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, streakPopupY(p, b), "MAX BLAST", STREAK_TEXT, fx, 2, 24, true, "top");
@@ -1961,19 +1975,22 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
     // The bounty takes the place of the "+N KO" popup of the same moment, and a stolen chain that of the bounty.
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
-      popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true);
+      popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true).rank = 6;
+      addNews(p.id, `LEADER KO +${config.leaderBountyPoints}`, LEADER_COLOR, fx);
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
     if (pr.round === nr.round && num(b.stealSeq, 0) > num(a.stealSeq, 0)) {
-      popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true);
+      popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true).rank = 5;
+      addNews(p.id, `STOLE CHAIN +${num(b.steal, 1)}`, LEADER_COLOR, fx);
     }
     if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
       // Under the bomb's tile: the popups of the knockout a moment ago are still rising above it.
-      popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, "top");
+      popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, "top").rank = 1;
     }
     if (num(b.unhitSeq, 0) > num(a.unhitSeq, 0)) {
-      popup(p.x, p.y - 84, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", fx, 2, 20, true);
+      popup(p.x, p.y - 84, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", fx, 2, 20, true).rank = 3;
+      addNews(p.id, `UNTOUCHED +${config.leaderUnhitPoints}`, "#ff6b81", fx);
       if (mine) fx.sfx.play("powerup");
     }
   }
@@ -2012,11 +2029,27 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
 const POPUP_GAP = 25; // px between two popups of the same moment
 const POPUP_MAX_PUSH = 80; // px a popup may move up to find a free place
 
+const POPUP_LARGE = 20; // px font size from which a popup counts as large
+const HEADLINE_SECS = 0.8; // a large popup stays at least this long before the next one takes over
+let headline: Popup | null = null;
+
+/** Wide screens list the events beside the arena, so the field keeps a single large popup: the most important one. */
+function keepOneLarge(fx: Fx): void {
+  const large = popups.filter((p) => (p.size ?? 0) >= POPUP_LARGE);
+  if (headline && !large.includes(headline)) headline = null;
+  if (!headline || fx.time - headline.t0 >= HEADLINE_SECS) {
+    const newer = large.filter((p) => p !== headline).sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0) || b.t0 - a.t0);
+    headline = newer[0] ?? headline;
+  }
+  for (const p of large) if (p !== headline) popups.splice(popups.indexOf(p), 1);
+}
+
 /**
  * Keeps popups readable where many things happen at once: a new popup removes older ones it would cover,
  * and those of the same moment stack upwards.
  */
 function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  if (wideLayout(fx.camera.viewW, fx.camera.viewH)) keepOneLarge(fx);
   const z = fx.camera.zoom;
   const placed: Array<{ x: number; y: number; w: number; t0: number }> = [];
   // "SPILL +N" keeps its place: rising popups that would run into it go.
@@ -2053,6 +2086,37 @@ function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
 
 /** Top edge of the timer panel (58 px high): below the host's status line on narrow screens. */
 const timerTop = (fx: Fx) => (isNarrow(fx.camera.viewW, fx.camera.viewH) ? 62 : 8);
+
+/** The rest of the HUD column on wide screens: the fuse countdown, then what just happened, newest first. */
+function drawColumn(ctx: CanvasRenderingContext2D, rd: RoundData, fx: Fx, x: number, y: number, w: number, name: (id: string) => string): void {
+  ctx.save();
+  ctx.textBaseline = "middle";
+  if (typeof rd.level === "number" && typeof rd.fuse === "number" && typeof rd.nextIn === "number") {
+    const t = pressureTimer(rd.level, rd.fuse, rd.nextIn, rd.ticksLeft);
+    const text = t.digits === null ? t.caption : rd.level > 0 ? `${t.caption} · NEXT ${t.digits}` : `${t.caption} ${t.digits}`;
+    ctx.textAlign = "center";
+    ctx.font = "bold 13px Geist, system-ui, sans-serif";
+    panel(ctx, x, y, w, 24, 0.75);
+    ctx.fillStyle = t.urgent ? PRESSURE_URGENT_COLOR : "#ffffff";
+    ctx.fillText(text, x + w / 2, y + 12.5, w - 12);
+    y += 32;
+  }
+  ctx.textAlign = "left";
+  ctx.font = "bold 13px Geist, system-ui, sans-serif";
+  const bottom = fx.camera.viewH - 50; // the vote chip of the overlay sits at the bottom left
+  for (let i = news.length - 1; i >= 0 && y + 20 <= bottom; i--) {
+    const n = news[i];
+    const left = NEWS_SECS - (fx.time - n.t0);
+    if (left <= 0) break;
+    ctx.globalAlpha = clamp(left, 0, 1);
+    const who = fitText(ctx, name(n.who), w * 0.45);
+    outlined(ctx, who, x + 6, y + 10, playerColor(n.who), 3);
+    const from = x + 12 + ctx.measureText(who).width;
+    outlined(ctx, fitText(ctx, n.text, x + w - from), from, y + 10, n.color, 3);
+    y += 20;
+  }
+  ctx.restore();
+}
 
 /** Popups float up from where they happened and fade; `top` ones stay where they are; those of a layer fade late. */
 function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void {
@@ -2185,10 +2249,8 @@ function drawPressureTimer(ctx: CanvasRenderingContext2D, rd: Record<string, unk
   if (rd.phase !== "play" || typeof rd.level !== "number" || typeof rd.fuse !== "number" || typeof rd.nextIn !== "number") return;
   const { level, fuse, nextIn } = rd as unknown as RoundData;
   const W = fx.camera.viewW, H = fx.camera.viewH;
-  // The middle of the arena, which on wide screens has the HUD column to its left.
-  const wide = wideLayout(W, H);
-  const x = wide ? fx.camera.worldToScreen(scene.width / 2, 0).x : W / 2, y = H / 2;
-  const maxW = wide ? scene.width * fx.camera.zoom - 16 : W - 32;
+  if (wideLayout(W, H)) return; // there it is a line in the HUD column
+  const x = W / 2, y = H / 2, maxW = W - 32;
   const px = pressurePx(W, H);
   ctx.save();
   ctx.textAlign = "center";
@@ -2328,6 +2390,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   let hudBottom = wide ? py : Math.max(py + timerH, narrow ? boardBottom : 0);
   // When the next ring sinks: under the timer, on narrow and wide screens under the scoreboard.
   const live = playing();
+  let columnY = Math.max(boardBottom, py + timerH) + 8; // wide: next free y of the HUD column
   if (live && live.sunk < config.sinkMaxRings && live.sinkIn > 0) {
     const warn = warnedRing(live) >= 0;
     const left = Math.ceil(live.sinkIn / config.tickHz);
@@ -2340,7 +2403,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     let x = W / 2, y = py + 62 + (size + 10) / 2;
     if (wide) {
       x = colX + colW / 2;
-      y = Math.max(boardBottom, py + timerH) + 8 + (size + 10) / 2;
+      y = columnY + (size + 10) / 2;
     } else if (narrow && boardBottom > 0) {
       // It may cover the border row but no playable one; without that much room it goes beside the scoreboard.
       const under = boardBottom + 4 + (size + 10) / 2;
@@ -2360,8 +2423,10 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     panel(ctx, x - w / 2, y - h / 2, w, h, 0.75);
     ctx.fillStyle = warn ? "#ff5a47" : "#ffffff";
     ctx.fillText(text, x, y + 1);
-    if (!wide) hudBottom = Math.max(hudBottom, y + h / 2);
+    if (wide) columnY = y + h / 2 + 6;
+    else hudBottom = Math.max(hudBottom, y + h / 2);
   }
+  if (wide && live) drawColumn(ctx, live, fx, colX, columnY, colW, name);
 
   // Knocked out: a slim banner under the rest of the HUD, so the ghost stays in view while its player steers it.
   ctx.textAlign = "center";
@@ -2387,15 +2452,12 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillText(info, midX, y + 12, bw - 16);
   }
 
-  if (live) {
+  if (live && !wide) {
     if (narrow && boardBottom > 0) {
       // Under the scoreboard is the arena already; to its right is room.
       const left = boardRight + 8, right = W - 8;
       const bottom = knockedOut ? hudBottom + 4 : H * 0.4;
       drawPressureNews(ctx, live, fx, { x: (left + right) / 2, maxW: right - left, top: besideTop, bottom, y: (besideTop + boardBottom) / 2 - 8 });
-    } else if (wide) {
-      const top = hudBottom + (knockedOut ? 54 : 4);
-      drawPressureNews(ctx, live, fx, { x: midX, maxW: scene.width * fx.camera.zoom - 16, top, bottom: H * 0.4, y: H * 0.22 });
     } else {
       const top = hudBottom + (knockedOut ? 54 : 4);
       const maxW = boardBottom > 0 ? W - 2 * (boardRight + 8) : W - 32; // clear of the scoreboard at the left
