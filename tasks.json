@@ -54,5 +54,27 @@
         "minutes": 4.8
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "rules: a crater never cuts the land; without a safe tile it is skipped",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 5,
+    "done": false
+  },
+  {
+    "id": "t5",
+    "title": "assets: warning cracks reach further from the start",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 5,
+    "done": false
   }
 ]
