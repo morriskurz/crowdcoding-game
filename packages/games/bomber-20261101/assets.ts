@@ -84,7 +84,8 @@ const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn th
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
 const reactorMarks: number[] = []; // range of the reactor drawn this frame; the overlay puts the number over the pressure timer
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
-let leader: string | null = null;
+let leader: string | null = null; // the spectator camera's top scorer
+let chainLeadId: string | null = null; // the chain leader (the bounty target), from the last snapshot: their bombs carry a red mark
 let flashStart = -Infinity;
 let pressureStart = -Infinity; // fx.time when the fuse pressure level last rose
 const chainHits: Array<{ killer: string; t: number }> = []; // recent chain knockouts: 5 within a second flash the screen
@@ -1073,6 +1074,32 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.arc(tipX, tipY, 2 + flick, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
+  if (chainLeadId !== null && str(d.owner, "") === chainLeadId) drawLeaderBombMark(ctx, e.x, e.y, r, fx.time);
+}
+
+/** Red crosshair on a bomb of the chain leader: a ring just outside the body and four ticks pointing in. */
+function drawLeaderBombMark(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, time: number): void {
+  const ringR = r + 4 + Math.sin(time * Math.PI * 3); // beats with the leader's own ring
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([]);
+  ctx.lineCap = "butt";
+  // Dark below, red on top: the late fuse glows red as well.
+  for (const [color, width, extra] of [["#0b0e14", 6, 1.5], [LEADER_COLOR, 3, 0]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(x, y, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const from = ringR + 4 + extra, to = ringR - 8 - extra;
+      ctx.moveTo(x + dx * from, y + dy * from);
+      ctx.lineTo(x + dx * to, y + dy * to);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /** How far the reactor is on its way to the next +1 (0..1); a full ring once it has its maximum range. */
@@ -1669,7 +1696,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latestAt = fx.time;
   for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
+  chainLeadId = null;
   for (const e of Object.values(next)) {
+    if (e.kind === "player" && dataOf(e).lead === true) chainLeadId = e.id;
     // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
     const type = dataOf(e).type;
     if (e.kind !== "bomb" || type === REVENGE_BOMB || type === REACTOR_BOMB || type === SPILL_BOMB) continue;
@@ -1863,6 +1892,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
+    const steal = pr.round === nr.round && num(b.stealSeq, 0) > num(a.stealSeq, 0);
+    if (steal) popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true); // on top of the bounty
     if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
       // Under the bomb's tile: the popups of the knockout a moment ago are still rising above it.
       popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, "top");
@@ -1874,7 +1905,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     if (num(b.torchKoSeq, 0) > num(a.torchKoSeq, 0)) {
       // On top of whatever else pops up over this player right now.
-      const up = bounty || unhit ? 112 : 84;
+      const up = steal ? 136 : bounty || unhit ? 112 : 84;
       popup(p.x, p.y - up, `TORCH x${config.torchKoFactor} · CHAIN ${num(b.chain, 0)}`, TORCH_COLOR, fx, 2.5, 22, true);
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: TORCH_COLOR, speed: 230, life: 0.9, size: 4, drag: 2 });
       fx.particles.emit({ x: p.x, y: p.y, count: 15, color: TORCH_RING_COLOR, speed: 290, life: 0.9, size: 3, drag: 2 });

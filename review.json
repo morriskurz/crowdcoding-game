@@ -1,88 +1,42 @@
 {
-  "intent": "A knocked-out player's unused bombs spill onto the floor where they fell and blow up a quarter second later at full blast range. Each of these blasts belongs to the player who scored the knockout and makes that player's chain one longer, so saving up bombs is now a risk.",
+  "intent": "Bombs laid by the chain leader carry a red target mark so everyone sees whose bombs they are. Whoever knocks the leader out steals half of the leader's chain count on top of their own, and the leader drops to 0.",
   "accept": [
-    "When a player with unused bombs is knocked out by a blast, one fast-blinking bomb per unused bomb appears on the death cell (further ones on free neighbouring floor cells) and blasts 4 ticks (0.25 s) later with the victim's full blast range",
-    "Each such blast adds 1 to the chain length of the player credited with the knockout, and its knockouts and shockwaves count for that player",
-    "A player with no unused bomb (all their bombs lie on the field) spills nothing; a player who drowned spills nothing",
-    "The spilled bombs look clearly different from a normal bomb (in the victim's colour, flashing fast) and the victim still has the same number of bombs after respawning",
-    "In the after clip a knockout is followed by an extra cross-shaped blast at the place where the player fell"
+    "Every bomb owned by the current chain leader shows a clear red mark that other players' bombs do not have",
+    "Knocking out the chain leader adds floor(leader chain / 2), at least 1, to the killer's chain count; a test proves it",
+    "The knocked-out leader's chain is 0 afterwards, and a self-knockout of the leader gives nobody chain",
+    "The killer sees a popup naming the stolen chain amount at the moment of the knockout"
   ],
   "rounds": [
     {
-      "verdict": "fix",
-      "score": 2,
-      "playerImpact": true,
-      "visible": false,
-      "criteria": [
-        {
-          "text": "When a player with unused bombs is knocked out by a blast, one fast-blinking bomb per unused bomb appears on the death cell (further ones on free neighbouring floor cells) and blasts 4 ticks (0.25 s) later with the victim's full blast range",
-          "met": true,
-          "evidence": "rules.ts spillBombs + config.spillFuseTicks=4; rules.test.ts 'an unused bomb falls on the death cell...' passes; after/video.mp4 about frames 273-279 shows two spilled bombs at bot4's death spot"
-        },
-        {
-          "text": "Each such blast adds 1 to the chain length of the player credited with the knockout, and its knockouts and shockwaves count for that player",
-          "met": true,
-          "evidence": "rules.ts explodeBombs spill count, rootOwner=killer; test 'each blast adds one to the scorer's chain and keeps its origin' passes"
-        },
-        {
-          "text": "A player with no unused bomb (all their bombs lie on the field) spills nothing; a player who drowned spills nothing",
-          "met": true,
-          "evidence": "rules.ts spillBombs returns when left<=0 or the cell is WATER; test 'the drowned spill nothing, shoved or on a sinking ring' passes"
-        },
-        {
-          "text": "The spilled bombs look clearly different from a normal bomb (in the victim's colour, flashing fast) and the victim still has the same number of bombs after respawning",
-          "met": true,
-          "evidence": "after/video.mp4 frames 273-279: lime body with white rim, flashing hot, red ring, unlike the dark normal bomb; test 'the victim keeps the bomb count...' passes"
-        },
-        {
-          "text": "In the after clip a knockout is followed by an extra cross-shaped blast at the place where the player fell",
-          "met": false,
-          "evidence": "after/video.mp4 frames 280-295: the spill blast goes off on the same cells as the knockout fire that is still burning (blastTicks 8 > spillFuseTicks 4). It looks like the same T-shaped fire lasting a little longer than in before/video.mp4; no new cross can be made out, and after/shot-3 shows only or"
-        }
-      ],
-      "findings": [
-        "The spilled blast cannot be told apart from the knockout fire: keep the 0.25 s delay, but mark blasts from spilled bombs in rules.ts (e.g. BlastData.spill, like revenge) and draw them in assets.ts with their own look (white-hot core with a thick outline in the victim's colour, a shockwave ring expanding past the cross, a longer visual afterglow), on top of the normal fire.",
-        "Nothing names the event: in assets.ts onSnapshot, when spilled bombs appear, show a large floating 'SPILL! +N' in the victim's colour above the death cell for at least 1 s (with a short shake and a distinct sound when the blast goes off), so a phone viewer sees why the chain grew.",
-        "The warning rings are orange-red on orange fire and last only 0.25 s: in assets.ts drawSpillBomb use a dark backing disc plus a white/victim-colour ring, and make sure the bomb is drawn above the blast, the ghost and the chain numbers."
-      ],
-      "packagesTree": "1703ce958440c238d8d5539ec60bc35572cba657+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T06:27:29.963Z"
-    },
-    {
       "verdict": "pass",
-      "score": 3,
+      "score": 4,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "When a player with unused bombs is knocked out by a blast, one fast-blinking bomb per unused bomb appears on the death cell (further ones on free neighbouring floor cells) and blasts 4 ticks (0.25 s) later with the victim's full blast range",
+          "text": "Every bomb owned by the current chain leader shows a clear red mark that other players' bombs do not have",
           "met": true,
-          "evidence": "after/video.mp4 about 10.8-11.0 s: two flashing spill bombs on the knocked-out player's death cell and the cell next to it, then a cross blast; rules.ts spillBombs, spillFuseTicks=4; rules.test.ts:983 passes"
+          "evidence": "after/video.mp4 at 8.5 s: both bombs of leader bot4 carry a red crosshair ring, the other bombs do not; the same frame of before/video.mp4 has no mark; readable at 640 px width. assets.test.ts covers late fuse, sliding bombs and lead changes. The three stills happen to show no marked bomb."
         },
         {
-          "text": "Each such blast adds 1 to the chain length of the player credited with the knockout, and its knockouts and shockwaves count for that player",
+          "text": "Knocking out the chain leader adds floor(leader chain / 2), at least 1, to the killer's chain count; a test proves it",
           "met": true,
-          "evidence": "rules.ts explodeBombs: spill blasts have rootOwner=killer and are added to that chain; rules.test.ts:1001, 1014, 1021 pass"
+          "evidence": "rules.ts knockOut: recordChain(k.data, chain + max(1, floor(d.chain / 2))); rules.test.ts 'steals half ... rounded down' (5 gives 2) and 'at least 1'; package tests pass (287)."
         },
         {
-          "text": "A player with no unused bomb (all their bombs lie on the field) spills nothing; a player who drowned spills nothing",
+          "text": "The knocked-out leader's chain is 0 afterwards, and a self-knockout of the leader gives nobody chain",
           "met": true,
-          "evidence": "rules.ts spillBombs returns when no bomb is left or the cell is WATER; rules.test.ts:1071 and 1078 pass"
+          "evidence": "rules.ts resets d.chain to 0 when d.lead, and the steal requires a killer other than the victim; rules.test.ts 'a leader's own knockout and a non-leader's give nobody any chain' and the steal tests assert chain 0."
         },
         {
-          "text": "The spilled bombs look clearly different from a normal bomb (in the victim's colour, flashing fast) and the victim still has the same number of bombs after respawning",
+          "text": "The killer sees a popup naming the stolen chain amount at the moment of the knockout",
           "met": true,
-          "evidence": "after/shot-3 and video: dark backing disc, white and victim-colour rings, flashing body, unlike the dark normal bomb; rules.test.ts:1093 passes (bomb count kept); 278/278 tests pass"
-        },
-        {
-          "text": "In the after clip a knockout is followed by an extra cross-shaped blast at the place where the player fell",
-          "met": true,
-          "evidence": "after/video.mp4 about 10.8-11.8 s: after the knockout a white cross with lime outline and shockwave rings goes off at the death spot under 'SPILL +2'; readable at 390 px width; no such blast in the before shots"
+          "evidence": "assets.ts onSnapshot pops '+N CHAIN STOLEN' over the killer when stealSeq rises; assets.test.ts checks the text, red colour and at least 24 px distance from the KO, LEADER KO and TORCH popups. No leader knockout occurs in the preview clip, so it is proven by code and test only."
         }
       ],
       "findings": [],
-      "packagesTree": "d0f5393c87dd5a7a8ac749d05e3daa87eafc8507+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T06:35:09.601Z"
+      "packagesTree": "584b2cae261a7ec3caaf7d7637b86bc120ea20fb+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T07:13:22.777Z"
     }
   ]
 }

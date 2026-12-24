@@ -886,6 +886,62 @@ describe("chain leader", () => {
     expect(marks(true)).toBe(1);
     expect(marks(false)).toBe(0);
   });
+
+  /** Red rings on a bomb while the players in `leads` have or lack the lead. */
+  function bombMarks(leads: Record<string, boolean>, bomb: Record<string, unknown>, time = 1) {
+    const ents: Ents = { round: roundEnt() };
+    for (const [id, lead] of Object.entries(leads)) ents[id] = ent(id, "player", { lead });
+    onSnapshot(null, ents, mockFx(time));
+    const c = recCtx();
+    drawEntity(c.ctx, ent("b1", "bomb", { fuse: config.fuseTicks, fuseMax: config.fuseTicks, ...bomb }), mockFx(time));
+    return c.arcs.filter((a) => a.style === RED);
+  }
+
+  it("marks the leader's bombs with a red ring outside the body, also late and while sliding", () => {
+    const leads = { a: true, b: false };
+    for (const extra of [{}, { fuse: 5 }, { slide: 3, dx: 1, dy: 0 }]) {
+      const red = bombMarks(leads, { owner: "a", ...extra });
+      expect(red).toHaveLength(1);
+      expect(red[0].r).toBeGreaterThan(14);
+      expect(red[0].alpha).toBe(1);
+      expect(bombMarks(leads, { owner: "b", ...extra })).toHaveLength(0);
+    }
+  });
+
+  it("marks no reactor, spilled or revenge bomb, and none without a leader", () => {
+    for (const type of [REACTOR_BOMB, SPILL_BOMB, REVENGE_BOMB]) expect(bombMarks({ a: true }, { owner: "a", type })).toHaveLength(0);
+    drawOverlay(recCtx().ctx, mockFx(1)); // takes the spilled bomb off the frame's list
+    expect(bombMarks({ a: false }, { owner: "a" })).toHaveLength(0);
+    expect(bombMarks({ a: false }, { owner: "" })).toHaveLength(0);
+  });
+
+  it("moves the mark when the lead changes hands", () => {
+    const marks = (leads: Record<string, boolean>) => ["a", "b"].map((owner) => bombMarks(leads, { owner }).length);
+    expect(marks({ a: true, b: false })).toEqual([1, 0]);
+    expect(marks({ a: false, b: true })).toEqual([0, 1]);
+  });
+
+  it("pops up the stolen chain when stealSeq rises, clear of the other popups of that moment", () => {
+    const from = { stealSeq: 0, steal: 0, bountySeq: 0, torchKoSeq: 0, ko: 0, score: 0 };
+    const to = { stealSeq: 1, steal: 2, bountySeq: 1, torchKoSeq: 1, ko: 1, score: 6, chain: 4 };
+    const { texts } = change(from, to, 3050);
+    const stolen = texts.find((t) => t.s === "+2 CHAIN STOLEN")!;
+    expect(stolen.style).toBe(RED);
+    for (const other of ["+1 KO", "LEADER KO", "TORCH x"]) {
+      expect(Math.abs(find(texts, other)!.y - stolen.y)).toBeGreaterThanOrEqual(24);
+    }
+  });
+
+  it("pops up no stolen chain without a rise or across a round change", () => {
+    const same = { stealSeq: 1, steal: 2 };
+    expect(find(change(same, same, 3060).texts, "STOLEN")).toBeUndefined();
+    const fx = mockFx(3070);
+    const next = ent("round", "round", { phase: "play", round: 2 });
+    onSnapshot({ round: roundEnt(), a: player({ stealSeq: 0 }) }, { round: next, a: player(same) }, fx);
+    const c = recCtx();
+    drawOverlay(c.ctx, fx);
+    expect(find(c.texts, "STOLEN")).toBeUndefined();
+  });
 });
 
 describe("ghost revenge", () => {
