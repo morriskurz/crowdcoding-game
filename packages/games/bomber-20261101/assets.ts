@@ -1,16 +1,12 @@
 import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, isNarrow, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
 const ROWS = config.rows;
 const SPEED_COLOR = "#35e0ff";
-const TORCH_COLOR = "#ff9a2e";
-const TORCH_RING_COLOR = "#ffd54a";
-const TORCH_RING_R = 17; // px, the timer ring around a torch on the floor
-const EMBER_SECS = 0.35; // a torch holder drops an ember this often
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
 const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
@@ -48,6 +44,9 @@ const TRAIL_GAP = 3; // px between a sliding bomb and its speed streaks
 const TRAIL_LEN = 28; // px, the middle streak at its longest
 const GUIDE_ALPHA = 0.32; // the local player's "a bomb would slide here" marks
 const DUST_COLOR = "#d5d9e0"; // puff where a sliding bomb is stopped
+const BADGE_POINTS_COLOR = "#ffd54a"; // the "+N" points right after the chain number
+const BADGE_POINTS_SCALE = 0.6; // of the number's font size
+const BADGE_GAP = 4; // px between the number and its points
 const BADGE_FADE_SECS = 0.4; // the chain number is solid until this long before it goes
 const PRESSURE_COLOR = "#ff7a2e"; // the "new level" announcement of the fuse pressure
 const PRESSURE_URGENT_COLOR = "#fca5a5"; // its digits in the last seconds before a step, like the round clock
@@ -91,11 +90,11 @@ let chainLeadId: string | null = null; // the chain leader (the bounty target), 
 let flashStart = -Infinity;
 let pressureStart = -Infinity; // fx.time when the fuse pressure level last rose
 const chainHits: Array<{ killer: string; t: number }> = []; // recent chain knockouts: 5 within a second flash the screen
-const chainBadges = new Map<string, { x: number; y: number; n: number; t0: number }>(); // by origin cell: a longer chain from there replaces its number
+interface ChainBadge { x: number; y: number; n: number; t0: number; owner: string; pts: number } // pts: whole points the chain earned its owner; owner "" = a newer chain counts them now
+const chainBadges = new Map<string, ChainBadge>(); // by origin cell: a longer chain from there replaces its number
 let latestAt = 0; // fx.time of the last snapshot
 const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
-const emberAt = new Map<string, number>(); // fx.time of each torch holder's last ember
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -511,9 +510,8 @@ function drawSlideGuide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
 
 /** Space kept free above the head for whatever sits there now (rings); pips and name stack on top of it. */
 function headroom(d: Record<string, unknown>): number {
-  if (num(d.mult, 0) > 0) return 16;
   if (d.lead === true) return 12;
-  if (num(d.boost, 0) > 0 || num(d.bonus, 0) > 0) return 9;
+  if (num(d.boost, 0) > 0) return 9;
   return num(d.protect, 0) > 0 ? 6 : 3;
 }
 
@@ -566,9 +564,7 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
 
 /** Distance from the body's edge to the streak pips: clear of the facing notch and of whichever rings the player wears. */
 function streakDrop(d: Record<string, unknown>): number {
-  if (num(d.mult, 0) > 0) return 32; // under the ring's "x1.5" label
   if (d.lead === true) return 21;
-  if (num(d.bonus, 0) > 0) return 18;
   return 13;
 }
 
@@ -617,12 +613,9 @@ function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
   ctx.save();
   ctx.setLineDash([]);
   ctx.lineCap = "butt";
-  // The glow is a wide faint band outside the ring, so it never tints the face. The multiplier's magenta ring sits
-  // in the same place and must stay magenta.
-  if (num(d.mult, 0) <= 0) {
-    ctx.globalAlpha = alpha * (0.2 + 0.2 * beat);
-    ring(r + 5, LEADER_COLOR, 9);
-  }
+  // The glow is a wide faint band outside the ring, so it never tints the face.
+  ctx.globalAlpha = alpha * (0.2 + 0.2 * beat);
+  ring(r + 5, LEADER_COLOR, 9);
   ctx.globalAlpha = alpha * 0.7;
   ring(r, "#0b0e14", 7); // dark edge: keeps the red apart from bricks and fire
   ctx.globalAlpha = alpha;
@@ -632,7 +625,7 @@ function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
   ctx.restore();
 }
 
-/** Knockouts count double for this player: a red x2 on the left of the head (the chain bonus is on the right). */
+/** Knockouts count double for this player: a red x2 on the left of the head. */
 function drawHuntBadge(ctx: CanvasRenderingContext2D, e: Entity, hunt: number, fx: Fx): void {
   ctx.save();
   ctx.globalAlpha = hunt >= HUNT_ENDING_TICKS || Math.sin(fx.time * 24) > 0 ? 1 : 0.25;
@@ -646,33 +639,6 @@ function drawHuntBadge(ctx: CanvasRenderingContext2D, e: Entity, hunt: number, f
   ctx.strokeText(`x${config.leaderHuntFactor}`, x, y);
   ctx.fillStyle = LEADER_COLOR;
   ctx.fillText(`x${config.leaderHuntFactor}`, x, y);
-  ctx.restore();
-}
-
-/** A lit torch at the player's right shoulder: the next knockout counts double. Below the chain bonus, clear of pips and name. */
-function drawHeldTorch(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  const x = e.x + e.r + 8, y = e.y + 12; // foot of the flame
-  ctx.save();
-  ctx.globalAlpha = 1;
-  drawGlow(ctx, x, y - 8, 20, TORCH_COLOR, 0.6);
-  ctx.fillStyle = "#3a1d0c";
-  ctx.fillRect(x - 3, y - 2, 6, 11);
-  ctx.fillStyle = "#9a5a2b";
-  ctx.fillRect(x - 1.5, y - 1, 3, 9);
-  // Dark rim: the flame stays readable on an orange player and over a blast.
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = "#2a0d04";
-  ctx.lineWidth = 3;
-  drawFlame(ctx, x, y, 16, 20, 0, fx.time, true);
-  ctx.font = "bold 15px Geist, system-ui, sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.lineWidth = 4.5;
-  ctx.strokeStyle = "#0b0e14";
-  const label = `x${config.torchKoFactor}`;
-  ctx.strokeText(label, x + 18, y - 2);
-  ctx.fillStyle = TORCH_RING_COLOR;
-  ctx.fillText(label, x + 18, y - 2);
   ctx.restore();
 }
 
@@ -918,36 +884,6 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     return;
   }
   if (e.id === fx.me) drawSlideGuide(ctx, e, d);
-  const mult = num(d.mult, 0);
-  if (mult > 0) {
-    if (mult < 30) ctx.globalAlpha = Math.sin(fx.time * 24) > 0 ? 1 : 0.25;
-    else ctx.globalAlpha = 0.6 + 0.4 * pulse(fx.time, 0.5);
-    drawGlow(ctx, e.x, e.y, r * 3.2, "#ff3bd4", 0.6);
-    ctx.strokeStyle = "#ff3bd4";
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 12, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = "#ffe6f5";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 8, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = "#ffffff";
-    for (let k = 0; k < 8; k++) {
-      const a = fx.time * 1.5 + k * Math.PI / 4;
-      ctx.beginPath();
-      ctx.arc(e.x + Math.cos(a) * (r + 12), e.y + Math.sin(a) * (r + 12), 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-    ctx.font = "bold 12px Geist, system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = "#ff3bd4";
-    ctx.fillText("x1.5", e.x, e.y + r + 16);
-  }
-  if (d.torch === true) drawGlow(ctx, e.x, e.y, 28, TORCH_COLOR, 0.8);
   const boost = num(d.boost, 0);
   if (boost > 0) drawBoost(ctx, e, boost, fx);
   const shoved = num(d.shoved, 0);
@@ -993,22 +929,6 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  const bonus = num(d.bonus, 0);
-  if (bonus > 0) {
-    ctx.strokeStyle = "#ffd54a";
-    ctx.lineWidth = 3;
-    ctx.globalAlpha = 0.75 + 0.25 * Math.sin(fx.time * 5);
-    ctx.beginPath();
-    // The leader's red ring takes the outer place; the gold one then hugs the body.
-    ctx.arc(e.x, e.y, d.lead === true ? r + 1 : r + 6 + Math.sin(fx.time * 5) * 1.2, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    ctx.font = "bold 12px Geist, system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = "#ffd54a";
-    ctx.fillText(`x${(1 + bonus / 100).toFixed(1)}`, e.x + r + 18, e.y - r + 2); // beside the head: pips and name are above it
-  }
   if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
   // Eyes and a notch on the rim show the facing: a dropped bomb slides that way.
   const face = facing(d);
@@ -1037,7 +957,6 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   }
   const hunt = num(d.hunt, 0);
   if (hunt > 0) drawHuntBadge(ctx, e, hunt, fx);
-  if (d.torch === true) drawHeldTorch(ctx, e, fx);
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
   drawPips(ctx, e, d);
   markStreak(e, d);
@@ -1588,80 +1507,6 @@ function drawSpeedPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void
   ctx.restore();
 }
 
-/** Time left of a torch on the floor: `share` of the ring still there (1..0), `ending` = about to go out. */
-export function torchTimer(ttl: number): { share: number; ending: boolean } {
-  return { share: clamp(ttl / config.torchTicks, 0, 1), ending: ttl <= config.torchEndingTicks };
-}
-
-/** One flame tongue standing on (x, y): `w` wide, `h` high, its tip leaning `lean` px sideways. */
-function flamePath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, lean: number): void {
-  // The curves reach 3/4 of their control points' offset, so 0.67 w out gives a flame w wide.
-  const side = w * 0.67;
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.bezierCurveTo(x - side, y, x - side, y - h * 0.5, x + lean, y - h);
-  ctx.bezierCurveTo(x + side, y - h * 0.5, x + side, y, x, y);
-  ctx.closePath();
-}
-
-/** Flickering flame on (x, y), about `w` by `h`: three nested tongues whose tips sway against each other. */
-function drawFlame(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, seed: number, time: number, rim = false): void {
-  const flick = torchFlicker(seed, time);
-  const lean = Math.sin(time * 9 + seed) * 2.5;
-  const layers: Array<[number, number, number, string]> = [
-    [w, h + 1.5 * flick, lean, "#ff5a1f"], [w * 0.7, h * 0.72 - 1.5 * flick, -lean * 0.6, TORCH_COLOR], [w * 0.4, h * 0.44 + flick, lean * 0.4, "#fff6c2"],
-  ];
-  layers.forEach(([lw, lh, tip, color], i) => {
-    ctx.fillStyle = color;
-    flamePath(ctx, x, y, lw, lh, tip);
-    if (rim && i === 0) ctx.stroke();
-    ctx.fill();
-  });
-}
-
-/** -1..1 */
-function torchFlicker(seed: number, time: number): number {
-  return Math.sin(time * 17 + seed) * 0.6 + Math.sin(time * 29 + seed) * 0.4;
-}
-
-/** Chain torch on the floor: a burning torch inside a gold ring that runs out clockwise; it blinks before it goes out. */
-function drawTorchPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  const { share, ending } = torchTimer(num(dataOf(e).ttl, config.torchTicks));
-  const x = e.x, y = e.y;
-  const flick = torchFlicker(x, fx.time);
-  ctx.save();
-  ctx.globalAlpha = ending && Math.sin(fx.time * 24) <= 0 ? 0.35 : 1;
-  // Dark floor disc: the ring and the flame keep their colours on grass and on a fading blast.
-  ctx.fillStyle = "rgba(20,10,6,0.5)";
-  ctx.beginPath();
-  ctx.arc(x, y, TORCH_RING_R + 2, 0, Math.PI * 2);
-  ctx.fill();
-  drawGlow(ctx, x, y - 4, 26 + 2 * flick, TORCH_COLOR, 0.6);
-  // Timer: a dark track, and what is left of the time on it. The gap opens at the top and grows clockwise.
-  ctx.lineCap = "butt";
-  ctx.strokeStyle = "rgba(11,14,20,0.6)";
-  ctx.lineWidth = 4.5;
-  ctx.beginPath();
-  ctx.arc(x, y, TORCH_RING_R, 0, Math.PI * 2);
-  ctx.stroke();
-  if (share > 0) {
-    ctx.strokeStyle = ending ? WARN_COLOR : TORCH_RING_COLOR;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(x, y, TORCH_RING_R, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
-    ctx.stroke();
-  }
-  // Handle with a lit edge and a dark binding under the flame.
-  ctx.fillStyle = "#3a1d0c";
-  ctx.fillRect(x - 3.5, y, 7, 16);
-  ctx.fillStyle = "#9a5a2b";
-  ctx.fillRect(x - 2.5, y, 5, 15);
-  ctx.fillStyle = "#3a1d0c";
-  ctx.fillRect(x - 4.5, y - 1, 9, 4);
-  drawFlame(ctx, x, y + 2, 20, 23, x, fx.time);
-  ctx.restore();
-}
-
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (e.kind === "player") drawPlayer(ctx, e, fx);
   else if (e.kind === "bomb") {
@@ -1676,7 +1521,6 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   }
   else if (e.kind === "pickup") {
     if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
-    else if (dataOf(e).type === TORCH_PICKUP) drawTorchPickup(ctx, e, fx);
     else drawPickup(ctx, e, fx);
   }
 }
@@ -1715,13 +1559,19 @@ function spillPopup(victim: Entity | undefined, bombs: readonly Entity[], color:
   popups[popups.length - 1].lift = lift;
 }
 
-/** The bomb count of a finished chain, on the cell of its first bomb. */
-function chainBadge(cx: number, cy: number, n: number, fx: Fx): void {
+/** The bomb count of a chain `owner` just finished, on the cell of its first bomb. */
+function chainBadge(owner: string, cx: number, cy: number, n: number, fx: Fx): void {
+  for (const b of chainBadges.values()) if (b.owner === owner) b.owner = ""; // chainPts counts the new chain from now on
   if (cx < 0 || cy < 0) return; // no origin
   const key = `${cx},${cy}`;
   chainBadges.delete(key); // so the replacement is the newest again
-  chainBadges.set(key, { x: centre(cx), y: centre(cy), n, t0: fx.time });
+  chainBadges.set(key, { x: centre(cx), y: centre(cy), n, t0: fx.time, owner, pts: 0 });
   if (chainBadges.size > 40) for (const oldest of chainBadges.keys()) { chainBadges.delete(oldest); break; }
+}
+
+/** Reads the points of the chains on show. They only rise: a knocked-out or gone owner does not take them off the badge. */
+function countBadgePoints(next: Readonly<Ents>): void {
+  for (const b of chainBadges.values()) if (b.owner) b.pts = Math.max(b.pts, num(dataOf(next[b.owner]).chainPts, 0));
 }
 
 function nearMe(next: Readonly<Ents>, x: number, y: number, fx: Fx): number {
@@ -1747,7 +1597,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   chainLeadId = null;
   for (const e of Object.values(next)) {
@@ -1791,9 +1641,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
     if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
       fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
-    }
-    if (e.kind === "pickup" && dataOf(e).type === TORCH_PICKUP) {
-      fx.particles.emit({ x: e.x, y: e.y, count: 20, color: TORCH_COLOR, speed: 150, life: 0.7, size: 4, drag: 3 });
     }
     if (e.kind === "blast") {
       const d = dataOf(e);
@@ -1842,20 +1689,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 
   for (const e of Object.values(prev)) {
     if (e.kind !== "pickup" || next[e.id]) continue;
-    if (dataOf(e).type === TORCH_PICKUP) {
-      if (pr.round !== nr.round) continue; // cleared by the round reset
-      const taker = Object.values(next).find((p) => p.kind === "player" && prev[p.id] && Math.hypot(p.x - e.x, p.y - e.y) <= C
-        && num(dataOf(p).torchSeq, 0) > num(dataOf(prev[p.id]).torchSeq, 0));
-      if (!taker) {
-        // It went out on its own.
-        fx.particles.emit({ x: e.x, y: e.y - 6, count: 8, color: "#8b8f98", speed: 35, angle: -Math.PI / 2, spread: 1.2, life: 0.8, size: 4, drag: 1, additive: false });
-        continue;
-      }
-      fx.particles.emit({ x: e.x, y: e.y, count: 20, color: TORCH_COLOR, speed: 200, life: 0.7, size: 4, drag: 3 });
-      fx.particles.emit({ x: e.x, y: e.y, count: 10, color: TORCH_RING_COLOR, speed: 240, life: 0.7, size: 3, drag: 3 });
-      if (taker.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "TORCH! BOMB READY", TORCH_COLOR, fx, 1.6, 18, true); }
-      continue;
-    }
     const speed = dataOf(e).type === SPEED_PICKUP;
     // Collected (not burnt): somebody stands on it now.
     for (const p of Object.values(next)) {
@@ -1911,16 +1744,12 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         }
       }
     }
-    if (b.torch === true && b.dead !== true && fx.time - (emberAt.get(p.id) ?? -Infinity) >= EMBER_SECS) {
-      emberAt.set(p.id, fx.time);
-      fx.particles.emit({ x: p.x + p.r + 8, y: p.y - 4, count: 2, color: TORCH_COLOR, speed: 45, angle: -Math.PI / 2, spread: 0.8, life: 0.8, size: 2.5, drag: 0.5 });
-    }
     if (pr.round === nr.round && b.dead === true && a.dead !== true && num(a.koRange, 0) > 0 && num(b.koRange, 0) === 0) {
       popup(p.x, p.y + 32, "STREAK LOST", STREAK_LOST_COLOR, fx, 1.2, 14, true); // below the ghost: the KO popups rise above it
     }
     const koUp = num(b.ko, 0) > num(a.ko, 0);
-    // A torch and a knockout hand over a bomb too, but have their own popups.
-    const bombUp = !koUp && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity) && num(b.torchSeq, 0) <= num(a.torchSeq, 0);
+    // A knockout hands over a bomb too, but has its own popups.
+    const bombUp = !koUp && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity);
     if (bombUp) {
       popup(p.x, p.y - 52, "+1 BOMB", "#ffb02e", fx, 1.2, 18, true);
     }
@@ -1935,41 +1764,28 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, streakPopupY(p, b), "MAX BLAST", STREAK_TEXT, fx, 2, 24, true, "top");
     }
     if (pr.round === nr.round && num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
-      chainBadge(num(b.chainCx, -1), num(b.chainCy, -1), num(b.chain, 0), fx);
+      chainBadge(p.id, num(b.chainCx, -1), num(b.chainCy, -1), num(b.chain, 0), fx);
     }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
     // Above the "+N KO" popup of the same moment; both rise at the same speed.
-    const bounty = num(b.bountySeq, 0) > num(a.bountySeq, 0);
-    if (bounty) {
+    if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
       popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true);
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
-    const steal = pr.round === nr.round && num(b.stealSeq, 0) > num(a.stealSeq, 0);
-    if (steal) popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true); // on top of the bounty
+    if (pr.round === nr.round && num(b.stealSeq, 0) > num(a.stealSeq, 0)) {
+      popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true); // on top of the bounty
+    }
     if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
       // Under the bomb's tile: the popups of the knockout a moment ago are still rising above it.
       popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, "top");
     }
-    const unhit = num(b.unhitSeq, 0) > num(a.unhitSeq, 0);
-    if (unhit) {
+    if (num(b.unhitSeq, 0) > num(a.unhitSeq, 0)) {
       popup(p.x, p.y - 84, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", fx, 2, 20, true);
       if (mine) fx.sfx.play("powerup");
     }
-    if (num(b.torchKoSeq, 0) > num(a.torchKoSeq, 0)) {
-      // On top of whatever else pops up over this player right now.
-      const up = steal ? 136 : bounty || unhit ? 112 : 84;
-      popup(p.x, p.y - up, `TORCH x${config.torchKoFactor} · CHAIN ${num(b.chain, 0)}`, TORCH_COLOR, fx, 1.8, 22, true);
-      fx.particles.emit({ x: p.x, y: p.y, count: 40, color: TORCH_COLOR, speed: 230, life: 0.9, size: 4, drag: 2 });
-      fx.particles.emit({ x: p.x, y: p.y, count: 15, color: TORCH_RING_COLOR, speed: 290, life: 0.9, size: 3, drag: 2 });
-      if (mine) fx.sfx.play("powerup");
-    }
-    // The leader points are not multiplied, so they must not pass for a multiplied knockout.
-    const koGain = gain - (bounty ? config.leaderBountyPoints : 0) - (unhit ? config.leaderUnhitPoints : 0);
-    if (koGain >= 1.5 && num(b.mult, 0) > 0) {
-      popup(p.x, p.y - 30, "+1.5 x1.5", "#ff3bd4", fx, 1.4, 18, true);
-    }
   }
+  countBadgePoints(next);
 }
 
 /** Spectator camera: the winner during results, else the biggest bunch of bombs, else the top scorer. */
@@ -2080,23 +1896,48 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void 
   }
 }
 
-/** Chain numbers: plain white, still, solid until they fade at the end. */
+/** What a chain badge says: the bomb count, then the points the chain earned (empty when it earned none). */
+export function chainBadgeText(count: number, points: number): { count: string; points: string } {
+  return { count: String(count), points: points > 0 ? `+${points}` : "" };
+}
+
+/** Chain numbers: plain white with their points in small gold, still, solid until they fade at the end. */
 function drawChainBadges(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  ctx.font = `bold ${config.chainBadgePx}px Geist, system-ui, sans-serif`;
+  const px = config.chainBadgePx;
+  const countFont = `bold ${px}px Geist, system-ui, sans-serif`;
+  const pointsFont = `bold ${Math.round(px * BADGE_POINTS_SCALE)}px Geist, system-ui, sans-serif`;
   ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
   ctx.lineWidth = 5;
   ctx.strokeStyle = "#0b0e14";
-  ctx.fillStyle = "#ffffff";
   for (const [key, b] of chainBadges) {
     const left = config.chainBadgeSecs - (fx.time - b.t0);
     if (left <= 0) { chainBadges.delete(key); continue; }
     const s = fx.camera.worldToScreen(b.x, b.y);
+    const { count, points } = chainBadgeText(b.n, b.pts);
     ctx.globalAlpha = clamp(left / BADGE_FADE_SECS, 0, 1);
-    ctx.strokeText(String(b.n), s.x, s.y);
-    ctx.fillText(String(b.n), s.x, s.y);
+    ctx.font = countFont;
+    ctx.textBaseline = "middle";
+    let x = s.x;
+    if (points) {
+      const m = ctx.measureText(count);
+      const base = s.y + num(m.actualBoundingBoxDescent, px * 0.35); // digits stand on the baseline
+      ctx.font = pointsFont;
+      const w = ctx.measureText(points).width;
+      x -= (BADGE_GAP + w) / 2; // the pair is centred on the cell
+      const pointsX = s.x + (m.width + BADGE_GAP) / 2;
+      ctx.textBaseline = "alphabetic";
+      ctx.strokeText(points, pointsX, base);
+      ctx.fillStyle = BADGE_POINTS_COLOR;
+      ctx.fillText(points, pointsX, base);
+      ctx.font = countFont;
+      ctx.textBaseline = "middle";
+    }
+    ctx.strokeText(count, x, s.y);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(count, x, s.y);
   }
+  ctx.textBaseline = "middle";
   ctx.globalAlpha = 1;
 }
 
@@ -2285,10 +2126,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const colW = HUD_COL - 14;
   // What the local player holds right now takes the place of the score line.
   const boost = me && play && dataOf(me).dead !== true ? num(dataOf(me).boost, 0) : 0;
-  const torch = me !== undefined && play && dataOf(me).torch === true; // kept through a knockout, so shown then too
-  const held = [torch ? `TORCH: next KO x${config.torchKoFactor}` : "", boost > 0 ? `SPEED ${(boost / config.tickHz).toFixed(1)}s` : ""].filter(Boolean).join("  ·  ");
-  const timerH = hudTimer(ctx, wide ? colX + colW / 2 : W / 2, py, timer, held || sub, {
-    urgent: play && secs <= 10, subColor: torch ? TORCH_COLOR : boost > 0 ? SPEED_COLOR : undefined,
+  const timerH = hudTimer(ctx, wide ? colX + colW / 2 : W / 2, py, timer, boost > 0 ? `SPEED ${(boost / config.tickHz).toFixed(1)}s` : sub, {
+    urgent: play && secs <= 10, subColor: boost > 0 ? SPEED_COLOR : undefined,
   });
 
   // Top scoreboard: top left (five rows where there is a column for it).
