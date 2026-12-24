@@ -14,7 +14,7 @@ Input from the orchestrator: the intent and the acceptance criteria (also in `re
 1. Read `review.json` (intent, `accept`) and look at the diff: `git diff origin/main...HEAD -- packages apps` plus `git diff -- packages apps` for anything uncommitted.
 2. Open every screenshot with Read, before and after side by side. Shots are at 20 %, 50 % and 90 % of the same seeded scenario, so differences come from the feature.
 3. For each acceptance criterion decide `met` from evidence: what you see in an after shot, or a line in the diff plus a test that proves it. "The code looks like it would" is not evidence for something that should be visible.
-4. `playerImpact`: does the change touch what a player sees, does or decides? New things that only interact with each other, effects hidden behind the player, numbers too small to matter, or a mechanic the game already had: `false`.
+4. `playerImpact`: does the change touch what a player sees, does or decides? New things that only interact with each other, effects hidden behind the player, numbers too small to matter, or a mechanic the game already had: `false`. A simplification (a rule merged or removed, fewer popups, clearer numbers or goal) is `true` when a first-time viewer follows the round more easily in the after shots; judge its score by that too.
 5. `visible`: can a viewer on a phone tell the after clip from the before clip? Tiny, low-contrast or off-screen effects: `false`.
 6. Write the verdict to `.orchestrator/verdict.json`, exactly this shape:
 
