@@ -1792,14 +1792,24 @@ describe("craters", () => {
     }
   });
 
-  it("a tile that cuts the land in two falls in only when there is no other", () => {
+  it("never pick a tile that cuts the land in two: without another one that crater is skipped, the next comes 15 s later", () => {
     for (let seed = 1; seed <= 25; seed++) {
       const w = arena({}, seed);
       only(w, [[7, 6, "."], [7, 5, "."], [6, 5, "."], [5, 5, "."]]);
       expect(nextMark(w)).toBe(idx(5, 5));
       lay(w, 5, 5);
-      lay(w, 6, 5);
-      expect(nextMark(w)).toBe(idx(7, 5));
+      // Only (6, 5) and (7, 5) are left, and both cut the land.
+      expect(nextMark(w)).toBe(-1);
+      for (let t = 1; t <= craterWarnTicks; t++) {
+        tick(w);
+        expect([rd(w).crater, holes(w)]).toEqual([-1, []]);
+      }
+      expect(rd(w).craterIn).toBe(craterEveryTicks);
+      // By the next mark the bomb is gone, so the end of the land is free again.
+      tick(w, {}, craterEveryTicks - craterWarnTicks);
+      expect([rd(w).craterIn, rd(w).crater, holes(w)]).toEqual([craterWarnTicks, idx(5, 5), []]);
+      tick(w, {}, craterWarnTicks);
+      expect(holes(w)).toEqual([idx(5, 5)]);
       // Land already in two pieces is not cut any further.
       only(w, [[7, 6, "."], [3, 9, "."], [4, 9, "."], [5, 9, "."]]);
       expect(nextMark(w)).not.toBe(idx(4, 9));
@@ -1808,7 +1818,7 @@ describe("craters", () => {
 
   it("leave the land in one piece all round long", () => {
     for (let seed = 1; seed <= 60; seed++) {
-      const w = arena({}, seed); // without bricks: with many left there may be no other tile
+      const w = arena({}, seed); // without bricks: with many left a crater may be skipped
       while (rd(w).phase === "play") {
         const n = holes(w).length;
         tick(w);

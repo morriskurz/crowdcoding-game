@@ -34,8 +34,9 @@
 // Craters: 90 s into a round, and then every 15 s, a random floor tile cracks for 1 s and falls in: a hole for the rest of
 // the round. Whoever still stands on it falls, protected or shielded or not, and nobody scores; bombs and items on it are
 // gone without a blast, and the fallen spill nothing. Nobody can walk or be shoved into a crater, and nothing lands in one;
-// ghosts drift over it. It gives no cover: blasts pass over it. A tile that would cut the island in two falls in only when
-// there is no other. The reactor's cell and tiles with a bomb or the golden tile on them are never picked.
+// ghosts drift over it. It gives no cover: blasts pass over it. A tile that would cut the island in two is never
+// picked, nor are the reactor's cell and tiles with a bomb or the golden tile on them; with no tile left, that crater is
+// skipped and the next one comes 15 s later.
 //
 // Longer blasts: 110 s into a round, and again every 20 s, every normal bomb reaches a cell further. Bombs already
 // lying grow along; revenge and spilled bombs do not, and the reactor grows on its own clock. Fuses stay the same.
@@ -1107,19 +1108,17 @@ function landHolds(r: RoundData, gone: number): boolean {
   return beside.every((i) => dist[i] >= 0);
 }
 
-/** The tile that falls in next: a random one that cuts no land apart, else any candidate; -1 without one. */
+/** The tile that falls in next: a random one that cuts no land apart; -1 without one (that crater is skipped). */
 function pickCrater(w: World, r: RoundData): number {
   const taken = new Set(bombMap(w).keys());
   taken.add(idx(REACTOR_CX, REACTOR_CY));
   const g = get<GoldData>(w, GOLD_ID)?.data;
   if (g) taken.add(idx(g.cx, g.cy));
   const sinking = warnedRing(r);
-  const all: number[] = [];
+  const list: number[] = [];
   for (let i = 0; i < r.tiles.length; i++) {
-    if (r.tiles[i] === "." && !taken.has(i) && ringOf(i % COLS, Math.floor(i / COLS)) !== sinking) all.push(i);
+    if (r.tiles[i] === "." && !taken.has(i) && ringOf(i % COLS, Math.floor(i / COLS)) !== sinking && landHolds(r, i)) list.push(i);
   }
-  const keep = all.filter((i) => landHolds(r, i));
-  const list = keep.length ? keep : all;
   return list.length ? list[randomInt(w, list.length)] : -1;
 }
 
