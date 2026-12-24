@@ -12,7 +12,7 @@
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
-// is empty and recharges: 20 s later they can drop the next one. Their own knockout neither refills the slot nor stops
+// is empty and recharges: 4 s later they can drop the next one. Their own knockout neither refills the slot nor stops
 // the recharge, which runs on while they are a ghost. A bomb lost without a blast (sunk, fallen in) leaves the slot full.
 // The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
