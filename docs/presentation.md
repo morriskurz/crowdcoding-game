@@ -23,7 +23,7 @@ on stream.
 | `flash` | per-frame mean luma (signalstats YAVG). Fails if more than 3 frame-to-frame jumps of more than 20/255 fall in any 1 s window | `scripts/gates/flash.mjs` |
 | `audio` | sample peak of the captured WebAudio output. Fails above -1 dBFS | `scripts/gates/audio.mjs` |
 | `ocr` | tesseract on the 3 screenshots (2x upscaled, normal and inverted). Fails on any word in the hashed slur list | `scripts/gates/ocr.mjs` |
-| `frameTime` | p95 cost of the client's snapshot handler, including a canvas readback, compared with main's stored baseline for the same scenario. Fails if more than 20 % slower on both raw ms and calibration-normalized ms. `no-baseline` if there is no baseline | `scripts/gates/frametime.mjs` |
+| `frameTime` | p95 cost of the client's snapshot handler, including a canvas readback, compared with main's stored baseline for the same scenario. Fails if more than 20 % slower on both raw ms and calibration-normalized ms, and the before-run of the same job confirms it (one baseline can come from an unusually fast runner). `no-baseline` if there is no baseline | `scripts/gates/frametime.mjs` |
 
 5. Artifact `presentation`, uploaded even when a gate fails:
    - `index.json`

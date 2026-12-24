@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { analyzeFlashes, flashGate } from "../gates/flash.mjs";
 import { audioGate } from "../gates/audio.mjs";
 import { checkText, ocrGate } from "../gates/ocr.mjs";
-import { compare, summarize } from "../gates/frametime.mjs";
+import { compare, judgeFrameTime, summarize } from "../gates/frametime.mjs";
 import { filterCaptions, findSlurs, loadHashes } from "../gates/wordlist.mjs";
 import { SCENARIOS, inferScenario, resolveScenario, DEFAULT_SCENARIO } from "../scenarios/index.mjs";
 import { createSim, loadGame } from "./server.mjs";
@@ -110,6 +110,18 @@ test("frametime: pass, fail only when raw and normalized both regress, no-baseli
   assert.equal(compare(side(1.0, 4.0), null).result, "no-baseline");
   const s = summarize({ scenario: "chase", seed: 1, frameMs: Array.from({ length: 100 }, (_, i) => i / 100), calibMs: 2 });
   assert.equal(s.p95Ms, 0.94);
+});
+
+test("frametime: a fail against the baseline needs the before-run of the same job to confirm it", () => {
+  const side = (p95Ms, calibMs, scenario = "play") => ({ scenario, seed: 1337, samples: 320, p95Ms, calibMs, norm: p95Ms / calibMs });
+  // PR 96: the baseline came from an unusually fast runner; main itself is as slow as the PR here.
+  const lucky = { sha: "abc", scenarios: { play: side(0.17, 3.095) } };
+  const pr = side(0.235, 3.09);
+  assert.equal(judgeFrameTime(pr, lucky).result, "fail"); // no before-run: the baseline decides
+  assert.equal(judgeFrameTime(pr, lucky, side(0.23, 3.1)).result, "pass");
+  assert.equal(judgeFrameTime(pr, lucky, side(0.17, 3.1)).result, "fail"); // a real regression shows in both
+  assert.equal(judgeFrameTime(pr, lucky, side(0.23, 3.1, "chase")).result, "fail"); // another scenario confirms nothing
+  assert.equal(judgeFrameTime(side(0.17, 3.09), lucky, side(0.1, 3.1)).result, "pass"); // the baseline still comes first
 });
 
 test("scenarios: fixed list, untrusted names fall back to the default", () => {

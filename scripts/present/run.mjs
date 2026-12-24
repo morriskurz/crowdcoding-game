@@ -103,7 +103,7 @@ export async function runPresentation({ before, after, out, pr = null, headSha =
     flash: gate("flash", () => flashGate(a.video)),
     audio: gate("audio", () => audioGate(a.audio)),
     ocr: gate("ocr", () => ocrGate(a.screenshots)),
-    frameTime: gate("frameTime", () => frameTimeGate(a.frames, baseline)),
+    frameTime: gate("frameTime", () => frameTimeGate(a.frames, baseline, sides.before?.frames)),
   };
 
   const media = (side) => sides[side] ? { video: rel(out, sides[side].video), screenshots: sides[side].screenshots.map((s) => rel(out, s)) } : { video: null, screenshots: [] };
