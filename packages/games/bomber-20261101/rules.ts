@@ -39,6 +39,11 @@
 // knockouts and shockwaves belong to the player who started the chain. A new one appears 25 s later.
 // Bots set it off on rivals standing in its cross, and only when they can get out of that cross first.
 //
+// Golden tile: 4 s into a round, and then 15 s after the last one appeared, a golden cell lights up at least 4 steps from
+// every living player (while there is no such cell it waits), for up to 15 s. It is plain floor. Whoever stands on it for
+// 1 s without a break claims it: for 10 s the bombs they drop reach a cell further, and every bomb added to their chain
+// counts twice. A second claim starts the 10 s anew; a knockout ends them. Points stay the same.
+//
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
 import { bodies, despawn, get, random, randomInt, spawn, type Entity, type GameRules, type Input, type World } from "@tcg/shared";
@@ -83,6 +88,9 @@ export interface PlayerData {
   shoved: number; // ticks left of the push effect after a shockwave moved this player (0 = none)
   revenge: number; // ticks left in which this ghost may place its revenge bomb (0 = none or used)
   revengeSeq: number; // increments each time this player places a revenge bomb (client popup trigger)
+  gold: number; // ticks left of the golden tile's bonus: longer bombs, chain bombs count double (0 = none)
+  goldHold: number; // ticks in a row this player has stood on the golden tile (claimed at goldCaptureTicks)
+  goldSeq: number; // increments each time this player claims a golden tile (client effect trigger)
   fx: number; // facing, for the client's eyes: unit grid direction of the last movement input (exactly one of fx, fy is not 0)
   fy: number;
 }
@@ -126,6 +134,9 @@ export const REACTOR_BOMB = "reactor";
 /** Entity id of the reactor: at most one stands at a time. */
 export const REACTOR_ID = "reactor";
 
+/** Entity id of the golden tile: at most one lies on the field. */
+export const GOLD_ID = "gold";
+
 // --- entity data ---------------------------------------------------------------------------------------
 
 export interface BombData {
@@ -160,6 +171,13 @@ export interface PickupData {
   ttl?: number; // shields only: ticks until it disappears
 }
 
+/** The golden tile (kind "gold"): floor that blocks nothing. */
+export interface GoldData {
+  cx: number;
+  cy: number;
+  ttl: number; // ticks left before it is gone unclaimed
+}
+
 export interface RoundData {
   phase: "play" | "results";
   ticksLeft: number;
@@ -174,6 +192,7 @@ export interface RoundData {
   level: number; // steps of longer blasts so far: normal bombs reach level * blastGrowCells further (0 = none yet, or outside play)
   nextIn: number; // ticks until the next step (0 = none left this round, or outside play)
   reactorIn: number; // ticks until a new reactor appears (0 while one stands, or outside play)
+  goldIn: number; // ticks until the next golden tile is due; stays at 1 while no cell is far enough from everyone (0 outside play)
 }
 
 export const ROUND_ID = "round";
@@ -399,7 +418,7 @@ function round(w: World): Entity<RoundData> {
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: config.sinkEveryTicks, ...blastGrowthAt(0), reactorIn: 0 },
+      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: config.sinkEveryTicks, ...blastGrowthAt(0), reactorIn: 0, goldIn: config.goldFirstTicks },
     });
     spawnReactor(w);
   }
@@ -460,6 +479,72 @@ function tickSpeedPickup(w: World, r: RoundData): void {
   spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: SPEED_PICKUP, cx, cy } });
 }
 
+// --- golden tile -----------------------------------------------------------------------------------------
+
+/** Counts down the golden tile's life; at 0 nobody claimed it and it is gone. */
+function ageGold(w: World): void {
+  const g = get<GoldData>(w, GOLD_ID);
+  if (g && --g.data.ttl <= 0) despawn(w, GOLD_ID);
+}
+
+/** Runs the claimers' bonus down and counts who stands on the tile; the first to hold it long enough claims it. */
+function claimGold(w: World): void {
+  const g = get<GoldData>(w, GOLD_ID)?.data;
+  const players = bodies<PlayerData>(w, "player");
+  const claimers: Entity<PlayerData>[] = [];
+  for (const p of players) {
+    const d = p.data;
+    if (d.gold > 0) d.gold--;
+    d.goldHold = g && !d.dead && cellOf(p.x) === g.cx && cellOf(p.y) === g.cy ? d.goldHold + 1 : 0;
+    if (d.goldHold >= config.goldCaptureTicks) claimers.push(p);
+  }
+  if (!claimers.length) return;
+  const { data } = claimers[claimers.length > 1 ? randomInt(w, claimers.length) : 0]; // a tie is a draw of lots, not join order
+  data.gold = config.goldBuffTicks;
+  data.goldSeq++;
+  for (const p of players) p.data.goldHold = 0;
+  despawn(w, GOLD_ID);
+}
+
+/** Cells a golden tile may appear on: safe, empty, far from every living player, and above water all its life. */
+function goldCells(w: World, r: RoundData): number[] {
+  const used = new Set(bodies<PickupData>(w, "pickup").map((k) => idx(k.data.cx, k.data.cy)));
+  used.add(idx(REACTOR_CX, REACTOR_CY)); // a new reactor would land on it and block it
+  const alive = bodies<PlayerData>(w, "player").filter((p) => !p.data.dead);
+  const sinking = r.sunk < config.sinkMaxRings && r.sinkIn <= config.goldLifeTicks ? r.sunk + 1 : -1;
+  return freeCells(w, r).good.filter((i) => {
+    const cx = i % COLS, cy = Math.floor(i / COLS);
+    if (used.has(i) || ringOf(cx, cy) === sinking) return false;
+    return alive.every((p) => Math.abs(cellOf(p.x) - cx) + Math.abs(cellOf(p.y) - cy) >= config.goldMinCells);
+  });
+}
+
+/** Counts down to the next golden tile; when it is due it waits at 1 for a cell that qualifies and for the old one to go. */
+function tickGoldSpawn(w: World, r: RoundData): void {
+  if (r.goldIn > 1) {
+    r.goldIn--;
+    return;
+  }
+  if (get(w, GOLD_ID)) return;
+  const list = goldCells(w, r);
+  if (!list.length) return;
+  const i = list[randomInt(w, list.length)];
+  const cx = i % COLS, cy = Math.floor(i / COLS);
+  spawn<GoldData>(w, { id: GOLD_ID, kind: "gold", x: centre(cx), y: centre(cy), r: C * 0.45, data: { cx, cy, ttl: config.goldLifeTicks } });
+  r.goldIn = config.goldEveryTicks;
+}
+
+/** Ends the player's bonus and their stand on the tile. */
+function clearGold(d: PlayerData): void {
+  d.gold = 0;
+  d.goldHold = 0;
+}
+
+/** What each bomb newly added to this player's chain counts right now. */
+const chainWorth = (d: PlayerData) => (d.gold > 0 ? config.goldChainFactor : 1);
+
+// --- placing players and rounds --------------------------------------------------------------------------
+
 function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
   const [cx, cy] = freeCell(w, r);
   p.x = centre(cx);
@@ -484,6 +569,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
   clearKind(w, "bomb");
   clearKind(w, "blast");
   clearKind(w, "pickup");
+  clearKind(w, "gold");
   r.data.tiles = buildTiles(w);
   r.data.phase = "play";
   r.data.ticksLeft = ROUND_TICKS;
@@ -493,6 +579,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
   r.data.sinkIn = config.sinkEveryTicks;
   r.data.level = 0; // the bombs are gone: nothing to adjust
   tickBlastGrowth(w, r.data);
+  r.data.goldIn = config.goldFirstTicks;
   r.data.reactorIn = 0;
   spawnReactor(w);
   r.data.round++;
@@ -511,6 +598,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.lead = false;
     d.boost = 0;
     d.shield = false;
+    clearGold(d);
     d.fx = 0;
     d.fy = 1;
     placePlayer(w, r.data, p);
@@ -520,6 +608,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
 function endRound(w: World, r: Entity<RoundData>): void {
   clearKind(w, "bomb");
   clearKind(w, "blast");
+  clearKind(w, "gold");
   let best: Entity<PlayerData> | null = null;
   for (const p of bodies<PlayerData>(w, "player")) if (p.data.score > 0 && (!best || p.data.score > best.data.score)) best = p;
   r.data.winner = best ? best.id : "";
@@ -527,8 +616,9 @@ function endRound(w: World, r: Entity<RoundData>): void {
   r.data.ticksLeft = config.resultsSeconds * config.tickHz;
   r.data.level = 0;
   r.data.nextIn = 0;
+  r.data.goldIn = 0;
   r.data.reactorIn = 0; // cleared with the bombs; the next one comes with the new round
-  for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; }
+  for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; clearGold(p.data); }
 }
 
 // --- movement --------------------------------------------------------------------------------------------
@@ -610,8 +700,9 @@ function liveBombs(w: World, owner: string): number {
 /** The type of the bombs this player holds. */
 const bombTypeOf = (d: PlayerData) => BOMB_TYPES.find((t) => t.name === d.bomb) ?? BOMB_TYPES[0];
 
-/** Range of a bomb leaving this player now. The late-round bonus may exceed maxBlastRange on purpose, and never touches the player's own range. */
-const bombRange = (r: RoundData, d: PlayerData) => d.range + bombTypeOf(d).rangeBonus + r.level * config.blastGrowCells;
+/** Range of a bomb leaving this player now. The late-round and golden tile bonuses may exceed maxBlastRange on purpose, and never touch the player's own range. */
+const bombRange = (r: RoundData, d: PlayerData) =>
+  d.range + bombTypeOf(d).rangeBonus + r.level * config.blastGrowCells + (d.gold > 0 ? config.goldRangeBonus : 0);
 
 function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
   const cx = cellOf(p.x), cy = cellOf(p.y);
@@ -647,7 +738,7 @@ function dropRevengeBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombD
 
 /**
  * Spills the unplaced bombs of a player being knocked out: one on their own cell, the others next to it. A bomb
- * without open floor to fall on is lost. Call it before the knockout takes the range earned by knockouts away.
+ * without open floor to fall on is lost. Call it before the knockout takes the range earned by knockouts and the golden bonus away.
  */
 function spillBombs(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
   const px = cellOf(p.x), py = cellOf(p.y);
@@ -703,7 +794,7 @@ function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
   else if (PICKUP_TYPES.length && roll < config.shieldChance + config.pickupChance) drop({ type: pickWeighted(w, PICKUP_TYPES).name, cx, cy });
 }
 
-/** Records a finished (or extended) chain of n bombs on its owner. A running countdown goes on: only a knockout restarts it. */
+/** Records a finished (or extended) chain that now counts n on its owner; the caller weighs new bombs with chainWorth. A running countdown goes on: only a knockout restarts it. */
 function recordChain(d: PlayerData, n: number): void {
   d.chain = n;
   d.chainSeq++;
@@ -779,7 +870,7 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
       knockOut(w, r, p, s.owner);
       p.data.drowned = true;
       const bomber = s.owner !== p.id ? get<PlayerData>(w, s.owner) : undefined;
-      if (bomber && bomber.kind === "player") recordChain(bomber.data, bomber.data.chain + 1);
+      if (bomber && bomber.kind === "player") recordChain(bomber.data, bomber.data.chain + chainWorth(bomber.data));
       return true;
     }
     p.data.shoved = SHOVE_TICKS;
@@ -887,12 +978,12 @@ function explodeBombs(w: World, r: RoundData): void {
     // Next to a spilled bomb, a bomb caught in an old blast starts no chain of its own: it extends the last one too.
     const replaces = c.spill === 0 || c.fused;
     if (replaces) {
-      recordChain(d, c.n);
+      recordChain(d, c.n * chainWorth(d));
       d.chainCx = c.cx;
       d.chainCy = c.cy;
     }
     if (c.spill === 0) continue;
-    recordChain(d, d.chain + c.spill + (replaces ? 0 : c.n));
+    recordChain(d, d.chain + (c.spill + (replaces ? 0 : c.n)) * chainWorth(d)); // only what is new
     if (d.chainCx < 0) { d.chainCx = c.sx; d.chainCy = c.sy; }
   }
   // After the bookkeeping: a player shoved into the sea extends the chain just recorded.
@@ -916,6 +1007,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   d.boost = 0;
   d.shield = false; // still held when the sea took them
   d.shoved = 0;
+  clearGold(d);
   d.range -= d.koRange;
   d.koRange = 0;
   d.killer = killer === p.id ? "" : killer;
@@ -1175,7 +1267,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainIn: 0, chainCx: -1, chainCy: -1, chainSeq: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainIn: 0, chainCx: -1, chainCy: -1, chainSeq: 0, gold: 0, goldHold: 0, goldSeq: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1198,6 +1290,7 @@ export const rules: GameRules = {
     }
     ageBlasts(w);
     agePickups(w); // before explodeBombs: a shield lies there for exactly shieldTicks ticks after its brick broke
+    ageGold(w); // likewise: an unclaimed tile lies there for exactly goldLifeTicks ticks
     // Before explodeBombs: a countdown set by a blast this tick first counts down next tick, so the player
     // holds the extra bomb exactly extraBombTicks ticks after the blast.
     tickExtraBombs(w);
@@ -1253,7 +1346,9 @@ export const rules: GameRules = {
       } else knockOut(w, r, p, b.data.owner);
     }
     tickLeader(w); // after every knockout of this tick
+    claimGold(w); // after everything the bonus counts for: a claim gives exactly goldBuffTicks full ticks
     tickSpeedPickup(w, r);
+    tickGoldSpawn(w, r); // after the claim and the moves: far from where everybody stands now
     if (--r.ticksLeft <= 0) endRound(w, re);
     else tickBlastGrowth(w, r); // last: bombs dropped this tick grow too, and the client sees matching counters
   },
