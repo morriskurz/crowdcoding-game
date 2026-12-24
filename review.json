@@ -1,13 +1,52 @@
 {
-  "intent": "When a bomber scores a knockout, a fountain of particles in that bomber's own colour bursts out of the scorer (not only out of the victim), so everyone watching sees at a glance who just scored. Bigger scores (chain bonus, multiplier, several knockouts at once) make a bigger burst.",
+  "intent": "A knocked-out player is no longer a helpless spectator: for the 3 s they are a ghost they can drift over the arena and drop one small revenge bomb that burns only its own tile. Anyone it knocks out is credited to the rival who knocked the ghost out.",
   "accept": [
-    "When a player's score goes up, a particle burst is emitted at that player's position in that player's colour, for every viewer and not only for the scorer",
-    "The scorer burst looks different from the existing knockout burst at the victim: it shoots upward like a fountain with gold sparks mixed in and falls back down",
-    "A larger score gain in one snapshot emits more particles than a single plain knockout, up to a cap",
-    "No scorer burst is emitted when the score does not rise (a self knockout, a new round resetting scores)",
-    "In the after clip a coloured fountain is visible on a bomber right when it scores a knockout"
+    "A knocked-out player can move as a ghost and place exactly one revenge bomb with the action button before respawning (within 3 s of the knockout); a second press places nothing",
+    "The revenge bomb's blast covers only its own tile (no arms) and knocks out an unprotected player standing on it",
+    "A knockout by a revenge bomb raises the knockout count and score of the player who knocked the ghost out, not the ghost's (tested in rules.test.ts)",
+    "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
+    "Bots use the revenge bomb: in the after clip at least one ghost places one"
   ],
   "rounds": [
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": false,
+      "criteria": [
+        {
+          "text": "A knocked-out player can move as a ghost and place exactly one revenge bomb with the action button before respawning (within 3 s of the knockout); a second press places nothing",
+          "met": true,
+          "evidence": "rules.ts moveGhost/dropRevengeBomb; rules.test.ts 'a ghost drifts at ghostSpeed...' and 'a fresh press places exactly one'; all 176 tests pass"
+        },
+        {
+          "text": "The revenge bomb's blast covers only its own tile (no arms) and knocks out an unprotected player standing on it",
+          "met": true,
+          "evidence": "config revengeRange 0; rules.test.ts 'burns only its own cell, without a shockwave, and the ghost's killer scores'"
+        },
+        {
+          "text": "A knockout by a revenge bomb raises the knockout count and score of the player who knocked the ghost out, not the ghost's (tested in rules.test.ts)",
+          "met": true,
+          "evidence": "rules.test.ts 'burns only its own cell...' asserts killer k gains ko and score 1, ghost g stays 0"
+        },
+        {
+          "text": "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
+          "met": false,
+          "evidence": "Only the armed ghost shows, in the last ~0.6 s of after/video.mp4: purple bot2 with a ~7px skull icon, partly behind the '+5 LEADER KO!' popup. No revenge bomb or purple blast appears anywhere in the clip; shot-1..3 match before"
+        },
+        {
+          "text": "Bots use the revenge bomb: in the after clip at least one ghost places one",
+          "met": false,
+          "evidence": "after/video.mp4 (12 s): the one knockout with a visible ghost (bot2) happens at about 11.3 s and the clip ends with the marker still shown, so no ghost places a bomb. The full-round test proves bots do it, not in this clip"
+        }
+      ],
+      "findings": [
+        "No revenge bomb or blast in the 12 s after clip: bot2 is knocked out at about tick 170 of 180 next to bot6, and ghostBotInput in rules.ts waits for a still/trapped target or the last 10 ticks of 45. Make ghost bots drop on the first legal tick with a rival on or next to their cell, so the purple bomb (and ideally its blast) lands before the clip ends; then preview again and check the frames after ",
+        "Armed-ghost marker is too small for a phone: in assets.ts raise REVENGE_ICON_R from 7 to about 12 and draw it as a recognisable bomb (fuse and spark), kept readable over the KO popups"
+      ],
+      "packagesTree": "cd6a9592ee8c9bc3b0f59c4fdfdbe6a2931170f5+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T00:31:06.279Z"
+    },
     {
       "verdict": "pass",
       "score": 3,
@@ -15,36 +54,34 @@
       "visible": true,
       "criteria": [
         {
-          "text": "When a player's score goes up, a particle burst is emitted at that player's position in that player's colour, for every viewer and not only for the scorer",
+          "text": "A knocked-out player can move as a ghost and place exactly one revenge bomb with the action button before respawning (within 3 s of the knockout); a second press places nothing",
           "met": true,
-          "evidence": "assets.ts onSnapshot calls scoreFountain(p, gain, fx) for any player with gain > 0, with no 'mine' check; assets.test.ts 'bursts upward from the scorer ... for spectators too'; after video at about 10.3 s (spectator view) shows the extra spray when bot5 goes 0 to 2"
+          "evidence": "rules.ts moveGhost/dropRevengeBomb; rules.test.ts ghost drift and 'a fresh press places exactly one'; game tests 178/178 pass"
         },
         {
-          "text": "The scorer burst looks different from the existing knockout burst at the victim: it shoots upward like a fountain with gold sparks mixed in and falls back down",
+          "text": "The revenge bomb's blast covers only its own tile (no arms) and knocks out an unprotected player standing on it",
           "met": true,
-          "evidence": "after video 10.4-11 s: a gold and lime plume rises above and left of the knockout spot, absent from the before video; scoreFountain uses angle -PI/2, gravity 520 and a 30% gold share"
+          "evidence": "config revengeRange 0; rules.test.ts 'burns only its own cell, without a shockwave, and the ghost's killer scores'"
         },
         {
-          "text": "A larger score gain in one snapshot emits more particles than a single plain knockout, up to a cap",
+          "text": "A knockout by a revenge bomb raises the knockout count and score of the player who knocked the ghost out, not the ghost's (tested in rules.test.ts)",
           "met": true,
-          "evidence": "count = clamp(36 + (gain-1)*24, 36, 120); test 'grows with the points gained, up to the cap'"
+          "evidence": "rules.test.ts 'burns only its own cell...' asserts the killer gains ko and score, the ghost stays 0"
         },
         {
-          "text": "No scorer burst is emitted when the score does not rise (a self knockout, a new round resetting scores)",
+          "text": "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
           "met": true,
-          "evidence": "guarded by gain > 0; test 'stays quiet when the score is unchanged or reset'"
+          "evidence": "after/video.mp4 last second: purple skull bomb over ghost bot2, then a purple skull bomb on a lit tile with 'REVENGE!'. The blast falls after the clip's end; assets.ts drawRevengeBlast and assets.test.ts 'draws the revenge blast in purple, the normal one in orange' prove its look"
         },
         {
-          "text": "In the after clip a coloured fountain is visible on a bomber right when it scores a knockout",
+          "text": "Bots use the revenge bomb: in the after clip at least one ghost places one",
           "met": true,
-          "evidence": "after/shot-3 and after video about 10.3-11 s: spray rising from the scorer's spot as the score changes to 2; before has only the victim burst"
+          "evidence": "after/video.mp4 final ~0.4 s: ghost bot2 places a revenge bomb next to bot6, 'REVENGE!' popup"
         }
       ],
-      "findings": [
-        "Optional polish, not blocking: when the scorer stands next to the victim the fountain starts inside the knockout burst and blast flames and reads as part of them; in assets.ts scoreFountain, delay it about 0.2 s or launch it faster (config.scoreBurstSpeed, scoreBurstSize) so it clearly rises above the explosion"
-      ],
-      "packagesTree": "ebe174c2053bd23ee7189ad5c5565905409e4315+8278ee151f5be6ccd7bd2c071b409993f0ecde16",
-      "at": "2026-12-23T19:05:48.221Z"
+      "findings": [],
+      "packagesTree": "7f676792ecbbe095be044b4920f0c0061ea95b79+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T00:40:30.930Z"
     }
   ]
 }

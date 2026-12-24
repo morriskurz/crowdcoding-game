@@ -1,9 +1,9 @@
 {
-  "id": "31",
-  "spec": "a burst of particles when a player scores, for all players",
+  "id": "37",
+  "spec": "Eliminated players get one 1-tile revenge bomb, placeable within 3s of death; knockouts from it credit the chain starter (the player who eliminated them).",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/31-bomber-20261101",
+  "branch": "f/37-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-23T19:07:27.133Z"
+  "updatedAt": "2026-12-24T00:41:10.415Z"
 }

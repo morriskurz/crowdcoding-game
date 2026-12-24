@@ -1,10 +1,37 @@
 import { ColorSlots, PLAYER_COLORS, clamp, drawCrown, drawGlow, hudBoard, hudTimer, isNarrow, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
+import { REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
 const ROWS = config.rows;
+const SPEED_COLOR = "#35e0ff";
+const TORCH_COLOR = "#ff9a2e";
+const TORCH_RING_COLOR = "#ffd54a";
+const TORCH_RING_R = 17; // px, the timer ring around a torch on the floor
+const EMBER_SECS = 0.35; // a torch holder drops an ember this often
+const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
+const PIP_R = 4.2; // bomb pips above the head
+const PIP_GAP = 12.5;
+const WATER_COLOR = "#123f78";
+const WARN_COLOR = "#ff3d14";
+const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
+const DOOMED_FOAM = "#ffffff";
+const FOAM_W = 4; // px
+const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring, hunt badge, popups
+const LEADER_ARC_COLOR = "#ffe3ea"; // progress to the survival bonus, on the red ring
+const HUNT_ENDING_TICKS = 30; // the x2 badge blinks for the last 2 s
+const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
+const REVENGE_DARK = "#2a0a4a";
+const REVENGE_TEXT = "#d9a6ff"; // popup: lighter, to read over its dark outline
+const REVENGE_LIGHT = "#f3e4ff";
+const REVENGE_RING_GAP = 8; // px between the ghost's body and its timer ring; more when it also wears the leader's ring
+const REVENGE_RING_GAP_LEAD = 14;
+const REVENGE_ICON_R = 12; // the bomb over the head of a ghost that still has one
+const REVENGE_FUSE_H = 15; // its fuse and spark reach this far above the body
+const REVENGE_SPARK = "#ffd21f";
+const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
   width: COLS * C,
@@ -17,11 +44,19 @@ type Ents = Record<string, Entity>;
 
 // Client-only effect state, fed by snapshots (never game state).
 let latest: Ents = {};
-interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean }
-const popups: Popup[] = [];
+interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; top?: boolean; push?: number }
+const POPUP_RISE = 28; // px per second
+const popupFont = (p: Popup): string => `bold ${p.size ?? 17}px Geist, system-ui, sans-serif`;
+const popups: Popup[] = []; // a `top` popup stays put, over the ghost markers and all other popups
+const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles and popups
+const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null;
 let flashStart = -Infinity;
 const chainHits: Array<{ killer: string; t: number }> = [];
+let latestAt = 0; // fx.time of the last snapshot
+const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
+const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
+const emberAt = new Map<string, number>(); // fx.time of each torch holder's last ember
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -122,6 +157,117 @@ function tileArt(): NonNullable<typeof art> {
 const HUD_COL = 208;
 const wideLayout = (W: number, H: number): boolean => !isNarrow(W, H) && W >= (H - 16) * (scene.width / scene.height) + HUD_COL;
 
+/** The sea: one flat colour, a slow swell per cell and two drifting wave strokes per cell. */
+function drawWater(ctx: CanvasRenderingContext2D, cells: ReadonlyArray<readonly [number, number]>, time: number): void {
+  ctx.fillStyle = WATER_COLOR;
+  for (const [cx, cy] of cells) ctx.fillRect(cx * C, cy * C, C + 1, C + 1); // overlap: no seams (the sand covers the rest)
+  ctx.save();
+  ctx.fillStyle = "#2f74bd";
+  for (const [cx, cy] of cells) {
+    ctx.globalAlpha = 0.13 + 0.13 * Math.sin(time * 1.3 + cx * 0.9 + cy * 1.4);
+    ctx.fillRect(cx * C, cy * C, C, C);
+  }
+  ctx.globalAlpha = 0.32;
+  ctx.strokeStyle = "#a9d8ff";
+  ctx.lineWidth = 2;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (const [cx, cy] of cells) {
+    for (let k = 0; k < 2; k++) {
+      const x = cx * C + 6 + k * 13 + Math.sin(time * 1.1 + cy * 1.7 + k * 2.4) * 4;
+      const y = cy * C + 12 + k * 17 + Math.sin(time * 1.7 + cx * 1.3 + k) * 2;
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + 3.5, y - 5, x + 7, y);
+      ctx.quadraticCurveTo(x + 10.5, y + 4, x + 14, y);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Outline of the island: sand on the rim of each land cell next to water, foam lapping at it from the sea. */
+function drawShore(ctx: CanvasRenderingContext2D, tiles: string, time: number): void {
+  const foam = 3 + Math.sin(time * 2.2);
+  const water = (cx: number, cy: number) => cx >= 0 && cy >= 0 && cx < COLS && cy < ROWS && tiles[cy * COLS + cx] === WATER;
+  for (const [color, from, to] of [["#f1dfa9", -4, 0], ["rgba(236,250,255,0.85)", 0, foam]] as const) {
+    ctx.fillStyle = color; // from..to: px from the coast line, negative = on land
+    const w = to - from;
+    for (let cy = 0; cy < ROWS; cy++) {
+      for (let cx = 0; cx < COLS; cx++) {
+        if (water(cx, cy)) continue;
+        const x = cx * C, y = cy * C;
+        if (water(cx, cy - 1)) ctx.fillRect(x, y - to, C, w);
+        if (water(cx, cy + 1)) ctx.fillRect(x, y + C + from, C, w);
+        if (water(cx - 1, cy)) ctx.fillRect(x - to, y, w, C);
+        if (water(cx + 1, cy)) ctx.fillRect(x + C + from, y, w, C);
+      }
+    }
+  }
+}
+
+/** The round as the rules see it, or null outside play (nothing sinks during results). */
+function playing(): RoundData | null {
+  const rd = dataOf(latest["round"]);
+  return rd.phase === "play" ? (rd as unknown as RoundData) : null;
+}
+
+/** The ring that sinks next, during the whole countdown, or -1 (all sunk, or no play). */
+function nextRing(): number {
+  const rd = playing();
+  return rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0 ? rd.sunk + 1 : -1;
+}
+
+/** Whether a cell goes under when `ring` sinks. The first sink takes the border along. */
+function sinksWith(cx: number, cy: number, ring: number): boolean {
+  const at = ringOf(cx, cy);
+  return at === ring || (ring === 1 && at === 0);
+}
+
+/** Water-blue wash with a slow swell over everything that sinks next. */
+function drawDoomedRing(ctx: CanvasRenderingContext2D, ring: number, time: number): void {
+  ctx.save();
+  ctx.fillStyle = DOOMED_COLOR;
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      if (!sinksWith(cx, cy, ring)) continue;
+      ctx.globalAlpha = 0.37 + 0.05 * Math.sin(time * 1.3 + (cx + cy) * 0.7);
+      ctx.fillRect(cx * C, cy * C, C, C);
+    }
+  }
+  ctx.restore();
+}
+
+/** White foam line on the doomed side of the border to the land that stays. */
+function drawDoomedFoam(ctx: CanvasRenderingContext2D, ring: number): void {
+  const x0 = (ring + 1) * C - FOAM_W, y0 = x0;
+  const w = COLS * C - 2 * x0, h = ROWS * C - 2 * y0;
+  ctx.fillStyle = DOOMED_FOAM;
+  ctx.fillRect(x0, y0, w, FOAM_W);
+  ctx.fillRect(x0, y0 + h - FOAM_W, w, FOAM_W);
+  ctx.fillRect(x0, y0 + FOAM_W, FOAM_W, h - 2 * FOAM_W);
+  ctx.fillRect(x0 + w - FOAM_W, y0 + FOAM_W, FOAM_W, h - 2 * FOAM_W);
+}
+
+/** Flashes the ring about to sink, 3 times a second and faster in the last one. */
+function drawSinkWarning(ctx: CanvasRenderingContext2D, time: number): void {
+  const rd = playing();
+  const ring = rd ? warnedRing(rd) : -1;
+  if (!rd || ring < 0) return;
+  // Seconds into the warning, smooth between snapshots.
+  const t = (config.sinkWarnTicks - rd.sinkIn) / config.tickHz + clamp(time - latestAt, 0, 1 / config.tickHz);
+  const calm = config.sinkWarnTicks / config.tickHz - 1;
+  const flashes = t < calm ? t * 3 : calm * 3 + (t - calm) * 4.5;
+  ctx.save();
+  ctx.globalAlpha = 0.425 - 0.175 * Math.cos(flashes * Math.PI * 2);
+  ctx.fillStyle = WARN_COLOR;
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      if (sinksWith(cx, cy, ring)) ctx.fillRect(cx * C, cy * C, C, C);
+    }
+  }
+  ctx.restore();
+}
+
 export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   // Fit the whole arena on screen, leaving room for the HUD at the top (or left, on wide screens).
   const W = fx.camera.viewW, H = fx.camera.viewH;
@@ -137,15 +283,26 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   drawGlow(ctx, scene.width / 2, scene.height / 2, scene.width, "#4a3fb0", 0.3, 1);
   const a = tileArt();
   const tiles = tilesOf(latest["round"]);
+  const sea: Array<[number, number]> = [];
   for (let cy = 0; cy < ROWS; cy++) {
     for (let cx = 0; cx < COLS; cx++) {
       const x = cx * C, y = cy * C;
       const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0) ? "#" : ".";
+      if (t === WATER) { sea.push([cx, cy]); continue; }
       const outer = cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1;
       const img = t === "#" ? (outer ? a.wall : a.pillar) : t === "." ? a.floor[(cx + cy) % 2] : a.brick;
       ctx.drawImage(img as CanvasImageSource, x, y, C + 0.3, C + 0.3);
     }
   }
+  if (sea.length) {
+    drawWater(ctx, sea, fx.time);
+    drawShore(ctx, tiles, fx.time);
+  }
+  const doomed = nextRing();
+  if (doomed < 0) return;
+  drawDoomedRing(ctx, doomed, fx.time);
+  drawSinkWarning(ctx, fx.time);
+  drawDoomedFoam(ctx, doomed);
 }
 
 function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
@@ -188,37 +345,415 @@ function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.globalAlpha = 1;
 }
 
+/** Speed boost, drawn under the body: streaks behind the movement and a pulsing ring that blinks at the end. */
+function drawBoost(ctx: CanvasRenderingContext2D, e: Entity, boost: number, fx: Fx): void {
+  ctx.save();
+  ctx.lineCap = "round";
+  const v = Math.hypot(e.vx, e.vy);
+  if (v > 0.5) {
+    const ux = -e.vx / v, uy = -e.vy / v; // unit vector pointing backwards
+    for (let i = -2; i <= 2; i++) {
+      const flow = (fx.time * 3 + i * 0.37 + 1) % 1; // each streak slides back and fades
+      const side = i * 6;
+      const from = e.r + 3 + flow * 14 - Math.abs(i) * 2;
+      const len = 20 - Math.abs(i) * 4;
+      ctx.globalAlpha = 0.95 * (1 - flow * 0.7);
+      ctx.strokeStyle = i % 2 === 0 ? SPEED_COLOR : "#d8fbff";
+      ctx.lineWidth = i === 0 ? 4 : 3;
+      ctx.beginPath();
+      ctx.moveTo(e.x + ux * from - uy * side, e.y + uy * from + ux * side);
+      ctx.lineTo(e.x + ux * (from + len) - uy * side, e.y + uy * (from + len) + ux * side);
+      ctx.stroke();
+    }
+  }
+  if (boost > BOOST_ENDING_TICKS || Math.sin(fx.time * 24) > 0) {
+    const beat = pulse(fx.time, 0.5);
+    ctx.globalAlpha = 1;
+    drawGlow(ctx, e.x, e.y, e.r * 2.3, SPEED_COLOR, 0.45 + 0.25 * beat);
+    ctx.strokeStyle = SPEED_COLOR;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r + 4 + 2 * beat, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Bomb slots of a player: ready to drop, out on the field, and how far the next bomb is earned (0..1, null = none coming). */
+export function bombPips(bombs: number, live: number, extraIn: number): { ready: number; out: number; charge: number | null } {
+  const ready = clamp(bombs - live, 0, bombs);
+  const charge = bombs < config.maxBombsHeld && extraIn > 0 ? clamp(1 - extraIn / config.extraBombTicks, 0, 1) : null;
+  return { ready, out: bombs - ready, charge };
+}
+
+/** Space kept free above the head for whatever sits there now (crown, rings); pips and name stack on top of it. */
+function headroom(d: Record<string, unknown>): number {
+  if (num(d.crown, 0) > 0) return 28;
+  if (num(d.mult, 0) > 0) return 16;
+  if (d.lead === true) return 12;
+  if (num(d.boost, 0) > 0 || num(d.bonus, 0) > 0) return 9;
+  return num(d.protect, 0) > 0 ? 6 : 3;
+}
+
+function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
+  const { ready, out, charge } = bombPips(num(d.bombs, config.bombsPerPlayer), liveBombs.get(e.id) ?? 0, num(d.extraIn, 0));
+  const slots = ready + out + (charge === null ? 0 : 1);
+  const y = e.y - e.r - headroom(d) - PIP_R - 1;
+  ctx.save();
+  for (let i = 0; i < slots; i++) {
+    const x = e.x + (i - (slots - 1) / 2) * PIP_GAP;
+    ctx.beginPath();
+    ctx.arc(x, y, PIP_R, 0, Math.PI * 2);
+    if (i < ready) {
+      // Ready: a tiny bomb with a burning fuse.
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#0b0e14";
+      ctx.fill();
+      ctx.strokeStyle = "#f4f7ff";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.fillStyle = "#ff9a1f";
+      ctx.beginPath();
+      ctx.arc(x + 3, y - 3.6, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff3b0";
+      ctx.beginPath();
+      ctx.arc(x + 3, y - 3.6, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (i < ready + out) {
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = "#f4f7ff";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    } else {
+      // Being earned: an orange arc fills the ring clockwise from the top.
+      ctx.globalAlpha = 0.3;
+      ctx.strokeStyle = "#f4f7ff";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = "#ff9a1f";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(x, y, PIP_R, -Math.PI / 2, -Math.PI / 2 + (charge ?? 0) * Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/** Red target ring around the chain leader; a bright arc fills it clockwise until the survival bonus is paid. */
+function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const alpha = d.dead === true ? 0.35 : 1;
+  const beat = 0.5 + 0.5 * Math.sin(fx.time * Math.PI * 3); // 1.5 Hz
+  const r = e.r + 6 + 1.5 * beat;
+  const ring = (radius: number, color: string, width: number, share = 1) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, radius, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.lineCap = "butt";
+  // The glow is a wide faint band outside the ring, so it never tints the face. The multiplier's magenta ring sits
+  // in the same place and must stay magenta.
+  if (num(d.mult, 0) <= 0) {
+    ctx.globalAlpha = alpha * (0.2 + 0.2 * beat);
+    ring(r + 5, LEADER_COLOR, 9);
+  }
+  ctx.globalAlpha = alpha * 0.7;
+  ring(r, "#0b0e14", 7); // dark edge: keeps the red apart from bricks and fire
+  ctx.globalAlpha = alpha;
+  ring(r, LEADER_COLOR, 4.5);
+  const share = clamp(num(d.leadTicks, 0) / config.leaderUnhitTicks, 0, 1);
+  if (share > 0) ring(r, LEADER_ARC_COLOR, 2.5, share);
+  ctx.restore();
+}
+
+/** Knockouts count double for this player: a red x2 on the left of the head (the chain bonus is on the right). */
+function drawHuntBadge(ctx: CanvasRenderingContext2D, e: Entity, hunt: number, fx: Fx): void {
+  ctx.save();
+  ctx.globalAlpha = hunt >= HUNT_ENDING_TICKS || Math.sin(fx.time * 24) > 0 ? 1 : 0.25;
+  ctx.font = "bold 17px Geist, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = "#0b0e14";
+  const x = e.x - e.r - 22, y = e.y - e.r + 7;
+  ctx.strokeText(`x${config.leaderHuntFactor}`, x, y);
+  ctx.fillStyle = LEADER_COLOR;
+  ctx.fillText(`x${config.leaderHuntFactor}`, x, y);
+  ctx.restore();
+}
+
+/** A lit torch at the player's right shoulder: the next knockout counts double. Below the chain bonus, clear of pips and name. */
+function drawHeldTorch(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const x = e.x + e.r + 8, y = e.y + 12; // foot of the flame
+  ctx.save();
+  ctx.globalAlpha = 1;
+  drawGlow(ctx, x, y - 8, 20, TORCH_COLOR, 0.6);
+  ctx.fillStyle = "#3a1d0c";
+  ctx.fillRect(x - 3, y - 2, 6, 11);
+  ctx.fillStyle = "#9a5a2b";
+  ctx.fillRect(x - 1.5, y - 1, 3, 9);
+  // Dark rim: the flame stays readable on an orange player and over a blast.
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#2a0d04";
+  ctx.lineWidth = 3;
+  drawFlame(ctx, x, y, 16, 20, 0, fx.time, true);
+  ctx.font = "bold 15px Geist, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = "#0b0e14";
+  const label = `x${config.torchKoFactor}`;
+  ctx.strokeText(label, x + 18, y - 2);
+  ctx.fillStyle = TORCH_RING_COLOR;
+  ctx.fillText(label, x + 18, y - 2);
+  ctx.restore();
+}
+
+/** A player in the sea: a splash for the first second, then bubbles until the respawn. Both stay where the player went
+ *  under; the ghost shows while it can still take revenge and wherever it has drifted away from there. */
+function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  // The rules count in ticks; the start is remembered so the splash runs smoothly at the frame rate.
+  const ticks = config.respawnTicks - num(d.respawn, config.respawnTicks);
+  let spot = splashStart.get(e.id);
+  if (!spot || Math.abs(fx.time - spot.t - ticks / config.tickHz) > 0.25) {
+    spot = { t: fx.time - ticks / config.tickHz, x: e.x, y: e.y };
+    splashStart.set(e.id, spot);
+  }
+  const { x, y } = spot;
+  const age = Math.max(0, fx.time - spot.t);
+  ctx.save();
+  if (age < SPLASH_SECS) {
+    const t = age / SPLASH_SECS;
+    ctx.strokeStyle = "#c9ecff";
+    for (let k = 0; k < 3; k++) {
+      const grow = t * 1.3 - k * 0.18;
+      if (grow <= 0 || grow >= 1) continue;
+      ctx.globalAlpha = 1 - grow * grow;
+      ctx.lineWidth = 5 - 2.5 * grow;
+      ctx.beginPath();
+      ctx.arc(x, y, 6 + grow * 32, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Droplets thrown out and up, falling back into the water.
+    ctx.fillStyle = "#eaf8ff";
+    ctx.globalAlpha = 1 - t * t;
+    for (let k = 0; k < 9; k++) {
+      const a = (k / 9) * Math.PI * 2 + 0.3;
+      const out = t * (18 + (k % 3) * 7);
+      const up = Math.sin(Math.min(1, t * 1.2) * Math.PI) * (16 + (k % 2) * 10);
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(a) * out, y + Math.sin(a) * out * 0.6 - up, 3.6 - t * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (str(d.killer, "")) {
+      ctx.globalAlpha = clamp((1 - t) * 3, 0, 1);
+      ctx.font = "bold 17px Geist, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#0b2c52";
+      ctx.strokeText("SPLASH!", x, y - 42);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText("SPLASH!", x, y - 42); // the name sits right below
+    }
+  } else {
+    ctx.strokeStyle = "#d8f2ff";
+    ctx.lineWidth = 1.8;
+    for (let k = 0; k < 4; k++) {
+      const rise = (age * 0.8 + k * 0.27) % 1;
+      ctx.globalAlpha = 0.9 * (1 - rise);
+      ctx.beginPath();
+      ctx.arc(x + (k - 1.5) * 6 + Math.sin(age * 5 + k * 2) * 2, y + 9 - rise * 22, 2 + (k % 2) * 1.2 + rise * 1.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  if (num(d.revenge, 0) > 0 || Math.hypot(e.x - x, e.y - y) > e.r) drawGhost(ctx, e, d, fx);
+}
+
+/** Vertical float of a ghost. The phase comes from the id: the position changes while it drifts. */
+function ghostBob(id: string, time: number): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 628;
+  return Math.sin(time * 4 + h / 100) * 3;
+}
+
+/** White skull with dark eyes, about 1.3 `r` wide: the face of a revenge bomb. */
+function drawSkull(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(x, y - r * 0.12, r * 0.62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillRect(x - r * 0.34, y + r * 0.3, r * 0.68, r * 0.38);
+  ctx.fillStyle = REVENGE_DARK;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.arc(x + side * r * 0.26, y - r * 0.08, r * 0.19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(x + side * r * 0.12 - r * 0.04, y + r * 0.42, r * 0.08, r * 0.26);
+  }
+}
+
+/** A knocked-out player: faint, or bright purple with a bomb over its head and a timer ring while it can take revenge. */
+function drawGhost(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const r = e.r;
+  const y = e.y + ghostBob(e.id, fx.time);
+  const share = clamp(num(d.revenge, 0) / config.revengeWindowTicks, 0, 1);
+  const armed = share > 0;
+  ctx.save();
+  if (armed) drawGlow(ctx, e.x, e.y - 4, r * 2.6, REVENGE_COLOR, 0.65 + 0.25 * pulse(fx.time, 0.6));
+  ctx.globalAlpha = armed ? 0.75 : 0.35;
+  ctx.fillStyle = armed ? REVENGE_COLOR : playerColor(e.id);
+  ctx.beginPath();
+  ctx.arc(e.x, y - 6, r, Math.PI, 0);
+  ctx.lineTo(e.x + r, y + r - 6);
+  for (let i = 0; i < 4; i++) ctx.lineTo(e.x + r - (i + 0.5) * (r / 2), y + r - 6 - (i % 2 === 0 ? 5 : 0));
+  ctx.lineTo(e.x - r, y + r - 6);
+  ctx.closePath();
+  ctx.fill();
+  if (armed) {
+    ctx.globalAlpha = 1;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = REVENGE_LIGHT;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  // X eyes.
+  ctx.globalAlpha = armed ? 1 : 0.7;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.lineWidth = armed ? 2.5 : 2;
+  for (const ex of [-5, 5]) {
+    ctx.beginPath();
+    ctx.moveTo(e.x + ex - 2.5, y - 9);
+    ctx.lineTo(e.x + ex + 2.5, y - 4);
+    ctx.moveTo(e.x + ex + 2.5, y - 9);
+    ctx.lineTo(e.x + ex - 2.5, y - 4);
+    ctx.stroke();
+  }
+  if (armed) {
+    // What is left of the time to drop it: the gap opens at the top and grows clockwise, over a dark track.
+    const ringR = r + (d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP);
+    ctx.lineCap = "butt";
+    ctx.strokeStyle = "rgba(20,5,40,0.55)";
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y - 3, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = REVENGE_COLOR;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y - 3, ringR, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
+    ctx.stroke();
+    // The bomb it holds, clear of the ring. Drawn by the overlay: particles, names and popups would cover it here.
+    ghostMarks.push({ x: e.x, y: e.y - 3 - ringR - REVENGE_ICON_R - 3 });
+  }
+  ctx.restore();
+}
+
+/** The bomb an armed ghost holds: purple with a dark outline, a skull and a burning fuse. (x, y) is the middle of its body. */
+function drawGhostMark(ctx: CanvasRenderingContext2D, x: number, y: number, time: number): void {
+  const r = REVENGE_ICON_R;
+  const sx = x + r * 0.75, sy = y - r - REVENGE_FUSE_H + 9;
+  ctx.lineCap = "round";
+  for (const [color, w] of [[REVENGE_DARK, 6], [REVENGE_LIGHT, 2.5]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r + 1);
+    ctx.quadraticCurveTo(x + r * 0.1, sy, sx, sy);
+    ctx.stroke();
+  }
+  ctx.fillStyle = REVENGE_COLOR;
+  ctx.strokeStyle = REVENGE_DARK;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  drawSkull(ctx, x, y + 0.5, r * 0.8); // small enough to leave a purple rim
+  const spark = 7 + pulse(time, 0.4);
+  ctx.fillStyle = REVENGE_SPARK;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4, d = i % 2 === 0 ? spark : spark * 0.5;
+    ctx.lineTo(sx + Math.cos(a) * d, sy + Math.sin(a) * d);
+  }
+  ctx.closePath();
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 4;
+  ctx.stroke(); // dark rim: the spark must show in front of a blast too
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(sx, sy, 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** Just pushed by a shockwave: white speed lines trail behind and a puff of dust stays where the push began. */
+function drawShove(ctx: CanvasRenderingContext2D, e: Entity, shoved: number): void {
+  const life = clamp(shoved / SHOVE_TICKS, 0, 1);
+  const dir = shoveDirs.get(e.id);
+  ctx.save();
+  ctx.strokeStyle = "#ffffff";
+  ctx.fillStyle = "#ffffff";
+  ctx.lineCap = "round";
+  ctx.lineWidth = 3.5;
+  ctx.globalAlpha = 0.35 + 0.65 * life;
+  ctx.beginPath();
+  if (dir) {
+    for (let i = -2; i <= 2; i++) {
+      const side = i * 6.5;
+      const from = e.r + 3 - Math.abs(i) * 2;
+      const to = from + (34 - Math.abs(i) * 7) * (0.4 + 0.6 * life);
+      ctx.moveTo(e.x - dir.dx * from - dir.dy * side, e.y - dir.dy * from + dir.dx * side);
+      ctx.lineTo(e.x - dir.dx * to - dir.dy * side, e.y - dir.dy * to + dir.dx * side);
+    }
+  } else {
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      const from = e.r + 4 + (1 - life) * 8;
+      ctx.moveTo(e.x + Math.cos(a) * from, e.y + Math.sin(a) * from);
+      ctx.lineTo(e.x + Math.cos(a) * (from + 9), e.y + Math.sin(a) * (from + 9));
+    }
+  }
+  ctx.stroke();
+  if (dir) {
+    ctx.globalAlpha = 0.35 * life;
+    for (let i = -1; i <= 1; i++) {
+      const side = i * (7 + 9 * (1 - life));
+      ctx.beginPath();
+      ctx.arc(e.x - dir.dx * C - dir.dy * side, e.y - dir.dy * C + dir.dx * side, 5 + 5 * (1 - life), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const color = playerColor(e.id);
   const r = e.r;
   const dead = d.dead === true;
   const protect = num(d.protect, 0);
+  if (dead && d.drowned === true) {
+    drawDrowned(ctx, e, d, fx);
+    if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
+    return;
+  }
+  splashStart.delete(e.id);
   ctx.save();
   drawTrail(ctx, e, fx);
   if (dead) {
-    // Ghost: faded, floating, X eyes.
-    const bob = Math.sin(fx.time * 4 + e.x) * 3;
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y - 6 + bob, r, Math.PI, 0);
-    ctx.lineTo(e.x + r, e.y + r - 6 + bob);
-    for (let i = 0; i < 4; i++) ctx.lineTo(e.x + r - (i + 0.5) * (r / 2), e.y + r - 6 + bob - (i % 2 === 0 ? 5 : 0));
-    ctx.lineTo(e.x - r, e.y + r - 6 + bob);
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalAlpha = 0.7;
-    ctx.strokeStyle = "#0b0e14";
-    ctx.lineWidth = 2;
-    for (const ex of [-5, 5]) {
-      ctx.beginPath();
-      ctx.moveTo(e.x + ex - 2.5, e.y - 9 + bob);
-      ctx.lineTo(e.x + ex + 2.5, e.y - 4 + bob);
-      ctx.moveTo(e.x + ex + 2.5, e.y - 9 + bob);
-      ctx.lineTo(e.x + ex - 2.5, e.y - 4 + bob);
-      ctx.stroke();
-    }
+    drawGhost(ctx, e, d, fx);
+    if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
     ctx.restore();
     return;
   }
@@ -251,6 +786,11 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.fillStyle = "#ff3bd4";
     ctx.fillText("x1.5", e.x, e.y + r + 16);
   }
+  if (d.torch === true) drawGlow(ctx, e.x, e.y, 28, TORCH_COLOR, 0.8);
+  const boost = num(d.boost, 0);
+  if (boost > 0) drawBoost(ctx, e, boost, fx);
+  const shoved = num(d.shoved, 0);
+  if (shoved > 0) drawShove(ctx, e, shoved);
   if (protect > 0) {
     ctx.globalAlpha = Math.sin(fx.time * 28) > 0 ? 1 : 0.35;
     drawGlow(ctx, e.x, e.y, r * 2.2, "#9be7ff", 0.5);
@@ -298,15 +838,17 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.lineWidth = 3;
     ctx.globalAlpha = 0.75 + 0.25 * Math.sin(fx.time * 5);
     ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 6 + Math.sin(fx.time * 5) * 1.2, 0, Math.PI * 2);
+    // The leader's red ring takes the outer place; the gold one then hugs the body.
+    ctx.arc(e.x, e.y, d.lead === true ? r + 1 : r + 6 + Math.sin(fx.time * 5) * 1.2, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1;
     ctx.font = "bold 12px Geist, system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#ffd54a";
-    ctx.fillText(`x${(1 + bonus / 100).toFixed(1)}`, e.x, e.y - r - 14);
+    ctx.fillText(`x${(1 + bonus / 100).toFixed(1)}`, e.x + r + 18, e.y - r + 2); // beside the head: pips and name are above it
   }
+  if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
   // Eyes look where the player walks.
   const lx = clamp(e.vx, -1, 1), ly = clamp(e.vy, -1, 1);
   for (const ex of [-5.2, 5.2]) {
@@ -324,8 +866,12 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     const crownY = e.y - r - 2 + bob;
     ctx.globalAlpha = clamp(num(d.crown, 0) / 15, 0, 1);
     drawCrown(ctx, e.x, crownY - 1, 15);
-    ctx.globalAlpha = 1;
   }
+  const hunt = num(d.hunt, 0);
+  if (hunt > 0) drawHuntBadge(ctx, e, hunt, fx);
+  if (d.torch === true) drawHeldTorch(ctx, e, fx);
+  ctx.globalAlpha = 1; // pips stay solid while the body blinks
+  drawPips(ctx, e, d);
   ctx.restore();
 }
 
@@ -393,6 +939,54 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
+/** A ghost's bomb: purple with a skull, pulsing fast, on a lit tile: the only one it burns. */
+function drawRevengeBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const beat = 0.5 + 0.5 * Math.sin(fx.time * 30);
+  const r = e.r * (0.86 + 0.1 * beat);
+  const x0 = e.x - C / 2, y0 = e.y - C / 2;
+  ctx.save();
+  ctx.globalAlpha = 0.55 + 0.15 * Math.sin(fx.time * 12); // slower than the bomb: a glow, not a flicker
+  ctx.fillStyle = REVENGE_COLOR;
+  ctx.fillRect(x0, y0, C, C);
+  ctx.globalAlpha = 1;
+  ctx.lineJoin = "round";
+  for (const [color, w] of [[REVENGE_DARK, 8], [REVENGE_TEXT, 4]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.strokeRect(x0 + 1, y0 + 1, C - 2, C - 2);
+  }
+  drawGlow(ctx, e.x, e.y, r * 2, REVENGE_COLOR, 0.4 + 0.4 * beat);
+  const g = ctx.createRadialGradient(e.x - r * 0.4, e.y - r * 0.4, r * 0.1, e.x, e.y, r);
+  g.addColorStop(0, "#dcb0ff");
+  g.addColorStop(0.45, REVENGE_COLOR);
+  g.addColorStop(1, "#4a1580");
+  ctx.fillStyle = g;
+  ctx.strokeStyle = REVENGE_DARK;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  drawSkull(ctx, e.x, e.y, r);
+  ctx.restore();
+}
+
+/** Purple burst that fills its own cell and nothing else. */
+function drawRevengeBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const life = clamp(num(dataOf(e).ticksLeft, 0) / config.blastTicks, 0, 1);
+  const wob = 1 + 0.05 * Math.sin(fx.time * 40 + e.x);
+  ctx.save();
+  ctx.globalAlpha = 0.3 + 0.7 * life;
+  drawGlow(ctx, e.x, e.y, C, REVENGE_COLOR, 0.7 * life);
+  for (const [share, color] of [[1, "#8a1fe0"], [0.8, "#d65cff"], [0.52, REVENGE_LIGHT]] as const) {
+    const w = share === 1 ? C : C * share * (0.5 + 0.5 * life) * wob; // the edge keeps to the cell: that is what burns
+    ctx.fillStyle = color;
+    roundRect(ctx, e.x - w / 2, e.y - w / 2, w, w, share === 1 ? 7 : w * 0.4);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const life = clamp(num(d.ticksLeft, 0) / config.blastTicks, 0, 1);
@@ -442,22 +1036,158 @@ function drawPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
+/** Speed pickup: breathing cyan halo, rotating ring with sparkles, bright core and a lightning bolt. */
+function drawSpeedPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const beat = pulse(fx.time, 1);
+  const halo = 16 + 6 * beat;
+  ctx.save();
+  drawGlow(ctx, e.x, e.y, halo * 1.7, SPEED_COLOR, 0.7 + 0.3 * beat);
+  ctx.fillStyle = SPEED_COLOR;
+  ctx.globalAlpha = 0.3;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, halo, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  // Three arcs turning around the core, a sparkle at the head of each.
+  const third = (Math.PI * 2) / 3;
+  ctx.strokeStyle = "#a8f4ff";
+  ctx.lineWidth = 2;
+  for (let k = 0; k < 3; k++) {
+    const a = fx.time * 1.6 + k * third;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, 16, a - 1.3, a);
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(e.x + Math.cos(a) * 16, e.y + Math.sin(a) * 16, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#0a86d8";
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, 11.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = SPEED_COLOR;
+  ctx.stroke();
+  // Lightning bolt
+  ctx.fillStyle = "#fffbd0";
+  ctx.beginPath();
+  ctx.moveTo(e.x + 3, e.y - 10);
+  ctx.lineTo(e.x - 6, e.y + 1.5);
+  ctx.lineTo(e.x - 0.5, e.y + 1.5);
+  ctx.lineTo(e.x - 3, e.y + 10);
+  ctx.lineTo(e.x + 6, e.y - 2);
+  ctx.lineTo(e.x + 0.5, e.y - 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Time left of a torch on the floor: `share` of the ring still there (1..0), `ending` = about to go out. */
+export function torchTimer(ttl: number): { share: number; ending: boolean } {
+  return { share: clamp(ttl / config.torchTicks, 0, 1), ending: ttl <= config.torchEndingTicks };
+}
+
+/** One flame tongue standing on (x, y): `w` wide, `h` high, its tip leaning `lean` px sideways. */
+function flamePath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, lean: number): void {
+  // The curves reach 3/4 of their control points' offset, so 0.67 w out gives a flame w wide.
+  const side = w * 0.67;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.bezierCurveTo(x - side, y, x - side, y - h * 0.5, x + lean, y - h);
+  ctx.bezierCurveTo(x + side, y - h * 0.5, x + side, y, x, y);
+  ctx.closePath();
+}
+
+/** Flickering flame on (x, y), about `w` by `h`: three nested tongues whose tips sway against each other. */
+function drawFlame(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, seed: number, time: number, rim = false): void {
+  const flick = torchFlicker(seed, time);
+  const lean = Math.sin(time * 9 + seed) * 2.5;
+  const layers: Array<[number, number, number, string]> = [
+    [w, h + 1.5 * flick, lean, "#ff5a1f"], [w * 0.7, h * 0.72 - 1.5 * flick, -lean * 0.6, TORCH_COLOR], [w * 0.4, h * 0.44 + flick, lean * 0.4, "#fff6c2"],
+  ];
+  layers.forEach(([lw, lh, tip, color], i) => {
+    ctx.fillStyle = color;
+    flamePath(ctx, x, y, lw, lh, tip);
+    if (rim && i === 0) ctx.stroke();
+    ctx.fill();
+  });
+}
+
+/** -1..1 */
+function torchFlicker(seed: number, time: number): number {
+  return Math.sin(time * 17 + seed) * 0.6 + Math.sin(time * 29 + seed) * 0.4;
+}
+
+/** Chain torch on the floor: a burning torch inside a gold ring that runs out clockwise; it blinks before it goes out. */
+function drawTorchPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const { share, ending } = torchTimer(num(dataOf(e).ttl, config.torchTicks));
+  const x = e.x, y = e.y;
+  const flick = torchFlicker(x, fx.time);
+  ctx.save();
+  ctx.globalAlpha = ending && Math.sin(fx.time * 24) <= 0 ? 0.35 : 1;
+  // Dark floor disc: the ring and the flame keep their colours on grass and on a fading blast.
+  ctx.fillStyle = "rgba(20,10,6,0.5)";
+  ctx.beginPath();
+  ctx.arc(x, y, TORCH_RING_R + 2, 0, Math.PI * 2);
+  ctx.fill();
+  drawGlow(ctx, x, y - 4, 26 + 2 * flick, TORCH_COLOR, 0.6);
+  // Timer: a dark track, and what is left of the time on it. The gap opens at the top and grows clockwise.
+  ctx.lineCap = "butt";
+  ctx.strokeStyle = "rgba(11,14,20,0.6)";
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.arc(x, y, TORCH_RING_R, 0, Math.PI * 2);
+  ctx.stroke();
+  if (share > 0) {
+    ctx.strokeStyle = ending ? WARN_COLOR : TORCH_RING_COLOR;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, TORCH_RING_R, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
+    ctx.stroke();
+  }
+  // Handle with a lit edge and a dark binding under the flame.
+  ctx.fillStyle = "#3a1d0c";
+  ctx.fillRect(x - 3.5, y, 7, 16);
+  ctx.fillStyle = "#9a5a2b";
+  ctx.fillRect(x - 2.5, y, 5, 15);
+  ctx.fillStyle = "#3a1d0c";
+  ctx.fillRect(x - 4.5, y - 1, 9, 4);
+  drawFlame(ctx, x, y + 2, 20, 23, x, fx.time);
+  ctx.restore();
+}
+
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (e.kind === "player") drawPlayer(ctx, e, fx);
-  else if (e.kind === "bomb") drawBomb(ctx, e, fx);
-  else if (e.kind === "blast") drawBlast(ctx, e, fx);
-  else if (e.kind === "pickup") drawPickup(ctx, e, fx);
+  else if (e.kind === "bomb") {
+    if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
+    else drawBomb(ctx, e, fx);
+  } else if (e.kind === "blast") {
+    if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
+    else drawBlast(ctx, e, fx);
+  }
+  else if (e.kind === "pickup") {
+    if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
+    else if (dataOf(e).type === TORCH_PICKUP) drawTorchPickup(ctx, e, fx);
+    else drawPickup(ctx, e, fx);
+  }
 }
 
 export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
-  const dead = dataOf(e).dead === true;
-  return { color: "#ffffff", alpha: dead ? 0.4 : 1, dy: num(dataOf(e).crown, 0) > 0 ? -24 : -3, size: 13 };
+  const d = dataOf(e);
+  const dead = d.dead === true;
+  if (dead && num(d.revenge, 0) > 0) {
+    // Above the bomb the ghost holds.
+    const gap = d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP;
+    return { color: "#ffffff", alpha: 0.9, dy: -(gap + 2 * REVENGE_ICON_R + REVENGE_FUSE_H + 3), size: 13 };
+  }
+  // The renderer's baseline is 6 px above the head; a living player's name sits on top of the bomb pips.
+  return { color: "#ffffff", alpha: dead ? 0.4 : 1, dy: dead ? -2 : -(headroom(d) + 2 * PIP_R), size: 13 };
 }
 
 // --- snapshot effects ------------------------------------------------------------------------------------
 
-function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean): void {
-  popups.push({ x, y, text, color, t0: fx.time, life, size, outline });
+function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean, top?: boolean): void {
+  popups.push({ x, y, text, color, t0: fx.time, life, size, outline, top });
   if (popups.length > 40) popups.shift();
 }
 
@@ -483,6 +1213,14 @@ function scoreFountain(p: Entity, gain: number, fx: Fx): void {
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
+  latestAt = fx.time;
+  for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  liveBombs.clear();
+  for (const e of Object.values(next)) {
+    if (e.kind !== "bomb" || dataOf(e).type === REVENGE_BOMB) continue; // a revenge bomb uses up none of the owner's
+    const owner = str(dataOf(e).owner, "");
+    liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
+  }
   if (!prev) return;
   const pr = dataOf(prev["round"]), nr = dataOf(next["round"]);
   if (pr.phase !== "results" && nr.phase === "results") {
@@ -506,9 +1244,20 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   for (const e of Object.values(next)) {
     if (prev[e.id]) continue;
     if (e.kind === "bomb" && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
+    if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
+      fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
+    }
+    if (e.kind === "pickup" && dataOf(e).type === TORCH_PICKUP) {
+      fx.particles.emit({ x: e.x, y: e.y, count: 20, color: TORCH_COLOR, speed: 150, life: 0.7, size: 4, drag: 3 });
+    }
     if (e.kind === "blast") {
       const d = dataOf(e);
       const vol = nearMe(next, e.x, e.y, fx);
+      if (d.revenge === true) {
+        fx.sfx.play("explode", { volume: 0.7 * vol, pitch: 1.4 });
+        fx.particles.emit({ x: e.x, y: e.y, count: 24, color: REVENGE_COLOR, speed: 130, life: 0.5, size: 4, drag: 3 });
+        continue;
+      }
       fx.sfx.play("explode", { volume: vol, pitch: 0.9 + ((e.x + e.y) % 7) * 0.03 });
       if (vol > 0.6) fx.camera.shake(6 + 6 * vol, 0.35);
       fx.particles.emit({ x: e.x, y: e.y, count: 30, color: "#ffb238", speed: 220, life: 0.6, size: 4, drag: 3 });
@@ -523,9 +1272,31 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 
   for (const e of Object.values(prev)) {
     if (e.kind !== "pickup" || next[e.id]) continue;
+    if (dataOf(e).type === TORCH_PICKUP) {
+      if (pr.round !== nr.round) continue; // cleared by the round reset
+      const taker = Object.values(next).find((p) => p.kind === "player" && prev[p.id] && Math.hypot(p.x - e.x, p.y - e.y) <= C
+        && num(dataOf(p).torchSeq, 0) > num(dataOf(prev[p.id]).torchSeq, 0));
+      if (!taker) {
+        // It went out on its own.
+        fx.particles.emit({ x: e.x, y: e.y - 6, count: 8, color: "#8b8f98", speed: 35, angle: -Math.PI / 2, spread: 1.2, life: 0.8, size: 4, drag: 1, additive: false });
+        continue;
+      }
+      fx.particles.emit({ x: e.x, y: e.y, count: 20, color: TORCH_COLOR, speed: 200, life: 0.7, size: 4, drag: 3 });
+      fx.particles.emit({ x: e.x, y: e.y, count: 10, color: TORCH_RING_COLOR, speed: 240, life: 0.7, size: 3, drag: 3 });
+      if (taker.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "TORCH! BOMB READY", TORCH_COLOR, fx, 1.6, 18, true); }
+      continue;
+    }
+    const speed = dataOf(e).type === SPEED_PICKUP;
     // Collected (not burnt): somebody stands on it now.
     for (const p of Object.values(next)) {
       if (p.kind !== "player" || Math.abs(p.x - e.x) > C / 2 || Math.abs(p.y - e.y) > C / 2) continue;
+      if (speed) {
+        // Only the collector is boosted; a round reset clears the pickup and every boost.
+        if (num(dataOf(p).boost, 0) <= 0) continue;
+        fx.particles.emit({ x: e.x, y: e.y, count: 26, color: SPEED_COLOR, speed: 200, life: 0.6, size: 4, drag: 3 });
+        if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "SPEED +30%", SPEED_COLOR, fx, 1.4, 18, true); }
+        break;
+      }
       fx.particles.emit({ x: e.x, y: e.y, count: 16, color: "#ffcf5a", speed: 120, life: 0.5, size: 3, drag: 3 });
       if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "BLAST +1", "#ffcf5a", fx); }
       break;
@@ -538,13 +1309,22 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (!q) continue;
     const a = dataOf(q), b = dataOf(p);
     const mine = p.id === fx.me;
+    // `shoved` only counts down, so a value that did not drop is a new push.
+    const push = num(b.shoved, 0);
+    if (push > 0 && push >= num(a.shoved, 0)) {
+      const dx = p.x - q.x, dy = p.y - q.y;
+      if (dx === 0 && dy === 0) shoveDirs.delete(p.id);
+      else if (Math.abs(dx) >= Math.abs(dy)) shoveDirs.set(p.id, { dx: Math.sign(dx), dy: 0 });
+      else shoveDirs.set(p.id, { dx: 0, dy: Math.sign(dy) });
+    }
     if (num(b.deaths, 0) > num(a.deaths, 0)) {
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: playerColor(p.id), speed: 220, life: 0.9, size: 3, drag: 2 });
       fx.sfx.play(mine ? "die" : "hurt", { volume: mine ? 1 : 0.45 * nearMe(next, p.x, p.y, fx) });
       if (mine) fx.camera.shake(12, 0.5);
       const killer = str(b.killer, "");
+      const splash = b.drowned === true && killer !== ""; // "SPLASH!" is above the name: stack the popups over it
       if (killer) {
-        popup(p.x, p.y - 48, `+1 ${fx.names?.[killer] ?? "player"}`, playerColor(killer), fx, 1.5, 22, true);
+        popup(p.x, p.y - (splash ? 66 : 48), `+1 ${fx.names?.[killer] ?? "player"}`, playerColor(killer), fx, 1.5, 22, true);
       } else {
         popup(p.x, p.y - 18, "KO!", "#ff6b6b", fx);
       }
@@ -558,7 +1338,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       if (killer && killerEnt && num(dataOf(killerEnt).chain, 0) >= 2) {
         fx.particles.emit({ x: p.x, y: p.y, count: 12, color: "#ffd54a", speed: 150, life: 0.6, size: 3, drag: 2 });
         fx.particles.emit({ x: p.x, y: p.y, count: 8, color: "#ffd54a", speed: 260, life: 0.6, size: 2, drag: 2 });
-        popup(p.x, p.y - 40, "CHAIN KO!", "#ffd54a", fx, 1, 18, true);
+        popup(p.x, p.y - (splash ? 90 : 40), "CHAIN KO!", "#ffd54a", fx, 1, 18, true);
         chainHits.push({ killer, t: fx.time });
         for (let i = chainHits.length - 1; i >= 0; i--) {
           if (fx.time - chainHits[i].t > 1) chainHits.splice(i, 1);
@@ -570,6 +1350,15 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         }
       }
     }
+    if (b.torch === true && b.dead !== true && fx.time - (emberAt.get(p.id) ?? -Infinity) >= EMBER_SECS) {
+      emberAt.set(p.id, fx.time);
+      fx.particles.emit({ x: p.x + p.r + 8, y: p.y - 4, count: 2, color: TORCH_COLOR, speed: 45, angle: -Math.PI / 2, spread: 0.8, life: 0.8, size: 2.5, drag: 0.5 });
+    }
+    // A torch hands over a bomb too, but has its own popup and flame.
+    const bombUp = pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity) && num(b.torchSeq, 0) <= num(a.torchSeq, 0);
+    if (bombUp) {
+      popup(p.x, p.y - 52, "+1 BOMB", "#ffb02e", fx, 1.2, 18, true);
+    }
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
     if (gain > 0) scoreFountain(p, gain, fx);
@@ -579,10 +1368,36 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     if (num(b.chainSeq, 0) > num(a.chainSeq, 0) && num(b.chain, 0) >= 2) {
       const bonus = num(b.bonus, 0);
-      popup(p.x, p.y - 34, bonus > 0 ? `${num(b.chain, 0)} chain +${bonus}%` : `${num(b.chain, 0)} chain`, playerColor(p.id), fx, 3, 22, true);
+      popup(p.x, p.y - 34, bonus > 0 ? `${num(b.chain, 0)} chain +${bonus}%` : `${num(b.chain, 0)} chain`, playerColor(p.id), fx, 1.8, 22, true);
     }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
-    if (num(b.score, 0) - num(a.score, 0) >= 1.5 && num(b.mult, 0) > 0) {
+    // Above the "+N KO" and chain popups of the same moment; all of them rise at the same speed.
+    const bounty = num(b.bountySeq, 0) > num(a.bountySeq, 0);
+    if (bounty) {
+      popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true);
+      fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
+      if (mine) fx.sfx.play("powerup");
+    }
+    if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
+      // Under the bomb's tile: the popups of the knockout a moment ago are still rising above it.
+      popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, true);
+    }
+    const unhit = num(b.unhitSeq, 0) > num(a.unhitSeq, 0);
+    if (unhit) {
+      popup(p.x, p.y - 84, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", fx, 2, 20, true);
+      if (mine) fx.sfx.play("powerup");
+    }
+    if (num(b.torchKoSeq, 0) > num(a.torchKoSeq, 0)) {
+      // On top of whatever else pops up over this player right now.
+      const up = bounty || unhit ? 112 : bombUp ? 78 : 62;
+      popup(p.x, p.y - up, `TORCH x${config.torchKoFactor} · CHAIN ${num(b.chain, 0)}`, TORCH_COLOR, fx, 1.8, 22, true);
+      fx.particles.emit({ x: p.x, y: p.y, count: 40, color: TORCH_COLOR, speed: 230, life: 0.9, size: 4, drag: 2 });
+      fx.particles.emit({ x: p.x, y: p.y, count: 15, color: TORCH_RING_COLOR, speed: 290, life: 0.9, size: 3, drag: 2 });
+      if (mine) fx.sfx.play("powerup");
+    }
+    // The leader points are not multiplied, so they must not pass for a multiplied knockout.
+    const koGain = gain - (bounty ? config.leaderBountyPoints : 0) - (unhit ? config.leaderUnhitPoints : 0);
+    if (koGain >= 1.5 && num(b.mult, 0) > 0) {
       popup(p.x, p.y - 30, "+1.5 x1.5", "#ff3bd4", fx, 1.4, 18, true);
     }
   }
@@ -618,6 +1433,57 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
 
 // --- HUD -------------------------------------------------------------------------------------------------
 
+const POPUP_GAP = 25; // px between two popups of the same moment
+const POPUP_MAX_PUSH = 80; // px a popup may move up to find a free place
+
+/**
+ * Keeps popups readable where many things happen at once: a new popup removes older ones it would cover,
+ * and those of the same moment stack upwards.
+ */
+function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const z = fx.camera.zoom;
+  const placed: Array<{ x: number; y: number; w: number; t0: number }> = [];
+  const order = popups.filter((p) => !p.top).sort((a, b) => b.t0 - a.t0 || b.y - a.y);
+  for (const p of order) {
+    ctx.font = popupFont(p);
+    const w = ctx.measureText(p.text).width;
+    const rise = (fx.time - p.t0) * POPUP_RISE;
+    const hit = () => placed.find((q) => Math.abs(q.x - p.x * z) < (q.w + w) / 2 + 4 && Math.abs(q.y - (p.y * z - rise - (p.push ?? 0))) < POPUP_GAP);
+    let q = hit();
+    while (q && q.t0 === p.t0 && (p.push ?? 0) < POPUP_MAX_PUSH) {
+      p.push = p.y * z - rise - q.y + POPUP_GAP;
+      q = hit();
+    }
+    if (q) popups.splice(popups.indexOf(p), 1);
+    else placed.push({ x: p.x * z, y: p.y * z - rise - (p.push ?? 0), w, t0: p.t0 });
+  }
+}
+
+/** Popups float up from where they happened and fade; `top` ones stay where they are and fade late. */
+function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, top: boolean): void {
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const p = popups[i];
+    if ((p.top === true) !== top) continue;
+    const age = fx.time - p.t0;
+    const left = 1 - age / (p.life ?? 1.4);
+    const s = fx.camera.worldToScreen(p.x, p.y);
+    ctx.globalAlpha = clamp(top ? left * 2.5 : left, 0, 1);
+    const py = s.y - (top ? 0 : age * POPUP_RISE + (p.push ?? 0));
+    ctx.font = popupFont(p);
+    if (p.outline) {
+      ctx.lineJoin = "round";
+      ctx.lineWidth = top ? 6 : 5;
+      ctx.strokeStyle = top ? REVENGE_DARK : "rgba(0,0,0,0.85)";
+      ctx.strokeText(p.text, s.x, py);
+    } else {
+      ctx.fillStyle = "rgba(0,0,0,0.6)";
+      ctx.fillText(p.text, s.x + 1, py + 1);
+    }
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, s.x, py);
+  }
+}
+
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = fx.camera.viewW;
   const H = fx.camera.viewH;
@@ -625,7 +1491,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const players = Object.values(latest).filter((e) => e.kind === "player");
   const name = (id: string) => fx.names?.[id] ?? "player";
   const score = (e: Entity) => num(dataOf(e).score, 0);
-  const fmt = (s: number) => String(Math.round(s * 10) / 10);
+  const fmt = (s: number) => String(Math.floor(s)); // half points count for the ranking, but read as noise on screen
   const deaths = (e: Entity) => num(dataOf(e).deaths, 0);
   const ranked = [...players].sort((a, b) => score(b) - score(a) || deaths(a) - deaths(b) || (a.id < b.id ? -1 : 1));
   const me = fx.me ? latest[fx.me] : undefined;
@@ -640,30 +1506,21 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Popups float up from where they happened.
-  ctx.font = "bold 17px Geist, system-ui, sans-serif";
-  for (let i = popups.length - 1; i >= 0; i--) {
-    const p = popups[i];
-    const age = fx.time - p.t0;
-    const life = p.life ?? 1.4;
-    if (age > life) { popups.splice(i, 1); continue; }
-    const s = fx.camera.worldToScreen(p.x, p.y);
-    ctx.globalAlpha = clamp(1 - age / life, 0, 1);
-    const py = s.y - age * 28;
-    if (p.size) ctx.font = `bold ${p.size}px Geist, system-ui, sans-serif`;
-    if (p.outline) {
-      ctx.lineJoin = "round";
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = "rgba(0,0,0,0.85)";
-      ctx.strokeText(p.text, s.x, py);
-    } else {
-      ctx.fillStyle = "rgba(0,0,0,0.6)";
-      ctx.fillText(p.text, s.x + 1, py + 1);
-    }
-    ctx.fillStyle = p.color;
-    ctx.fillText(p.text, s.x, py);
-    if (p.size) ctx.font = "bold 17px Geist, system-ui, sans-serif";
+  for (let i = popups.length - 1; i >= 0; i--) if (fx.time - popups[i].t0 > (popups[i].life ?? 1.4)) popups.splice(i, 1);
+  declutterPopups(ctx, fx);
+  drawPopups(ctx, fx, false);
+  // Over the other popups: the bombs of the armed ghosts, then "REVENGE!".
+  ctx.globalAlpha = 1;
+  for (const m of ghostMarks) {
+    const s = fx.camera.worldToScreen(m.x, m.y);
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.scale(fx.camera.zoom, fx.camera.zoom);
+    drawGhostMark(ctx, 0, 0, fx.time);
+    ctx.restore();
   }
+  ghostMarks.length = 0;
+  drawPopups(ctx, fx, true);
   ctx.globalAlpha = 1;
 
   // Timer + own knockouts: top centre (below the host's status line on narrow screens).
@@ -678,30 +1535,98 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   // Wide: the HUD column sits right against the arena's left wall.
   const colX = wide ? Math.max(8, fx.camera.worldToScreen(0, 0).x - fx.camera.shakeX - HUD_COL + 4) : 8;
   const colW = HUD_COL - 14;
-  hudTimer(ctx, wide ? colX + colW / 2 : W / 2, py, timer, sub, { urgent: play && secs <= 10 });
+  // What the local player holds right now takes the place of the score line.
+  const boost = me && play && dataOf(me).dead !== true ? num(dataOf(me).boost, 0) : 0;
+  const torch = me !== undefined && play && dataOf(me).torch === true; // kept through a knockout, so shown then too
+  const held = [torch ? `TORCH: next KO x${config.torchKoFactor}` : "", boost > 0 ? `SPEED ${(boost / config.tickHz).toFixed(1)}s` : ""].filter(Boolean).join("  ·  ");
+  const timerH = hudTimer(ctx, wide ? colX + colW / 2 : W / 2, py, timer, held || sub, {
+    urgent: play && secs <= 10, subColor: torch ? TORCH_COLOR : boost > 0 ? SPEED_COLOR : undefined,
+  });
 
   // Top scoreboard: top left (five rows where there is a column for it).
+  let boardRight = 0, boardBottom = 0;
   const top = ranked.slice(0, wide ? 5 : 3);
   if (top.length && play) {
-    hudBoard(ctx, colX, narrow ? py + 66 : wide ? 72 : 44, narrow ? Math.min(180, W * 0.46) : colW, "SCORE", top.map((p, i) => ({
+    const by = narrow ? py + 66 : wide ? 72 : 44, bw = narrow ? Math.min(180, W * 0.46) : colW;
+    const bh = hudBoard(ctx, colX, by, bw, "SCORE", top.map((p, i) => ({
       name: name(p.id), value: fmt(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
+      // The chain leader (the bounty target) wears the same red ring as in the arena.
+      icon: dataOf(p).lead === true ? (g, x, y, r) => {
+        g.fillStyle = playerColor(p.id);
+        g.beginPath();
+        g.arc(x, y, r - 2.5, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = LEADER_COLOR;
+        g.lineWidth = 2.5;
+        g.beginPath();
+        g.arc(x, y, r + 0.5, 0, Math.PI * 2);
+        g.stroke();
+      } : undefined,
     })), narrow);
+    boardRight = colX + bw;
+    boardBottom = by + bh;
   }
 
-  // Knocked out: who did it and the respawn countdown.
+  // On wide screens the arena has no HUD above it: whatever is centered over it starts at the top.
+  const midX = wide ? fx.camera.worldToScreen(scene.width / 2, 0).x : W / 2;
+  let hudBottom = wide ? py : Math.max(py + timerH, narrow ? boardBottom : 0);
+  // When the next ring sinks: under the timer, on narrow and wide screens under the scoreboard.
+  const live = playing();
+  if (live && live.sunk < config.sinkMaxRings && live.sinkIn > 0) {
+    const warn = warnedRing(live) >= 0;
+    const left = Math.ceil(live.sinkIn / config.tickHz);
+    const text = warn ? `RING SINKS ${left}` : `Ring sinks in ${left}s`;
+    ctx.textAlign = "center";
+    let size = narrow ? (warn ? 26 : 22) : warn ? (wide ? 23 : 26) : 18;
+    const font = () => { ctx.font = `bold ${size}px Geist, system-ui, sans-serif`; };
+    font();
+    let w = ctx.measureText(text).width + 24;
+    let x = W / 2, y = py + 62 + (size + 10) / 2;
+    if (wide) {
+      x = colX + colW / 2;
+      y = Math.max(boardBottom, py + timerH) + 8 + (size + 10) / 2;
+    } else if (narrow && boardBottom > 0) {
+      // It may cover the border row but no playable one; without that much room it goes beside the scoreboard.
+      const under = boardBottom + 4 + (size + 10) / 2;
+      if (under + (size + 10) / 2 <= fx.camera.worldToScreen(0, C).y) y = under;
+      else {
+        const room = W - 4 - (boardRight + 6);
+        if (w > room) {
+          size = Math.max(12, Math.floor((size * (room - 24)) / (w - 24)));
+          font();
+          w = ctx.measureText(text).width + 24;
+        }
+        x = Math.min(Math.max(x, boardRight + 6 + w / 2), W - 4 - w / 2);
+      }
+    }
+    const h = size + 10;
+    panel(ctx, x - w / 2, y - h / 2, w, h, 0.75);
+    ctx.fillStyle = warn ? "#ff5a47" : "#ffffff";
+    ctx.fillText(text, x, y + 1);
+    if (!wide) hudBottom = Math.max(hudBottom, y + h / 2);
+  }
+
+  // Knocked out: a slim banner under the rest of the HUD, so the ghost stays in view while its player steers it.
   ctx.textAlign = "center";
   if (me && play && dataOf(me).dead === true) {
     const by = str(dataOf(me).killer, "");
     const left = Math.max(1, Math.ceil(num(dataOf(me).respawn, 0) / config.tickHz));
-    const line1 = by ? `Knocked out by ${name(by)}` : "Knocked out!";
-    ctx.font = "bold 26px Geist, system-ui, sans-serif";
-    const bw = Math.min(W - 16, ctx.measureText(line1).width + 48);
-    panel(ctx, W / 2 - bw / 2, H / 2 - 44, bw, 80, 0.65);
-    ctx.fillStyle = "#ff8a8a";
-    ctx.fillText(line1, W / 2, H / 2 - 18, W - 40);
-    ctx.font = "17px Geist, system-ui, sans-serif";
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(`Respawn in ${left}…`, W / 2, H / 2 + 16);
+    const armed = num(dataOf(me).revenge, 0) > 0;
+    const info = `${by ? `Knocked out by ${name(by)}` : "Knocked out!"} · Respawn in ${left}`;
+    const hint = armed ? "Move + drop your REVENGE bomb!" : "Revenge bomb placed";
+    const infoFont = "bold 14px Geist, system-ui, sans-serif";
+    const hintFont = armed ? "bold 18px Geist, system-ui, sans-serif" : "14px Geist, system-ui, sans-serif";
+    ctx.font = infoFont;
+    const infoW = ctx.measureText(info).width;
+    ctx.font = hintFont;
+    const bw = Math.min(W - 16, scene.width * fx.camera.zoom, Math.max(infoW, ctx.measureText(hint).width) + 24);
+    const y = hudBottom + 4;
+    panel(ctx, midX - bw / 2, y, bw, 46, 0.5);
+    ctx.fillStyle = armed ? REVENGE_TEXT : "rgba(217,166,255,0.7)";
+    ctx.fillText(hint, midX, y + 32, bw - 16);
+    ctx.font = infoFont;
+    ctx.fillStyle = "#ffb0b0";
+    ctx.fillText(info, midX, y + 12, bw - 16);
   }
 
   // Results: the round's table.
