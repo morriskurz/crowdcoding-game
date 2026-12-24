@@ -1,9 +1,9 @@
 {
-  "id": "52",
-  "spec": "bonus scoring rules that overlap are merged into the single one that is easiest to see, the others are removed with their popups, rings, icons and markers, and all scores are whole numbers, for all players",
+  "id": "53",
+  "spec": "Walking into any bomb kicks it 3 tiles in your facing direction. The kicked bomb's fuse resets to 2s. Each bomb has a 0.5s per-bomb cooldown before it can be kicked again.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/52-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T13:22:39.299Z"
+  "branch": "f/53-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T13:41:55.285Z"
 }
