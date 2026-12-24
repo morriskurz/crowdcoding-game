@@ -1,58 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "rules: chains last the round, no halving countdown + tests",
+    "title": "config: crater start, interval and warning time",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 4,
+    "done": false
+  },
+  {
+    "id": "t2",
+    "title": "rules: from 90 s a random open tile becomes a crater every 15 s + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 2.8,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.8
-      }
-    ]
+    "estMin": 20,
+    "done": false
   },
   {
-    "id": "t2",
-    "title": "assets: plain whole number on the chain badge, full rings, no countdown",
+    "id": "t3",
+    "title": "assets: cracking warning, crater hole, collapse effect and status line + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 2.1,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.1
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "config: remove the chain halving timer",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 3,
-    "actualMin": 1,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1
-      }
-    ]
+    "estMin": 18,
+    "done": false
   }
 ]

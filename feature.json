@@ -1,9 +1,9 @@
 {
-  "id": "58",
-  "spec": "Remove the hidden 15s chain-halving and 6s chain torch drop timers; chains last the round and are shown as whole numbers on the 32px badge.",
+  "id": "59",
+  "spec": "After 90s, every 15s one random open tile becomes a permanent 1-tile crater after a 1s warning; craters block movement and force endgame.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/58-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T18:00:26.243Z"
+  "branch": "f/59-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T18:39:18.800Z"
 }
