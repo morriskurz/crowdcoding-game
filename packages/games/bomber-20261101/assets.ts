@@ -190,13 +190,20 @@ function tileArt(): NonNullable<typeof art> {
 const HUD_COL = 208; // px, the HUD column left of the arena
 const HUD_ROW = 91; // px, a compact scoreboard of three rows; the timer beside it is lower
 const HUD_STATUS_W = 400; // px, the host's status line for keyboard players at the top left ends before this
+const HUD_CHIP = { w: 210, h: 36 }; // px, the host's "watching NAME" for spectators: top right corner, top left on touch
+const HUD_WATCH_W = 118; // px, the host's Watch button on touch screens, in the top right corner down to y 46
 const TOUCH_H = 170; // px, the touch controls at the bottom of a phone
+
+/** How to win, always on screen: the first thing a newcomer reads. */
+export const GOAL_TEXT = "Blow up rivals. Most points wins!";
+const GOAL_EM = 0.62; // width of a letter in font sizes, on the safe side
 
 export interface HudLayout {
   mode: "column" | "stack";
   zoom: number;
   bounds: { x: number; y: number; w: number; h: number }; // for the camera: puts the arena at `arena`
   arena: { x: number; y: number; w: number; h: number }; // on screen, without shake
+  goal: { x: number; y: number; w: number; h: number; px: number }; // GOAL_TEXT, centred in it at a font size of px
   board: { x: number; y: number; w: number; rows: number };
   timer: { x: number; y: number; w: number }; // the room it has; the panel is centred in it
 }
@@ -204,24 +211,42 @@ export interface HudLayout {
 /**
  * Where the arena and the HUD go on a W x H screen, never over each other: the HUD in a column left of the
  * arena, or in a band above it (scoreboard left, timer right). Whichever leaves the arena larger.
+ * The goal line stands right above the arena, or above the band.
  */
 export function hudLayout(W: number, H: number): HudLayout {
-  const top = W < 700 ? 62 : 30; // below the host's status line, on phones also below its Watch button
+  const px = clamp(Math.round(10 + Math.min(W, H) / 72), 16, 26);
+  const gw = Math.ceil(GOAL_TEXT.length * px * GOAL_EM), gh = Math.ceil(px * 1.2);
+  // Below the host's status line and the spectators' chip, on phones also below its Watch button.
+  const goalY = W < 700 ? 62 : HUD_CHIP.h + 1;
+  const top = goalY + gh + 6;
   const band = top + HUD_ROW + 6;
-  const column = Math.min((H - 16) / scene.height, (W - HUD_COL - 8) / scene.width);
   const stack = Math.min((W - 8) / scene.width, (H - band - 8) / scene.height);
+  // The rows a column's goal line can have: under the status line and the chip, under its status line and left of the
+  // chip, or between the two. The one that leaves the arena largest, the lowest (centred) if it makes no difference.
+  let row = { y: 0, x0: 0, x1: 0 }, column = 0;
+  for (const r of [
+    { y: HUD_CHIP.h + 1, x0: HUD_COL, x1: W - HUD_WATCH_W },
+    { y: 25, x0: HUD_CHIP.w + 8, x1: W - HUD_CHIP.w },
+    { y: 6, x0: HUD_STATUS_W, x1: W - HUD_CHIP.w },
+  ]) {
+    const z = Math.min((H - r.y - gh - 6 - 8) / scene.height, (W - HUD_COL - 8) / scene.width);
+    if (r.x1 - r.x0 >= gw && z > column) { row = r; column = z; }
+  }
   const zoom = clamp(Math.max(column, stack), 0.4, 3);
   const w = scene.width * zoom, h = scene.height * zoom;
   if (column >= stack) {
-    const x = HUD_COL + Math.max(0, (W - HUD_COL - w) / 2);
+    // Centred with its column, or further left so that the goal line starts over the arena, not over the timer.
+    const x = clamp(HUD_COL + (W - HUD_COL - w) / 2, HUD_COL, row.x1 - gw);
+    const y = Math.max(row.y + gh + 6, (H - h) / 2);
     const left = x - HUD_COL + 4; // the column sits right against the arena's left wall
-    const y = left < HUD_STATUS_W ? 30 : 8;
+    const ty = left < HUD_STATUS_W ? 30 : 8;
     return {
       mode: "column", zoom,
-      bounds: { x: -HUD_COL / zoom, y: 0, w: scene.width + HUD_COL / zoom, h: scene.height },
-      arena: { x, y: (H - h) / 2, w, h },
-      board: { x: left, y: y + 64, w: HUD_COL - 14, rows: 5 },
-      timer: { x: left, y, w: HUD_COL - 14 },
+      bounds: { x: -x / zoom, y: -y / zoom, w: W / zoom, h: H / zoom },
+      arena: { x, y, w, h },
+      goal: { x: clamp(x + (w - gw) / 2, row.x0, row.x1 - gw), y: y - gh - 6, w: gw, h: gh, px },
+      board: { x: left, y: ty + 64, w: HUD_COL - 14, rows: 5 },
+      timer: { x: left, y: ty, w: HUD_COL - 14 },
     };
   }
   // Close under the band where the touch controls need the room at the bottom.
@@ -232,6 +257,7 @@ export function hudLayout(W: number, H: number): HudLayout {
     mode: "stack", zoom,
     bounds: { x: 0, y: -y / zoom, w: scene.width, h: H / zoom },
     arena: { x: (W - w) / 2, y, w, h },
+    goal: { x: (W - gw) / 2, y: goalY, w: gw, h: gh, px },
     board: { x, y: top, w: bw, rows: 3 },
     timer: { x: x + bw + 8, y: top, w: group - bw - 8 },
   };
@@ -1834,7 +1860,6 @@ const TEXT_PX = 26; // on screen
 const TEXT_PX_SMALL = 22; // phones
 const TEXT_OUTLINE = 6;
 const CHAIN_TEXT_MIN = 3; // bombs
-const WATCH_CHIP = { w: 210, h: 36 }; // the renderer's "watching NAME" for spectators, in the top right corner
 const LOOKAHEAD_TICKS = 7.5; // 0.5 s
 const LOOKAHEAD_MARGIN = 10; // px; also absorbs a screen shake
 const RING_STEP = 12; // px between two candidate places in the same direction
@@ -1925,7 +1950,7 @@ function obstaclesOnScreen(fx: Fx): Obstacle[] {
     const s = fx.camera.worldToScreen(b.x, b.y);
     return { x: s.x - pad, y: s.y - pad, w: b.w * z + 2 * pad, h: b.h * z + 2 * pad, vx: b.vx * z, vy: b.vy * z };
   });
-  if (!fx.me) list.push({ x: fx.camera.viewW - WATCH_CHIP.w, y: 0, ...WATCH_CHIP, vx: 0, vy: 0 });
+  if (!fx.me) list.push({ x: fx.camera.viewW - HUD_CHIP.w, y: 0, ...HUD_CHIP, vx: 0, vy: 0 });
   return list;
 }
 
@@ -2311,6 +2336,15 @@ function fitPx(ctx: CanvasRenderingContext2D, text: string, px: number, maxW: nu
   return w > maxW ? Math.max(1, Math.floor((px * maxW) / w)) : px;
 }
 
+/** How to win, in one line above the arena; the same for everyone, at any time. */
+function drawGoal(ctx: CanvasRenderingContext2D, goal: HudLayout["goal"]): void {
+  ctx.font = font(fitPx(ctx, GOAL_TEXT, goal.px, goal.w), 800);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#f4f5f7";
+  ctx.fillText(GOAL_TEXT, goal.x + goal.w / 2, goal.y + goal.h / 2);
+}
+
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = fx.camera.viewW;
   const H = fx.camera.viewH;
@@ -2354,6 +2388,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const layout = hudLayout(W, H);
   drawEventText(ctx, fx, layout.arena);
   ctx.globalAlpha = 1;
+  drawGoal(ctx, layout.goal);
 
   // Timer and scoreboard: beside or above the arena, never on it.
   const wide = layout.mode === "column";
