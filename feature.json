@@ -1,9 +1,9 @@
 {
-  "id": "44",
-  "spec": "The chain leader's bomb is marked. Knocking that player out transfers half their chain count (rounded down, min 1) to the killer and resets the leader to 0.",
+  "id": "47",
+  "spec": "Remove the 6s torch double-credit drop and the chain-kill bonus; every chain knockout now gives 1 whole point to the starter, shown in the existing badge.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/44-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T07:14:03.962Z"
+  "branch": "f/47-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T08:56:35.353Z"
 }

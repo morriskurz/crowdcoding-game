@@ -1,40 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "rules: leader knockout hands half the leader's chain to the killer + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 2.1,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.1
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "assets: red mark on the leader's bombs, chain-stolen popup + tests",
+    "title": "assets: remove torch drawings, chain bonus label and multiplier ring",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 3.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 3.5
-      }
-    ]
+    "done": false
+  },
+  {
+    "id": "t2",
+    "title": "rules: remove torch and chain bonus/multiplier, every knockout scores 1 + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 20,
+    "done": false
+  },
+  {
+    "id": "t3",
+    "title": "config: delete torch and chain multiplier settings",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 5,
+    "done": false
   }
 ]

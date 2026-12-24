@@ -1,42 +1,11 @@
 {
-  "intent": "Bombs laid by the chain leader carry a red target mark so everyone sees whose bombs they are. Whoever knocks the leader out steals half of the leader's chain count on top of their own, and the leader drops to 0.",
+  "intent": "Knockout scoring becomes simple: the chain torch is gone from the game (nothing drops, nothing to grab or carry) and chains no longer earn a score bonus or multiplier. Every knockout a chain scores gives its starter exactly 1 point, and the only chain marker left on the board is the white chain number over the chain's first bomb.",
   "accept": [
-    "Every bomb owned by the current chain leader shows a clear red mark that other players' bombs do not have",
-    "Knocking out the chain leader adds floor(leader chain / 2), at least 1, to the killer's chain count; a test proves it",
-    "The knocked-out leader's chain is 0 afterwards, and a self-knockout of the leader gives nobody chain",
-    "The killer sees a popup naming the stolen chain amount at the moment of the knockout"
+    "No torch ever appears on the field, at a player's shoulder or in the HUD: the torch pickup, its timer ring, glow, embers, x2 label and TORCH popup are all gone",
+    "A knockout scored by a chain adds exactly 1 point to the player who started the chain, whatever the chain length (a test in rules.test.ts checks a long chain still scores 1 per knockout); the leader bounty and the 10 s hunt doubling stay as they are",
+    "The x1.1..x2.0 chain bonus label beside the head and the x1.5 chain multiplier ring with its popup are gone; no new text, ring or popup replaces them",
+    "The existing white chain number over the first bomb's cell still shows after a chain",
+    "Config no longer has torch* or chainMult* settings and the rules header no longer describes a torch or a chain bonus"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "Every bomb owned by the current chain leader shows a clear red mark that other players' bombs do not have",
-          "met": true,
-          "evidence": "after/video.mp4 at 8.5 s: both bombs of leader bot4 carry a red crosshair ring, the other bombs do not; the same frame of before/video.mp4 has no mark; readable at 640 px width. assets.test.ts covers late fuse, sliding bombs and lead changes. The three stills happen to show no marked bomb."
-        },
-        {
-          "text": "Knocking out the chain leader adds floor(leader chain / 2), at least 1, to the killer's chain count; a test proves it",
-          "met": true,
-          "evidence": "rules.ts knockOut: recordChain(k.data, chain + max(1, floor(d.chain / 2))); rules.test.ts 'steals half ... rounded down' (5 gives 2) and 'at least 1'; package tests pass (287)."
-        },
-        {
-          "text": "The knocked-out leader's chain is 0 afterwards, and a self-knockout of the leader gives nobody chain",
-          "met": true,
-          "evidence": "rules.ts resets d.chain to 0 when d.lead, and the steal requires a killer other than the victim; rules.test.ts 'a leader's own knockout and a non-leader's give nobody any chain' and the steal tests assert chain 0."
-        },
-        {
-          "text": "The killer sees a popup naming the stolen chain amount at the moment of the knockout",
-          "met": true,
-          "evidence": "assets.ts onSnapshot pops '+N CHAIN STOLEN' over the killer when stealSeq rises; assets.test.ts checks the text, red colour and at least 24 px distance from the KO, LEADER KO and TORCH popups. No leader knockout occurs in the preview clip, so it is proven by code and test only."
-        }
-      ],
-      "findings": [],
-      "packagesTree": "584b2cae261a7ec3caaf7d7637b86bc120ea20fb+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T07:13:22.777Z"
-    }
-  ]
+  "rounds": []
 }
