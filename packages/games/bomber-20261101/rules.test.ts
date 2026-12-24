@@ -1558,6 +1558,23 @@ describe("sinking rings", () => {
     return [...water].filter(([, kinds]) => kinds.has(true)).map(([ring]) => ring);
   }
 
+  it("a full round sinks rings at 47, 94 and 141 s, each after a 3 s warning, and leaves 39 s on the smallest island", () => {
+    const w = arena({ a: [7, 5] });
+    const sinks: number[] = [], warnings: number[] = [], playLeft: number[] = [];
+    let ticks = 0;
+    while (rd(w).phase === "play" && ticks < 200 * 15) {
+      const sunk = rd(w).sunk, warned = warnedRing(rd(w));
+      tick(w);
+      ticks++;
+      if (rd(w).sunk > sunk) { sinks.push(ticks / 15); playLeft.push(rd(w).ticksLeft / 15); }
+      if (warnedRing(rd(w)) > warned) warnings.push(ticks / 15);
+    }
+    expect(ticks / 15).toBe(180);
+    expect(sinks).toEqual([47, 94, 141]);
+    expect(warnings).toEqual([44, 91, 138]);
+    expect(playLeft).toEqual([133, 86, 39]);
+  });
+
   it("the border and ring 1 sink after sinkEveryTicks and stay water until the next round", () => {
     const w = createWorld(3); // real arena: bricks and pillars sink too
     rules.init!(w);

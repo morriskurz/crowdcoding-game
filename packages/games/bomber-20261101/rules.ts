@@ -9,8 +9,9 @@
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // A player starts with one bomb; 20 s after a bomb of theirs blasts they hold a second one until the round ends
 // (a knockout neither takes it away nor stops the countdown).
-// The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
-// most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
+// The island shrinks: every 47 s the outermost ring of land sinks into the sea for the rest of the round (at
+// most 3 rings, so the smallest island is only the last ~40 s of a round) and drowns everyone on it, protected or
+// not. For the last 3 s before that the ring is a warning.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
 // one cell further away. Shoved into the sea they drown: a knockout for the chain's owner, whose chain grows by 1.
 // Chain leader: the player with the longest chain (at least 1; a tie never steals the lead). Whoever knocks the
