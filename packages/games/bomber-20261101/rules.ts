@@ -21,6 +21,8 @@
 // Chain leader: the player with the longest chain (at least 1; a tie never steals the lead). Whoever knocks the
 // leader out gets 5 points on top of the 1 for the knockout. Any knockout costs the leader their chain, and so the
 // lead. Nothing else changes a score.
+// Chain decay: 15 s after a player's last credited knockout their chain is halved (odd counts round down), and again
+// every further 15 s until it is 0. Only a knockout restarts the countdown; a chain without one just starts it if none runs.
 // Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
 // chain length, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
@@ -72,8 +74,9 @@ export interface PlayerData {
   killer: string; // who knocked this player out last ("" = nobody / self)
   home: number; // cell index of the last (re)spawn
   born: number; // tick of the last (re)spawn
-  chain: number; // bomb count of the last chain this player started
-  chainCx: number; // cell of the first bomb of that chain (-1/-1 = none yet); growing the chain keeps it
+  chain: number; // bomb count of the last chain this player started, halved whenever chainIn runs out; decides the lead
+  chainIn: number; // ticks until the chain is halved (0 = no chain, no countdown)
+  chainCx: number; // cell of the first bomb of that chain (-1/-1 = no chain); growing or halving the chain keeps it
   chainCy: number;
   chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
   lead: boolean; // the current chain leader (at most one player)
@@ -552,9 +555,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.extraIn = 0;
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
-    d.chain = 0;
-    d.chainCx = -1;
-    d.chainCy = -1;
+    clearChain(d);
     d.lead = false;
     d.boost = 0;
     d.shield = false;
@@ -827,10 +828,33 @@ function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
   else if (PICKUP_TYPES.length && roll < config.shieldChance + config.pickupChance) drop({ type: pickWeighted(w, PICKUP_TYPES).name, cx, cy });
 }
 
-/** Records a finished (or extended) chain of n bombs on its owner. */
+/** Records a finished (or extended) chain of n bombs on its owner. A running countdown goes on: only a knockout restarts it. */
 function recordChain(d: PlayerData, n: number): void {
   d.chain = n;
   d.chainSeq++;
+  if (d.chainIn === 0) d.chainIn = config.chainHalveTicks;
+}
+
+function clearChain(d: PlayerData): void {
+  d.chain = 0;
+  d.chainIn = 0;
+  d.chainCx = -1;
+  d.chainCy = -1;
+}
+
+/** Counts down to the halving of every player's chain, ghosts included. chainSeq stays: no chain was finished. */
+function tickChains(w: World): void {
+  for (const p of bodies<PlayerData>(w, "player")) {
+    const d = p.data;
+    if (d.chain > 0) {
+      if (d.chainIn > 0) {
+        if (--d.chainIn > 0) continue;
+        d.chain = Math.floor(d.chain / 2);
+      }
+      if (d.chain > 0) d.chainIn = config.chainHalveTicks;
+      else clearChain(d);
+    } else d.chainIn = 0;
+  }
 }
 
 /**
@@ -1026,6 +1050,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   if (k && k.kind === "player") {
     k.data.ko++;
     k.data.score++; // the length of the chain does not matter
+    if (k.data.chain > 0) k.data.chainIn = config.chainHalveTicks;
     if (d.lead) {
       k.data.score += config.leaderBountyPoints;
       k.data.bountySeq++;
@@ -1039,9 +1064,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
     }
   }
   if (d.lead) {
-    d.chain = 0;
-    d.chainCx = -1;
-    d.chainCy = -1;
+    clearChain(d);
     d.lead = false;
   }
 }
@@ -1420,7 +1443,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, chainSeq: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainIn: 0, chainCx: -1, chainCy: -1, chainSeq: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1446,6 +1469,8 @@ export const rules: GameRules = {
     // Before explodeBombs: a countdown set by a blast this tick first counts down next tick, so the player
     // holds the extra bomb exactly extraBombTicks ticks after the blast.
     tickExtraBombs(w);
+    // Likewise: a chain is halved exactly chainHalveTicks ticks after the knockout, and a knockout in that tick starts anew.
+    tickChains(w);
     // Before explodeBombs too: a new reactor stands exactly reactorRespawnTicks ticks after the old one blew up.
     tickReactor(w, r);
     explodeBombs(w, r);
