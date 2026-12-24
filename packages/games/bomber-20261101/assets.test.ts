@@ -1754,7 +1754,33 @@ describe("chain leader", () => {
       expect([stake.s, stake.style]).toEqual([" +2", GOLD]);
     });
 
-    it("is not there for spectators without a leader, nor in the results", () => {
+    it("shows spectators the biggest pot while nobody leads, beating, and the leader as soon as there is one", () => {
+      const pot = (pend: number) => ({ ko: 0, pend, pendIn: 60 });
+      const whose = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+        const r = badge(a, { me: "", b, size: [390, 844] });
+        expect(r.discs.length).toBeLessThanOrEqual(1);
+        return r.discs.length ? r.texts.slice(-2)[0].s : null;
+      };
+      expect(whose(pot(1), {})).toBe("Ann");
+      expect(whose(pot(1), pot(2))).toBe("Bob");
+      expect(whose(pot(1), pot(1))).toBe("Bob"); // a tie: it stays
+      expect(whose(pot(2), pot(1))).toBe("Ann");
+      expect(whose(pot(1), pot(1))).toBe("Ann");
+      expect(whose({ ...pot(3), dead: true }, pot(1))).toBe("Bob");
+      expect(whose({}, {})).toBeNull();
+      expect(whose(pot(1), pot(1))).toBe("Ann"); // nobody had it: the first id
+      expect(whose(pot(3), { ko: 1, lead: true })).toBe("Bob");
+      const sizes = beats({}, { me: "", b: pot(1) }).map((b) => b.discs[0].scale);
+      expect(Math.max(...sizes) / Math.min(...sizes)).toBeCloseTo(1.2, 1);
+    });
+
+    it("keeps showing a local player their own, whoever has a pot", () => {
+      const { said } = badge({ ko: 0 }, { b: { ko: 0, pend: 3, pendIn: 60 } });
+      expect(said).toContain("Your KO chain");
+      expect(said.join("|")).not.toContain("pending");
+    });
+
+    it("is not there for spectators while nobody leads or carries a pot, nor in the results", () => {
       for (const r of [
         badge({ ko: 3 }, { me: "" }),
         badge({ ko: 4, lead: true }, { phase: "results" }),
@@ -1778,6 +1804,88 @@ describe("chain leader", () => {
           expect(said).toContain("2");
         }
       }
+    });
+  });
+
+  describe("glow of a player with a pot", () => {
+    const GOLD = "#ffc21a";
+    /** The gold glows of a player: size and brightness, and how many sprites and shapes were drawn before each. */
+    function glows(data: Record<string, unknown>, time = 1, before: Entity[] = [], cuts: number[][] = []) {
+      const out: { r: number; alpha: number; order: number }[] = [], texts: string[] = [];
+      let order = 0, arc: number[] = [];
+      const canvas = () => {
+        const c: any = { width: 0, height: 0, color: "" };
+        c.getContext = () => new Proxy({}, { get: (_t, prop) => prop === "createRadialGradient"
+          ? () => ({ addColorStop: (at: number, color: string) => { if (at === 1 && color === "rgba(255,194,26,0)") c.color = GOLD; } }) : () => undefined });
+        return c;
+      };
+      vi.stubGlobal("document", { createElement: canvas });
+      const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+        get(t, prop) {
+          if (prop === "globalAlpha" || prop === "globalCompositeOperation") return t[prop];
+          if (prop === "drawImage") return (img: any, x: number, _y: number, w: number) => {
+            if (img.color === GOLD) { out.push({ r: w / 2, alpha: Number(t.globalAlpha), order }); expect(x + w / 2).toBe(100); }
+            order++;
+          };
+          if (prop === "fill" || prop === "stroke") return () => { order++; };
+          if (prop === "arc") return (...a: number[]) => { arc = a; };
+          if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+          if (prop === "clip") return (rule?: string) => { if (rule === "evenodd") cuts.push(arc); };
+          if (prop === "fillText") return (s: string) => { texts.push(s); };
+          if (prop === "measureText") return () => ({ width: 50 });
+          return () => undefined;
+        },
+      });
+      const fx = mockFx(time);
+      drawEntity(ctx, ent("elsewhere", "bomb", {}, 500, 500), mockFx(time - 1)); // an earlier frame
+      for (const e of before) drawEntity(ctx, e, fx);
+      order = 0;
+      drawEntity(ctx, player(data), fx);
+      expect(texts).toEqual([]);
+      return out;
+    }
+
+    it("is there only while knockouts are pending and the player lives, under everything else", () => {
+      for (const more of [{}, { lead: true }, { shield: true }, { boost: 60 }, { protect: 20 }]) {
+        const on = glows({ pend: 1, pendIn: 60, ...more });
+        expect(on).toHaveLength(1);
+        expect(on[0].order).toBeLessThanOrEqual(1); // only the trail lies deeper
+        for (const off of [{ pend: 0 }, {}, { ko: 5, koRange: 3 }]) expect(glows({ ...off, ...more })).toEqual([]);
+      }
+      for (const gone of [{ dead: true }, { dead: true, revenge: 30 }, { dead: true, drowned: true }]) expect(glows({ pend: 2, ...gone })).toEqual([]);
+    });
+
+    it("leaves out the players and bombs drawn before it, and only those within its reach", () => {
+      const near = [ent("n", "player", {}, 126, 100), ent("bm", "bomb", { owner: "n", fuse: 20, fuseMax: 45 }, 100, 130)];
+      const cuts: number[][] = [];
+      expect(glows({ pend: 3 }, 6000, [...near, ent("far", "player", {}, 200, 100)], cuts)).toHaveLength(1);
+      expect(cuts.map(([x, y]) => [x, y])).toEqual([[126, 100], [100, 130]]);
+      for (const c of cuts) expect(c[2]).toBeGreaterThan(14 * 1.12);
+    });
+
+    it("reaches beyond the ring its player wears", () => {
+      for (const [worn, ring] of [[{ lead: true }, 26], [{ boost: 60 }, 21], [{ shield: true }, 23], [{ lead: true, shield: true }, 29]] as const) {
+        expect(glows({ pend: 1, ...worn })[0].r).toBeGreaterThan(ring + 6);
+      }
+    });
+
+    it("grows and brightens with the pot up to three knockouts", () => {
+      const [one, two, three, many] = [1, 2, 3, 12].map((pend) => glows({ pend })[0]);
+      for (const [a, b] of [[one, two], [two, three]]) {
+        expect(b.r).toBeGreaterThan(a.r + 1);
+        expect(b.alpha).toBeGreaterThan(a.alpha + 0.05);
+      }
+      expect(many).toEqual(three);
+    });
+
+    it("swells and fades smoothly, three times in 2 s, at a size a phone shows", () => {
+      const list = Array.from({ length: 100 }, (_, i) => glows({ pend: 1 }, 5000 + i / 50)[0]);
+      const alphas = list.map((g) => g.alpha), body = 14 * 1.12;
+      expect(alphas.filter((v, i) => i > 0 && i < 99 && v > alphas[i - 1] && v >= alphas[i + 1])).toHaveLength(3);
+      for (let i = 1; i < list.length; i++) expect(Math.abs(alphas[i] - alphas[i - 1])).toBeLessThan(0.05);
+      expect(Math.min(...alphas)).toBeGreaterThan(0.4); // never gone
+      expect(Math.max(...alphas) - Math.min(...alphas)).toBeGreaterThan(0.2);
+      for (const g of list) expect([g.r > body * 1.6, g.r < body * 2.1]).toEqual([true, true]);
     });
   });
 
