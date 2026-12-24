@@ -843,6 +843,130 @@ describe("knockouts", () => {
   });
 });
 
+describe("knockout streak", () => {
+  const data = (w: World, id: string) => pl(w, id).data;
+
+  function field(): World {
+    const w = arena({ a: [1, 1], b: [13, 1], c: [1, 11] });
+    noSink(w);
+    return w;
+  }
+
+  /** The victim, alive and unprotected at (7,7), burns in a one-cell blast of `owner` for one tick. */
+  function hit(w: World, victim: string, owner: string): void {
+    put(w, victim, 7, 7);
+    data(w, victim).dead = false;
+    const deaths = data(w, victim).deaths;
+    const b = spawn<BlastData>(w, { kind: "blast", x: centre(7), y: centre(7), r: 1, data: { owner, ticksLeft: 2, cx: 7, cy: 7, up: 0, down: 0, left: 0, right: 0 } });
+    tick(w);
+    expect(data(w, victim).deaths).toBe(deaths + 1);
+    b.data.ticksLeft = 1; // gone at the start of the next tick
+  }
+
+  it("a credited knockout refills the bombs at once and adds a cell of range", () => {
+    const w = field();
+    const a = data(w, "a");
+    a.extraIn = 100;
+    expect([a.bombs, a.range, a.koRange]).toEqual([1, config.blastRange, 0]);
+    hit(w, "b", "a");
+    expect([a.bombs, a.extraIn, a.range, a.koRange]).toEqual([config.maxBombsHeld, 0, config.blastRange + 1, 1]);
+    const b = data(w, "b");
+    expect([b.bombs, b.range, b.koRange]).toEqual([1, config.blastRange, 0]);
+  });
+
+  it("the next bomb has the longer range, one already lying keeps its own", () => {
+    const w = field();
+    tick(w, { a: bomb });
+    hit(w, "b", "a");
+    put(w, "a", 5, 1);
+    tick(w, { a: bomb });
+    expect(bombs(w).map((b) => b.data.range)).toEqual([config.blastRange, config.blastRange + 1]);
+  });
+
+  it("knockouts never push the range past koRangeMax; koRange counts only the cells added", () => {
+    const w = field();
+    const a = data(w, "a");
+    for (let i = 0; i < config.koRangeMax + 1; i++) {
+      hit(w, "b", "a");
+      expect(a.range).toBe(Math.min(config.koRangeMax, config.blastRange + 1 + i));
+    }
+    expect(a.koRange).toBe(config.koRangeMax - config.blastRange);
+  });
+
+  it("a range above koRangeMax from pickups stays untouched", () => {
+    const w = field();
+    const a = data(w, "a");
+    for (let i = 0; i < 10; i++) PICKUP_TYPES[0].apply(a);
+    expect(a.range).toBeGreaterThan(config.koRangeMax);
+    hit(w, "b", "a");
+    expect([a.bombs, a.range, a.koRange]).toEqual([config.maxBombsHeld, config.maxBlastRange, 0]);
+  });
+
+  it("the scorer's own knockout takes the earned cells away, not those from pickups", () => {
+    for (const killer of ["c", "a"]) { // by a rival and by their own bomb
+      const w = field();
+      const a = data(w, "a");
+      hit(w, "b", "a");
+      PICKUP_TYPES[0].apply(a);
+      hit(w, "b", "a");
+      expect([a.range, a.koRange]).toEqual([config.blastRange + 3, 2]);
+      hit(w, "a", killer);
+      expect([a.range, a.koRange]).toEqual([config.blastRange + 1, 0]);
+      expect(a.bombs).toBe(config.maxBombsHeld); // the bomb is kept
+    }
+  });
+
+  it("drowning in a sinking ring takes the earned cells away too", () => {
+    const w = field();
+    hit(w, "b", "a"); // a stands on ring 1
+    expect(data(w, "a").koRange).toBe(1);
+    rd(w).sinkIn = 1;
+    tick(w);
+    expect([data(w, "a").drowned, data(w, "a").range, data(w, "a").koRange]).toEqual([true, config.blastRange, 0]);
+  });
+
+  it("a shove into the sea rewards the bomber and ends the victim's streak", () => {
+    const w = arena({ a: [5, 5], v: [8, 5] });
+    Object.assign(data(w, "v"), { range: config.blastRange + 2, koRange: 2 });
+    tick(w, { a: bomb });
+    put(w, "a", 9, 9);
+    setTile(w, 9, 5, WATER);
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    const a = data(w, "a"), v = data(w, "v");
+    expect([v.drowned, v.range, v.koRange]).toEqual([true, config.blastRange, 0]);
+    expect([a.bombs, a.extraIn, a.range, a.koRange]).toEqual([config.maxBombsHeld, 0, config.blastRange + 1, 1]);
+  });
+
+  it("a ghost whose bomb scores starts the next streak", () => {
+    const w = field();
+    hit(w, "a", "c");
+    hit(w, "b", "a");
+    const a = data(w, "a");
+    expect([a.dead, a.bombs, a.range, a.koRange]).toEqual([true, config.maxBombsHeld, config.blastRange + 1, 1]);
+  });
+
+  it("a self-knockout rewards nobody", () => {
+    const w = field();
+    hit(w, "b", "a");
+    hit(w, "c", "c");
+    const state = (id: string) => [data(w, id).bombs, data(w, id).range, data(w, id).koRange];
+    expect(state("c")).toEqual([config.bombsPerPlayer, config.blastRange, 0]);
+    expect(state("b")).toEqual([config.bombsPerPlayer, config.blastRange, 0]);
+    expect(state("a")).toEqual([config.maxBombsHeld, config.blastRange + 1, 1]); // from b only
+  });
+
+  it("a new round starts without earned range", () => {
+    const w = field();
+    hit(w, "b", "a");
+    expect(data(w, "a").koRange).toBe(1);
+    rd(w).ticksLeft = 1;
+    tick(w, {}, 1 + config.resultsSeconds * config.tickHz);
+    expect(rd(w).round).toBe(2);
+    expect([data(w, "a").bombs, data(w, "a").range, data(w, "a").koRange]).toEqual([config.bombsPerPlayer, config.blastRange, 0]);
+  });
+});
+
 describe("pickups", () => {
   it("blast+1 adds a cell of range, capped", () => {
     const w = arena({ a: [1, 1] });
