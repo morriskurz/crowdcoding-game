@@ -66,16 +66,6 @@ export const config = {
   // Chain leader (red ring)
   leaderBountyPoints: 5, // the only leader bonus, paid on top of the knockout's 1 point for knocking out the chain leader (red ring)
 
-  // Score burst (particles at the scorer when its score rises)
-  scoreBurstCount: 36, // particles for a gain of 1 point
-  scoreBurstPerPoint: 24, // extra particles per additional point gained in the same snapshot
-  scoreBurstMaxCount: 120, // cap on particles per burst
-  scoreBurstSpeed: 260, // px/s launch speed
-  scoreBurstLife: 1.0, // seconds
-  scoreBurstSize: 5, // px particle size
-  scoreBurstGravity: 520, // px/s² pulling the fountain back down
-  scoreBurstGoldShare: 0.3, // share of the particles that are gold sparks
-
   // Sinking rings
   sinkEveryTicks: 375, // every 25 s the current outermost ring of the arena sinks into water
   sinkWarnTicks: 45, // the ring flashes a warning for the last 3 s before it sinks
