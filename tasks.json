@@ -54,5 +54,16 @@
         "minutes": 1.1
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: declutter field texts (one popup per knockout, pressure countdown into HUD, chain badge only for 2+ or points)",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 20,
+    "done": false
   }
 ]
