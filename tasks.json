@@ -8,7 +8,15 @@
       "packages/kit/src/hud.test.ts"
     ],
     "estMin": 5,
-    "done": false
+    "actualMin": 1.2,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 1.2
+      }
+    ]
   },
   {
     "id": "t2",
