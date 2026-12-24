@@ -73,5 +73,16 @@
         "minutes": 1.6
       }
     ]
+  },
+  {
+    "id": "t5",
+    "title": "assets: at most one floating text per player at a time",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 15,
+    "done": false
   }
 ]
