@@ -1,4 +1,4 @@
-import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, font, hudBoard, hudTimer, fitText, makeSprite, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { ColorSlots, PLAYER_COLORS, clamp, damp, drawGlow, font, hudBoard, hudTimer, fitText, makeSprite, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
@@ -377,13 +377,54 @@ function drawSinkWarning(ctx: CanvasRenderingContext2D, time: number): void {
   ctx.restore();
 }
 
+const ZOOM_SPEED = 2.5; // how fast the camera closes in after a ring sank (higher = faster)
+
+/** How much closer the camera is than at the start of a round, eased. */
+let closeUp = 1;
+let closeUpAt = -1;
+
+/** The zoom for `sunk` rings: the island and one cell of sea around it fill the arena's place on screen. */
+export function closeUpFor(sunk: number): number {
+  return Math.min(COLS / (COLS - 2 * sunk), ROWS / (ROWS - 2 * sunk));
+}
+
+/** Eases the camera towards the land that is left. Returns the part of the world in the arena's place on screen. */
+function closeIn(fx: Fx): { x: number; y: number; w: number; h: number } {
+  const goal = closeUpFor(clamp(num(dataOf(latest["round"]).sunk, 0), 0, config.sinkMaxRings));
+  // The first frame, and one after a long pause, starts where it belongs.
+  const dt = fx.time - closeUpAt;
+  closeUp = closeUpAt < 0 || dt < 0 || dt > 1 ? goal : damp(closeUp, goal, ZOOM_SPEED, dt);
+  if (Math.abs(closeUp - goal) < 0.001) closeUp = goal;
+  closeUpAt = fx.time;
+  return worldOnScreen();
+}
+
+function worldOnScreen(): { x: number; y: number; w: number; h: number } {
+  const w = scene.width / closeUp, h = scene.height / closeUp;
+  return { x: (scene.width - w) / 2, y: (scene.height - h) / 2, w, h };
+}
+
+/** Closed in, the sea and the shockwaves reach past the arena's place, under the HUD: cut them off there. */
+function clipToArena(ctx: CanvasRenderingContext2D): void {
+  if (closeUp <= 1) return;
+  const { x, y, w, h } = worldOnScreen();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+}
+
 export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  // Fit the whole arena on screen, clear of the HUD.
-  const layout = hudLayout(fx.camera.viewW, fx.camera.viewH);
-  fx.camera.zoom = layout.zoom;
-  fx.camera.bounds = layout.bounds;
+  // Fit the arena on screen, clear of the HUD; as rings sink, the land that is left.
+  const { viewW, viewH } = fx.camera;
+  const layout = hudLayout(viewW, viewH);
+  const part = closeIn(fx);
+  const zoom = layout.zoom * closeUp;
+  fx.camera.zoom = zoom;
+  fx.camera.bounds = { x: part.x - layout.arena.x / zoom, y: part.y - layout.arena.y / zoom, w: viewW / zoom, h: viewH / zoom };
   // A soft light behind the arena.
   drawGlow(ctx, scene.width / 2, scene.height / 2, scene.width, "#4a3fb0", 0.3, 1);
+  ctx.save();
+  clipToArena(ctx);
   const a = tileArt();
   const tiles = tilesOf(latest["round"]);
   const sea: Array<[number, number]> = [];
@@ -407,6 +448,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawSinkWarning(ctx, fx.time);
     drawDoomedFoam(ctx, doomed);
   }
+  ctx.restore();
   drawReactorReach(ctx, tiles);
   drawReactorRespawn(ctx, fx);
 }
@@ -1605,6 +1647,7 @@ function drawSpills(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.save();
   ctx.translate(origin.x, origin.y);
   ctx.scale(fx.camera.zoom, fx.camera.zoom);
+  clipToArena(ctx);
   if (blasts.length) drawSpillBlasts(ctx, blasts);
   for (const e of bombs) drawSpillBomb(ctx, e, fx);
   ctx.restore();
@@ -1785,7 +1828,8 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
 // --- names -----------------------------------------------------------------------------------------------
 // The renderer draws the names; the game chooses how far above the head, so that they cover as little as possible.
 
-const NAME_PX = 13;
+const NAME_PX = 13; // at the start of a round; the camera closing in does not make names larger, so they get more room
+const NAME_WORLD_MIN_PX = 8; // the renderer's limit
 const NAME_MIN_SCREEN_PX = 12; // the renderer never draws a name smaller than this
 const NAME_ASCENT = 0.95; // of its size, over and under the baseline, with the outline
 const NAME_DESCENT = 0.35;
@@ -1796,6 +1840,8 @@ const NAME_STEP = 2; // px between two candidate places
 const NAME_SETTLE_SECS = 0.3; // a better place must have been free this long before a name goes there
 const NAME_FADE_SECS = 0.15;
 const NAME_FORGET_SECS = 0.5;
+
+const namePx = () => Math.max(NAME_WORLD_MIN_PX, NAME_PX / closeUp);
 
 /** `up`: px above the usual place; `blocked`: no place is free; `dim`: 0..1, eased towards it; `since`: when a better place got free. */
 interface NameState { up: number; blocked: boolean; dim: number; since: number | null; t: number }
@@ -1821,7 +1867,7 @@ function measureName(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
 
 /** Chooses the place of one name and notes it for the names after it and the event text. */
 function placeName(e: Entity, name: string, fx: Fx): { dy: number; dim: number } {
-  const px = Math.max(NAME_PX, NAME_MIN_SCREEN_PX / fx.camera.zoom);
+  const px = Math.max(namePx(), NAME_MIN_SCREEN_PX / fx.camera.zoom);
   const w = (nameWidths.get(name) ?? name.length * 0.65) * px + px * 0.28;
   const base = e.y - e.r - 6; // the renderer's baseline without dy
   const boxAt = (dy: number): Box => ({ x: e.x - w / 2, y: base + dy - px * NAME_ASCENT, w, h: px * (NAME_ASCENT + NAME_DESCENT) });
@@ -1832,11 +1878,12 @@ function placeName(e: Entity, name: string, fx: Fx): { dy: number; dim: number }
   const x0 = e.x - w / 2, x1 = e.x + w / 2;
   for (const o of bodies) if (o.id !== e.id && o.x < x1 && x0 < o.x + o.w) near.push(o);
   for (const [id, o] of nameTags) if (id !== e.id && o.x < x1 && x0 < o.x + o.w) near.push(o);
+  const top = worldOnScreen().y;
   const free = (up: number): boolean => {
     const dy = usual - up;
     if (dy < NAME_DY_MIN || dy > lowest) return false;
     const { y, h } = boxAt(dy);
-    return (up <= 0 || y >= 0) && !near.some((o) => y < o.y + o.h && o.y < y + h); // never up into the HUD
+    return (up <= 0 || y >= top) && !near.some((o) => y < o.y + o.h && o.y < y + h); // never up into the HUD
   };
   /** The nearest free place to `from`; of two equally near ones the higher. */
   const search = (from: number): number | null => {
@@ -1886,7 +1933,7 @@ export function nameStyle(e: Entity, name: string, fx: Fx): NameStyle {
   const { dy, dim } = placeName(e, name, fx);
   const d = dataOf(e);
   const alpha = d.dead !== true ? 1 : num(d.revenge, 0) > 0 ? 0.9 : 0.4;
-  return { color: "#ffffff", alpha: alpha * (1 - dim) + NAME_ALPHA_MIN * dim, dy, size: NAME_PX };
+  return { color: "#ffffff", alpha: alpha * (1 - dim) + NAME_ALPHA_MIN * dim, dy, size: namePx() };
 }
 
 // --- event text ------------------------------------------------------------------------------------------

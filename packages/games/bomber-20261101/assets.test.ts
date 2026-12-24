@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { bombPips, bombTrail, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -479,7 +479,7 @@ describe("HUD layout", () => {
   const SCREENS = [[390, 844], [360, 640], [800, 600], [1024, 768], [1280, 720], [1920, 1080], [844, 390], [853, 480], [688, 387], [768, 1024], [600, 600]];
 
   /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
-  function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}) {
+  function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}, time = 100) {
     const boxes: Box[] = [], texts: { s: string; x: number; y: number; px: number; box: Box }[] = [];
     let pts: number[][] = [];
     const t: Record<string, unknown> = {};
@@ -503,7 +503,7 @@ describe("HUD layout", () => {
       },
     });
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
-    const fx = mockFx(100);
+    const fx = mockFx(time);
     const camera = new Camera().resize(W, H);
     Object.assign(fx, { camera, me, names: Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [`p${i}`, `Player number ${i}`])) });
     const round = roundEnt();
@@ -545,6 +545,41 @@ describe("HUD layout", () => {
         for (const o of boxes.slice(i + 1)) expect(hit(b, o), `${where} panel ${i} over another`).toBe(false);
       });
     }
+  });
+
+  it("closes in on the land that is left as rings sink, inside the arena's place on screen", () => {
+    expect([0, 1, 2, 3].map(closeUpFor).map((z) => +z.toFixed(2))).toEqual([1, 1.15, 1.36, 1.67]);
+    let time = 100;
+    for (const [W, H] of SCREENS) for (const sunk of [1, 2, 3]) {
+      // More than a second after the last frame: no easing.
+      const { arena, boxes } = frame(W, H, { sunk, sinkIn: sunk < 3 ? 300 : 0 }, "p1", {}, time += 10);
+      const where = `${W}x${H} ${sunk} sunk`;
+      const l = hudLayout(W, H).arena;
+      const cell = arena.w / config.cols;
+      expect(cell, where).toBeCloseTo((l.w / config.cols) * closeUpFor(sunk), 3);
+      // The land, one cell of sea around it: all of it where the arena was, clear of the HUD.
+      const sea = { x: arena.x + sunk * cell, y: arena.y + sunk * cell, w: arena.w - 2 * sunk * cell, h: arena.h - 2 * sunk * cell };
+      expect(sea.x, where).toBeGreaterThanOrEqual(l.x - 0.01);
+      expect(sea.y, where).toBeGreaterThanOrEqual(l.y - 0.01);
+      expect(sea.x + sea.w, where).toBeLessThanOrEqual(l.x + l.w + 0.01);
+      expect(sea.y + sea.h, where).toBeLessThanOrEqual(l.y + l.h + 0.01);
+      for (const b of boxes) expect(hit(b, sea), where).toBe(false);
+    }
+  });
+
+  it("eases in within about two seconds, and back out for the next round", () => {
+    const l = hudLayout(1280, 720).arena;
+    const near = (sunk: number, time: number) => frame(1280, 720, { sunk }, "p1", {}, time).arena.w / l.w;
+    let t = 5000;
+    expect(near(0, t)).toBeCloseTo(1, 5);
+    const steps: number[] = [];
+    for (let i = 0; i < 20; i++) steps.push(near(1, (t += 0.1)));
+    expect(steps[0]).toBeGreaterThan(1);
+    expect(steps[0]).toBeLessThan(1.05); // no jump
+    for (let i = 1; i < steps.length; i++) expect(steps[i]).toBeGreaterThanOrEqual(steps[i - 1]);
+    expect(steps[19]).toBeCloseTo(closeUpFor(1), 1);
+    for (let i = 0; i < 40; i++) near(0, (t += 0.1));
+    expect(near(0, (t += 0.1))).toBeCloseTo(1, 3);
   });
 
   it("always says how to win in one whole line, clear of the arena, the panels and what the host draws", () => {
