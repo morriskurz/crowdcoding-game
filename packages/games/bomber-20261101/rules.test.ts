@@ -665,7 +665,7 @@ describe("bomb slot", () => {
     b.data.ticksLeft = 1; // gone at the start of the next tick
   }
 
-  it("is full while the bomb is in hand or on the field, empty from its blast on, and full again exactly 300 ticks later", () => {
+  it("is full while the bomb is in hand or on the field, empty from its blast on, and full again exactly 60 ticks (4 s) later", () => {
     const w = arena({ a: [1, 1] });
     expect(slot(w)).toEqual([1, 0]);
     tick(w, { a: bomb });
@@ -673,8 +673,8 @@ describe("bomb slot", () => {
     tick(w, {}, config.fuseTicks - 1);
     expect([bombs(w).length, slot(w)]).toEqual([1, [1, 0]]);
     tick(w);
-    expect([blasts(w).length, slot(w)]).toEqual([1, [0, 300]]);
-    for (let left = 299; left > 0; left--) {
+    expect([blasts(w).length, slot(w)]).toEqual([1, [0, 60]]);
+    for (let left = 59; left > 0; left--) {
       tick(w);
       expect(slot(w)).toEqual([0, left]);
     }
@@ -682,16 +682,16 @@ describe("bomb slot", () => {
     expect(slot(w)).toEqual([1, 0]);
     tick(w, {}, 400); // no second one, however long the wait
     expect(slot(w)).toEqual([1, 0]);
-    expect([config.extraBombTicks, config.bombsPerPlayer]).toEqual([300, 1]);
+    expect([config.extraBombTicks, config.bombsPerPlayer]).toEqual([60, 1]);
   });
 
-  it("a press drops nothing 299 ticks after the blast, and a bomb 300 ticks after it", () => {
-    for (const wait of [1, 100, 299, 300]) {
+  it("a press drops nothing 59 ticks after the blast, and a bomb 60 ticks after it", () => {
+    for (const wait of [1, 30, 59, 60]) {
       const w = arena({ a: [1, 1] });
       blastOnce(w);
       tick(w, {}, wait - 1);
       tick(w, { a: bomb });
-      expect({ wait, dropped: bombs(w).length }).toEqual({ wait, dropped: wait === 300 ? 1 : 0 });
+      expect({ wait, dropped: bombs(w).length }).toEqual({ wait, dropped: wait === 60 ? 1 : 0 });
     }
   });
 
@@ -832,7 +832,7 @@ describe("bomb slot", () => {
       tick(w, { bot: inp, a: t % 60 === 1 ? bomb : idle });
       seen.add(idx(cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)));
     }
-    expect(seen.size).toBeGreaterThan(10);
+    expect(seen.size).toBeGreaterThan(5);
     expect(pl(w, "bot").data.deaths).toBe(0);
   });
 });

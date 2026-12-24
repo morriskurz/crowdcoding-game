@@ -20,7 +20,7 @@ export const config = {
   blastRange: 2, // cells per arm at round start
   maxBlastRange: 6, // pickups never push the range past this
   bombsPerPlayer: 1, // the one bomb slot every player has, full at the start of a round
-  extraBombTicks: 300, // 20 s from the blast of a player's bomb until their slot is full again
+  extraBombTicks: 60, // 4 s from the blast of a player's bomb until their slot is full again
   blastTicks: 8, // how long a blast burns (and kills) after it goes off
   heavyChargeTicks: 15, // 1 s: keep the button held this long, standing still on the bomb just dropped, and it becomes a Heavy bomb
   heavyFuseTicks: 75, // 5 s, counted from the moment the bomb becomes heavy
