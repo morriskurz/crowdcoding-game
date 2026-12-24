@@ -20,10 +20,7 @@ const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's
 const DOOMED_FOAM = "#ffffff";
 const FOAM_W = 4; // px
 const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring and event text
-const LEADER_TRACK = "#5c1a20"; // the spent part of the leader's ring
 const CHAIN_COLOR = "#d5d9e3"; // scoreboard ring of everyone else with a chain
-const CHAIN_TRACK = "#3b404c";
-const CHAIN_BLINK_SHARE = (3 * config.tickHz) / config.chainHalveTicks; // the leader's ring blinks for the last 3 s
 const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
 const REVENGE_DARK = "#2a0a4a";
 const REVENGE_TEXT = "#d9a6ff"; // its text: lighter, to read over a dark outline
@@ -105,7 +102,6 @@ const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit directi
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
 interface Shatter { x: number; y: number; r: number; seq: number; t0: number; shown: boolean }
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
-const halvings = new Map<string, number>(); // fx.time at which each player's chain was last halved: pulses the HUD's badge
 let goldBorn = -Infinity; // fx.time at which the golden tile on the field appeared (-Infinity: before we joined)
 const claims = new Map<string, number>(); // fx.time of each player's last claim of a golden tile
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
@@ -215,9 +211,7 @@ const CHAIN_H = 40; // px, the panel of the chain badge
 const CHAIN_H_MIN = config.chainBadgePx + 2;
 const CHAIN_GAP = 4;
 const CHAIN_W = 164; // px, where it stands in one row with the scoreboard and the timer
-const CHAIN_W_MIN = 144; // px, the least that holds the badge and its texts
-const CHAIN_PULSE_SECS = 0.4;
-const CHAIN_URGENT_SECS = 3;
+const CHAIN_W_MIN = 144; // px, the least that holds the badge and its label
 
 /** How to win, always on screen: the first thing a newcomer reads. */
 export const GOAL_TEXT = "Blow up rivals. Most points wins!";
@@ -231,7 +225,7 @@ export interface HudLayout {
   goal: { x: number; y: number; w: number; h: number; px: number }; // GOAL_TEXT, centred in it at a font size of px
   board: { x: number; y: number; w: number; rows: number };
   timer: { x: number; y: number; w: number }; // the room it has; the panel is centred in it
-  chain: Box; // the chain badge and its texts; kept free while there is no chain
+  chain: Box; // the chain badge and its label; kept free while there is no chain
 }
 
 /**
@@ -934,62 +928,41 @@ function drawStreakPips(ctx: CanvasRenderingContext2D, x: number, y: number, n: 
   }
 }
 
-/** What is left (0..1) of the time until a player's chain is halved; full when the data has no countdown. */
-export function chainShare(d: Record<string, unknown>): number {
-  return clamp(num(d.chainIn, config.chainHalveTicks) / config.chainHalveTicks, 0, 1);
-}
-
-/** Path of a countdown ring's remaining arc: the gap opens at the top and grows clockwise, as on the ghost's timer. */
-function shareArc(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, share: number): void {
-  ctx.beginPath();
-  ctx.arc(x, y, r, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
-}
-
-/** Red target ring around the chain leader. It empties until their chain is halved; the spent part stays as a dark red track. */
+/** Red target ring around the chain leader. */
 function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
   const alpha = d.dead === true ? 0.35 : 1;
   const beat = 0.5 + 0.5 * Math.sin(fx.time * Math.PI * 3); // 1.5 Hz
   const r = e.r + 6 + 1.5 * beat;
-  const share = chainShare(d);
-  const blink = share <= CHAIN_BLINK_SHARE ? 0.35 + 0.65 * pulse(fx.time, 0.5) : 1; // 2 Hz, never quite off
-  const ring = (radius: number, part: number, color: string, width: number) => {
-    if (part <= 0) return;
+  const ring = (radius: number, color: string, width: number) => {
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
-    shareArc(ctx, e.x, e.y, radius, part);
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, radius, 0, Math.PI * 2);
     ctx.stroke();
   };
   ctx.save();
   ctx.setLineDash([]);
-  ctx.lineCap = "butt";
-  // The glow is a wide faint band outside the ring, so it never tints the face. Only the time left glows.
-  ctx.globalAlpha = alpha * (0.2 + 0.2 * beat) * blink;
-  ring(r + 5, share, LEADER_COLOR, 9);
+  // The glow is a wide faint band outside the ring, so it never tints the face.
+  ctx.globalAlpha = alpha * (0.2 + 0.2 * beat);
+  ring(r + 5, LEADER_COLOR, 9);
   ctx.globalAlpha = alpha * 0.7;
-  ring(r, 1, "#0b0e14", 7); // dark edge: keeps the red apart from bricks and fire
+  ring(r, "#0b0e14", 7); // dark edge: keeps the red apart from bricks and fire
   ctx.globalAlpha = alpha;
-  if (share < 1) ring(r, 1, LEADER_TRACK, 4.5);
-  ctx.globalAlpha = alpha * blink;
-  ring(r, share, LEADER_COLOR, 4.5);
+  ring(r, LEADER_COLOR, 4.5);
   ctx.restore();
 }
 
-/** A scoreboard dot in a small ring that empties like the one in the arena: red for the leader, pale for other chains. */
-function drawChainDot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string, d: Record<string, unknown>): void {
-  const lead = d.lead === true;
-  const share = chainShare(d);
+/** A scoreboard dot in a small ring: red for the leader, as in the arena, pale for everyone else with a chain. */
+function drawChainDot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string, lead: boolean): void {
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.arc(x, y, r - 2.5, 0, Math.PI * 2);
   ctx.fill();
-  ctx.lineCap = "butt";
+  ctx.strokeStyle = lead ? LEADER_COLOR : CHAIN_COLOR;
   ctx.lineWidth = lead ? 2.5 : 2;
-  for (const [part, style] of [[share < 1 ? 1 : 0, lead ? LEADER_TRACK : CHAIN_TRACK], [share, lead ? LEADER_COLOR : CHAIN_COLOR]] as const) {
-    if (part <= 0) continue;
-    ctx.strokeStyle = style;
-    shareArc(ctx, x, y, r + 0.5, part);
-    ctx.stroke();
-  }
+  ctx.beginPath();
+  ctx.arc(x, y, r + 0.5, 0, Math.PI * 2);
+  ctx.stroke();
 }
 
 /** A player in the sea: a splash for the first second, then bubbles until the respawn. Both stay where the player went
@@ -2270,7 +2243,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart, shatters, halvings, claims]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart, shatters, claims]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
     // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
@@ -2299,18 +2272,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); halvings.clear(); claims.clear(); flashStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); claims.clear(); flashStart = -Infinity; chainHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) {
     offerText(fx, RANK.blastGrow, `BLAST +${num(nr.level, 0) * config.blastGrowCells}`, BLAST_GROW_COLOR, scene.width / 2, C);
-  }
-
-  // Halved chains: chainSeq stays, unlike when a shorter chain replaces a longer one.
-  if (pr.phase === "play" && nr.phase === "play" && pr.round === nr.round) for (const e of Object.values(next)) {
-    if (e.kind !== "player" || !prev[e.id]) continue;
-    const a = dataOf(prev[e.id]), b = dataOf(e);
-    if (a.dead === true || b.dead === true || num(b.deaths, 0) !== num(a.deaths, 0) || num(b.chainSeq, 0) !== num(a.chainSeq, 0) || num(b.chain, 0) >= num(a.chain, 0)) continue;
-    halvings.set(e.id, fx.time);
-    if (isMe(e.id)) fx.sfx.play("blip", { volume: 0.4, pitch: 0.6 });
   }
 
   // Broken bricks: debris where a block turned into floor.
@@ -2537,14 +2501,12 @@ function drawGoal(ctx: CanvasRenderingContext2D, goal: HudLayout["goal"]): void 
 }
 
 /**
- * The chain badge: the count in a ring that drains until the chain is halved, and in words what happens when.
+ * The chain badge: the longest chain of the round in a ring, and whose it is.
  * The local player's chain; without one the chain leader's.
  */
-function drawChainBadge(ctx: CanvasRenderingContext2D, box: Box, p: Entity, mine: boolean, name: string, fx: Fx): void {
+function drawChainBadge(ctx: CanvasRenderingContext2D, box: Box, p: Entity, mine: boolean, name: string): void {
   const d = dataOf(p);
-  const chain = num(d.chain, 0);
-  const lead = d.lead === true;
-  const share = chainShare(d), secs = secsOf(num(d.chainIn, config.chainHalveTicks));
+  const chain = String(num(d.chain, 0));
   const r = config.chainBadgePx / 2, rim = 4;
   const cx = box.x + box.h / 2, cy = box.y + box.h / 2;
   ctx.save();
@@ -2552,56 +2514,35 @@ function drawChainBadge(ctx: CanvasRenderingContext2D, box: Box, p: Entity, mine
   ctx.setLineDash([]);
   panel(ctx, box.x, box.y, box.w, box.h, 0.82);
 
-  // Just halved: it shrinks and springs back, lit up. Never larger than at rest, so it stays in its place.
-  const age = (fx.time - (halvings.get(p.id) ?? -Infinity)) / CHAIN_PULSE_SECS;
-  const hit = age >= 0 && age < 1 ? 1 - age : 0;
-  ctx.save();
-  ctx.translate(cx, cy);
-  if (hit > 0) ctx.scale(1 - 0.35 * hit, 1 - 0.35 * hit);
   ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.fillStyle = "#0b0e14";
   ctx.fill();
-  if (hit > 0) {
-    ctx.globalAlpha = 0.7 * hit;
-    ctx.fillStyle = lead ? LEADER_COLOR : "#ffffff";
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-  ctx.lineCap = "butt";
+  ctx.strokeStyle = d.lead === true ? LEADER_COLOR : "#ffffff";
   ctx.lineWidth = rim;
-  for (const [part, color] of [[1, lead ? LEADER_TRACK : CHAIN_TRACK], [share, lead ? LEADER_COLOR : "#ffffff"]] as const) {
-    if (part <= 0) continue;
-    ctx.strokeStyle = color;
-    shareArc(ctx, 0, 0, r - rim / 2, part);
-    ctx.stroke();
-  }
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - rim / 2, 0, Math.PI * 2);
+  ctx.stroke();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = font(fitPx(ctx, String(chain), 21, 2 * (r - rim) - 3), 700);
+  ctx.font = font(fitPx(ctx, chain, 21, 2 * (r - rim) - 3), 700);
   ctx.fillStyle = "#ffffff";
-  ctx.fillText(String(chain), 0, 1);
-  ctx.restore();
+  ctx.fillText(chain, cx, cy + 1);
 
   const x = cx + r + 8, room = box.x + box.w - 8 - x;
   ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
   ctx.font = font(13, 600);
   if (mine) {
     ctx.fillStyle = HUD.dim;
-    ctx.fillText("Your chain", x, cy - 8);
+    ctx.fillText("Your chain", x, cy);
   } else {
     const whose = fitText(ctx, name, room - ctx.measureText(" chain").width);
     ctx.fillStyle = playerColor(p.id);
-    ctx.fillText(whose, x, cy - 8);
+    ctx.fillText(whose, x, cy);
     const w = ctx.measureText(whose).width;
     ctx.fillStyle = HUD.dim;
-    ctx.fillText(" chain", x + w, cy - 8);
+    ctx.fillText(" chain", x + w, cy);
   }
-  const text = `${chain} → ${Math.floor(chain / 2)} in ${secs}s`;
-  ctx.font = font(fitPx(ctx, text, 16, room), 700);
-  ctx.fillStyle = secs <= CHAIN_URGENT_SECS ? HUD.danger : HUD.text;
-  ctx.fillText(text, x, cy + 8);
   ctx.restore();
 }
 
@@ -2678,15 +2619,15 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const { x: bx, y: by, w: bw } = layout.board;
     hudBoard(ctx, bx, by, bw, "", top.map((p, i) => ({
       name: meBelow && p === me ? `${myRank}. ${name(p.id)}` : name(p.id), value: String(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
-      // Everyone with a chain wears its countdown; the leader's (the bounty target) is red, as in the arena.
+      // Everyone with a chain wears a ring; the leader's (the bounty target) is red, as in the arena.
       icon: dataOf(p).lead === true || num(dataOf(p).chain, 0) >= 1
-        ? (g, x, y, r) => drawChainDot(g, x, y, r, playerColor(p.id), dataOf(p))
+        ? (g, x, y, r) => drawChainDot(g, x, y, r, playerColor(p.id), dataOf(p).lead === true)
         : undefined,
     })), !wide);
   }
 
   const chained = me ?? players.find((p) => dataOf(p).lead === true);
-  if (play && chained && num(dataOf(chained).chain, 0) > 0) drawChainBadge(ctx, layout.chain, chained, chained === me, name(chained.id), fx);
+  if (play && chained && num(dataOf(chained).chain, 0) > 0) drawChainBadge(ctx, layout.chain, chained, chained === me, name(chained.id));
   ctx.restore();
 }
 
