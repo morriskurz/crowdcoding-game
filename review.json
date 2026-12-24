@@ -46,6 +46,42 @@
       ],
       "packagesTree": "cd6a9592ee8c9bc3b0f59c4fdfdbe6a2931170f5+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
       "at": "2026-12-24T00:31:06.279Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A knocked-out player can move as a ghost and place exactly one revenge bomb with the action button before respawning (within 3 s of the knockout); a second press places nothing",
+          "met": true,
+          "evidence": "rules.ts moveGhost/dropRevengeBomb; rules.test.ts ghost drift and 'a fresh press places exactly one'; game tests 178/178 pass"
+        },
+        {
+          "text": "The revenge bomb's blast covers only its own tile (no arms) and knocks out an unprotected player standing on it",
+          "met": true,
+          "evidence": "config revengeRange 0; rules.test.ts 'burns only its own cell, without a shockwave, and the ghost's killer scores'"
+        },
+        {
+          "text": "A knockout by a revenge bomb raises the knockout count and score of the player who knocked the ghost out, not the ghost's (tested in rules.test.ts)",
+          "met": true,
+          "evidence": "rules.test.ts 'burns only its own cell...' asserts the killer gains ko and score, the ghost stays 0"
+        },
+        {
+          "text": "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
+          "met": true,
+          "evidence": "after/video.mp4 last second: purple skull bomb over ghost bot2, then a purple skull bomb on a lit tile with 'REVENGE!'. The blast falls after the clip's end; assets.ts drawRevengeBlast and assets.test.ts 'draws the revenge blast in purple, the normal one in orange' prove its look"
+        },
+        {
+          "text": "Bots use the revenge bomb: in the after clip at least one ghost places one",
+          "met": true,
+          "evidence": "after/video.mp4 final ~0.4 s: ghost bot2 places a revenge bomb next to bot6, 'REVENGE!' popup"
+        }
+      ],
+      "findings": [],
+      "packagesTree": "7f676792ecbbe095be044b4920f0c0061ea95b79+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T00:40:30.930Z"
     }
   ]
 }
