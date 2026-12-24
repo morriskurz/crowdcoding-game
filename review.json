@@ -47,6 +47,45 @@
       ],
       "packagesTree": "d508e7af7f33678a5272566e66e87dd4f8f4a020+6b758af842393beea26b92aaca638d818d81618a",
       "at": "2026-12-24T08:42:52.362Z"
+    },
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "No torch ever appears on the field, nobody carries one, and no torch text, ring, HUD line or popup is left",
+          "met": true,
+          "evidence": "after/shot-1..3: no torch, x2 torch label or timer ring (before/shot-2 and shot-3 show them); the only 'torch' left in the game dir is stale test input in assets.test.ts"
+        },
+        {
+          "text": "A knockout by a chain adds exactly 1 point to the chain starter's score, whatever the chain length (scores stay whole numbers; the leader bounty and the leader-hunt doubling are unchanged)",
+          "met": true,
+          "evidence": "rules unchanged by c4da14b; rules.test.ts 'every knockout is worth 1 point, however long the chain'; after/shot-3 scoreboard shows bot6 with a whole 1"
+        },
+        {
+          "text": "The gold x1.N label/ring and the magenta x1.5 ring and popup beside players are gone",
+          "met": true,
+          "evidence": "after/shot-1..3: no x1.N or x1.5 label, ring or popup beside any player"
+        },
+        {
+          "text": "The chain badge on the first bomb's cell shows the chain count and, when that chain knocked rivals out, a gold +N for the points it gave its starter",
+          "met": true,
+          "evidence": "after/shot-3: white '1' with gold '+1' on the burning cross left of centre; chainBadgeShown keeps badges with 2+ bombs or points and hides them under a living player"
+        },
+        {
+          "text": "Config, tests and bot behaviour for the torch and the chain multipliers are deleted, nothing new is added in their place",
+          "met": true,
+          "evidence": "diff against origin/main removes the torch and chain multiplier config, bot behaviour and tests; only chainPts is added, to feed the badge"
+        }
+      ],
+      "findings": [
+        "after/shot-3: the gold '+1 KO' popup is printed straight over the name 'bot6' (both unreadable) while '+1 bot6' floats at the same moment over the dead bot11's ghost bomb, so two floating texts for one knockout. In assets.ts onSnapshot delete the popup(p.x, p.y - 30, `+N KO`) call in the koUp branch (keep the coin sound); '+1 <name>' already reports the knockout. Update any test that expects the K",
+        "after/shot-2: the reactor's range number '2' is drawn over the name of bot7, who stands one cell below ('bo2 7', unreadable); predates this feature. In assets.ts drawOverlay (reactorMarks loop, the reactor number drawer): skip the number while a living player's body or name covers the reactor cell (the player in that cell or in the cell below), as chainBadgeShown does for chain badges; the reach r"
+      ],
+      "packagesTree": "1bef91d8036b3d6101c3c248656d94f0aaed247c+6b758af842393beea26b92aaca638d818d81618a",
+      "at": "2026-12-24T08:47:43.733Z"
     }
   ]
 }
