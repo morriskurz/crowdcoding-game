@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -480,7 +480,7 @@ describe("HUD layout", () => {
 
   /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
   function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}) {
-    const boxes: Box[] = [], texts: { s: string; x: number; y: number }[] = [];
+    const boxes: Box[] = [], texts: { s: string; x: number; y: number; px: number; box: Box }[] = [];
     let pts: number[][] = [];
     const t: Record<string, unknown> = {};
     const ctx: any = new Proxy(t, {
@@ -493,7 +493,10 @@ describe("HUD layout", () => {
           const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
           boxes.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
         };
-        if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x, y }); };
+        if (prop === "fillText") return (s: string, x: number, y: number) => {
+          const px = Number(/(\d+)px/.exec(String(t.font))?.[1]), w = s.length * px * 0.6;
+          texts.push({ s, x, y, px, box: { x: t.textAlign === "center" ? x - w / 2 : t.textAlign === "right" ? x - w : x, y: y - px * 0.6, w, h: px * 1.2 } });
+        };
         if (prop === "measureText") return (s: string) => ({ width: s.length * Number(/(\d+)px/.exec(String(t.font))?.[1]) * 0.6 });
         if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
         return () => undefined;
@@ -517,12 +520,17 @@ describe("HUD layout", () => {
   }
   const hit = (a: Box, b: Box) => a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01 && a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01;
 
+  const REPEATS = /^score$|^score \d|^round \d/i; // what the goal line and the ranking already say
+
   it("keeps the whole arena on screen and the timer and scoreboard off it and off each other", () => {
     for (const [W, H] of SCREENS) for (const phase of ["play", "results"]) {
       const { arena, boxes, texts } = frame(W, H, { phase });
       const where = `${W}x${H} ${phase}`;
       const l = hudLayout(W, H);
-      expect(texts.map((t) => t.s), where).toContain("SCORE");
+      expect(texts.filter((t) => REPEATS.test(t.s)).map((t) => t.s), where).toEqual([]);
+      const rows = texts.filter((t) => /^(?:\d\. )?Pla/.test(t.s)).length;
+      expect(rows, where).toBeGreaterThanOrEqual(l.board.rows);
+      expect(boxes[1].h, where).toBeCloseTo(9 + rows * (l.mode === "stack" ? 20 : 24), 0); // rows only, no title row
       for (const k of ["x", "y", "w", "h"] as const) expect(arena[k], where).toBeCloseTo(l.arena[k], 3);
       expect(boxes, where).toHaveLength(2);
       expect(boxes[0].h, where).toBeCloseTo(53, 0); // the timer
@@ -539,7 +547,47 @@ describe("HUD layout", () => {
     }
   });
 
-  const STATUS = /next round|revenge bomb|back in|ring sinks|KO x|SPEED|fuses in|reactor in|^score \d|^round \d/i;
+  it("always says how to win in one whole line, clear of the arena, the panels and what the host draws", () => {
+    expect(GOAL_TEXT).toBe("Blow up rivals. Most points wins!");
+    expect(GOAL_TEXT.split(" ").length).toBeLessThanOrEqual(8);
+    const cases: Array<[string, Record<string, unknown>, string, Record<string, unknown>]> = [];
+    for (const phase of ["play", "results"]) cases.push(
+      [`${phase} player`, { phase }, "p1", {}],
+      [`${phase} ghost`, { phase }, "p1", { dead: true, respawn: 45, revenge: 45, killer: "p2" }],
+      [`${phase} spectator`, { phase }, "", {}],
+    );
+    for (const [W, H] of SCREENS) for (const [who, over, me, mine] of cases) {
+      const { arena, boxes, texts } = frame(W, H, over, me, mine);
+      const where = `${W}x${H} ${who}`;
+      const goals = texts.filter((t) => t.s === GOAL_TEXT);
+      expect(goals, where).toHaveLength(1);
+      const { box, px } = goals[0];
+      expect(px, where).toBeGreaterThanOrEqual(W === 1280 ? 20 : 16);
+      expect(box.x, where).toBeGreaterThanOrEqual(0);
+      expect(box.y, where).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.w, where).toBeLessThanOrEqual(W);
+      expect(box.y + box.h, where).toBeLessThanOrEqual(arena.y); // above the arena
+      boxes.forEach((b, i) => expect(hit(b, box), `${where} panel ${i}`).toBe(false));
+      expect(texts.filter((t) => t.s !== GOAL_TEXT && hit(t.box, box)).map((t) => t.s), where).toEqual([]);
+      const host: Record<string, Box> = {
+        "status line": { x: 0, y: 0, w: 400, h: 24 },
+        "watch chip": { x: W - 210, y: 0, w: 210, h: 36 },
+        "watch chip on touch": { x: 0, y: 0, w: 218, h: 36 },
+        "Watch button on touch": { x: W - 108, y: 12, w: 96, h: 34 },
+      };
+      if (W < 700 && hudLayout(W, H).mode === "stack") host.controls = { x: 0, y: 0, w: W, h: 62 };
+      for (const [k, b] of Object.entries(host)) expect(hit(b, box), `${where} ${k}`).toBe(false);
+    }
+  });
+
+  it("says how to win before the first snapshot has a round", () => {
+    onSnapshot(null, {}, mockFx(200));
+    const { ctx, texts } = badgeCtx();
+    drawOverlay(ctx, mockFx(200));
+    expect(texts.filter((t) => t.s === GOAL_TEXT)).toHaveLength(1);
+  });
+
+  const STATUS = /next round|revenge bomb|back in|ring sinks|KO x|SPEED|fuses in|reactor in/i;
   it("writes nothing over the arena and exactly one status line, in the timer panel, on every screen", () => {
     const pressure = { level: 0, fuse: 45, nextIn: 400, ticksLeft: 1500, reactorIn: 200 };
     const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
@@ -564,6 +612,20 @@ describe("HUD layout", () => {
     }
   });
 
+  it("shows only the clock in the timer panel, and no score or round text, when no countdown runs", () => {
+    const calm = { sinkIn: 0, nextIn: 0, reactorIn: 0 };
+    for (const [W, H] of SCREENS) for (const me of ["p1", ""]) {
+      const { boxes, texts } = frame(W, H, calm, me);
+      const where = `${W}x${H} ${me || "spectator"}`;
+      expect(boxes, where).toHaveLength(2);
+      expect(boxes[0].h, where).toBeCloseTo(37, 0);
+      const { timer, board } = hudLayout(W, H);
+      expect(texts.filter((t) => hit(t.box, boxes[0])).map((t) => [t.s, t.y]), where).toEqual([["1:00", timer.y + 20]]);
+      expect(boxes[1].y, where).toBe(board.y + 0.5); // the board stays where it is
+      expect(texts.filter((t) => REPEATS.test(t.s) || STATUS.test(t.s)).map((t) => t.s), where).toEqual([]);
+    }
+  });
+
   it("keeps the scoreboard in the results, with more rows where a column has the room", () => {
     const { texts } = frame(1280, 720, { phase: "results", ticksLeft: 75, winner: "p1" });
     expect(texts.map((t) => t.s)).toContain("RESULTS");
@@ -575,7 +637,8 @@ describe("HUD layout", () => {
     const mode = (W: number, H: number) => hudLayout(W, H).mode;
     expect([mode(390, 844), mode(360, 640), mode(768, 1024)]).toEqual(["stack", "stack", "stack"]);
     expect([mode(800, 600), mode(1024, 768), mode(1280, 720), mode(844, 390)]).toEqual(["column", "column", "column", "column"]);
-    expect(hudLayout(390, 844).timer.y).toBe(62);
+    expect(hudLayout(390, 844).goal.y).toBe(62); // the goal line first, the timer right below it
+    expect(hudLayout(390, 844).timer.y).toBe(88);
     expect(hudLayout(800, 600).timer.y).toBe(30); // the status line's text ends at y 24
     expect(hudLayout(2560, 1080).timer.y).toBe(8); // the column is far right of it
   });
@@ -594,14 +657,13 @@ describe("HUD layout", () => {
 
 describe("status line", () => {
   const T = config.tickHz;
-  const info = { score: 12.5, rank: 3, players: 9, reactor: false };
   const calm = { phase: "play" as const, round: 4, ticksLeft: 2000, sunk: 0, sinkIn: 0, level: 0, nextIn: 0, reactorIn: 0 };
-  const text = (rd: Record<string, unknown>, me?: Record<string, unknown>, over = {}) => statusLine({ ...calm, ...rd }, me, { ...info, ...over }).text;
+  const text = (rd: Record<string, unknown>, me?: Record<string, unknown>, reactor = false) => statusLine({ ...calm, ...rd }, me, reactor).text;
 
   it("shows the most urgent thing first: each beats everything below it", () => {
     // From the least to the most urgent, each added to what is already going on.
     const steps: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
-      ["Score 12 · #3 of 9", {}, {}],
+      ["", {}, {}],
       ["Reactor in 20s", { reactorIn: 20 * T }, {}],
       ["SHORT FUSES IN 10", { nextIn: 10 * T }, {}],
       ["SPEED 5.5s", {}, { boost: 5.5 * T }],
@@ -621,14 +683,14 @@ describe("status line", () => {
     expect(text({ sinkIn: 300, nextIn: 200, level: 2 }, {})).toBe("Shorter fuses in 14s");
     expect(text({ nextIn: 60, level: 1 }, {})).toBe("SHORTER FUSES IN 4");
     expect(text({ sinkIn: 300, reactorIn: 150 }, {})).toBe("Reactor in 10s");
-    expect(text({ sinkIn: 300, reactorIn: 150 }, {}, { reactor: true })).toBe("Ring sinks in 20s");
-    expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("Score 12 · #3 of 9");
-    expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("Score 12 · #3 of 9");
+    expect(text({ sinkIn: 300, reactorIn: 150 }, {}, true)).toBe("Ring sinks in 20s");
+    expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("");
+    expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("");
   });
 
-  it("tells spectators the round, and marks what is urgent", () => {
-    expect(text({})).toBe("Round 4 · 9 bombers");
-    const urgent = (rd: Record<string, unknown>, me?: Record<string, unknown>) => statusLine({ ...calm, ...rd }, me, info).urgent;
+  it("is empty for spectators too when nothing counts down, and marks what is urgent", () => {
+    expect(text({})).toBe("");
+    const urgent = (rd: Record<string, unknown>, me?: Record<string, unknown>) => statusLine({ ...calm, ...rd }, me, false).urgent;
     expect([urgent({ sinkIn: 20 }), urgent({ nextIn: 20 }), urgent({}, { dead: true, revenge: 20 })]).toEqual([true, true, true]);
     expect([urgent({}), urgent({ sinkIn: 300 }), urgent({}, { boost: 20 }), urgent({}, { dead: true })]).toEqual([false, false, false, false]);
   });

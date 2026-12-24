@@ -131,20 +131,23 @@ export interface BoardRow {
   leader?: boolean;
 }
 
-/** Leaderboard panel with its top left corner at (x, y). Returns its height. */
+/** Leaderboard panel with its top left corner at (x, y). Returns its height. An empty `title` leaves out the title row. */
 export function hudBoard(ctx: Ctx, x: number, y: number, w: number, title: string, rows: readonly BoardRow[], compact = false): number {
   const rowH = compact ? 20 : 24;
   const size = compact ? 13 : 15;
-  const h = 26 + rows.length * rowH + 5;
+  const top = title ? 26 : 5;
+  const h = top + rows.length * rowH + 5;
   ctx.save();
   ctx.textBaseline = "middle";
   panel(ctx, x, y, w, h, 0.82);
   ctx.textAlign = "left";
-  ctx.font = font(11, 700);
-  ctx.fillStyle = HUD.dim;
-  ctx.fillText(title, x + 12, y + 15);
+  if (title) {
+    ctx.font = font(11, 700);
+    ctx.fillStyle = HUD.dim;
+    ctx.fillText(title, x + 12, y + 15);
+  }
   rows.forEach((r, i) => {
-    const cy = y + 26 + rowH * (i + 0.5);
+    const cy = y + top + rowH * (i + 0.5);
     if (r.me) {
       roundRect(ctx, x + 5, cy - rowH / 2 + 1, w - 10, rowH - 2, 6);
       ctx.fillStyle = "rgba(255,255,255,0.1)";
