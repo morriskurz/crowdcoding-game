@@ -6,5 +6,40 @@
     "A Heavy bomb is told apart from a normal bomb at a glance by a pulsing ring about 40 px wide around it, and a charging player shows that ring filling up",
     "Every player can do it, bots included: in a bot-filled match Heavy bombs appear regularly and bots mostly get away from their own"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A player who presses the bomb button and holds it for 1 s without moving gets a Heavy bomb: 2 cells more reach than their normal bomb and a 5 s fuse from that moment (test in rules.test.ts)",
+          "met": true,
+          "evidence": "rules.test.ts \"the button held for 1 s, standing still...\": range blastRange+2, fuse 75 ticks (5 s) from the switch, blast arms 4; 343 tests pass when run"
+        },
+        {
+          "text": "Moving, letting go or being knocked out before the second is over cancels the charge: the bomb stays a normal one with its 3 s fuse; a short tap still drops a normal bomb at once (tests)",
+          "met": true,
+          "evidence": "rules.test.ts heavy bombs: tests for a tap, letting go one tick early, movement input, shove and knockout all end with charge 0 and a normal bomb on its 45-tick fuse"
+        },
+        {
+          "text": "A Heavy bomb is told apart from a normal bomb at a glance by a pulsing ring about 40 px wide around it, and a charging player shows that ring filling up",
+          "met": true,
+          "evidence": "after/shot-2 and shot-3: pink ring with an owner-coloured band on each Heavy bomb, clearly unlike the plain black ones; after/shot-1: ring about 3/4 full around bot7. Diameter 40 px (+-3 px pulse) in config and assets.test.ts"
+        },
+        {
+          "text": "Every player can do it, bots included: in a bot-filled match Heavy bombs appear regularly and bots mostly get away from their own",
+          "met": true,
+          "evidence": "after/shot-2 shows five Heavy bombs, shot-3 four; the after clip has no bot dying to its own. rules.test.ts full rounds: heavy share asserted at 25-55 %, deaths after an own heavy below 15 % of heavies"
+        }
+      ],
+      "findings": [
+        "older: a name sits on the bomb its player just left for about 0.1-0.2 s before it fades (bot8 in after/shot-3; the before clip does the same around 6.3 s): placeName in assets.ts should hide a blocked name at once instead of fading it over a bomb",
+        "minor, not blocking: the bomb is drawn over the player who charges on it, so for that second only the name and the filling ring show who it is (bot7 in after/shot-1): drawBomb/drawPlayer in assets.ts could let the charging player show"
+      ],
+      "packagesTree": "268672d3748f8fa0a00d487567cd9b79b512c84d+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-24T21:46:40.895Z"
+    }
+  ]
 }
