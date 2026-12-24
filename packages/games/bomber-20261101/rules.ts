@@ -2,7 +2,7 @@
 // Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
 // A dropped bomb slides away in the direction its placer faces (their last movement input), one cell per second for
 // its whole fuse; a wall, brick, water, another bomb or a living player on the next cell stops it for good.
-// A bomb burns for 3 s (less late in a round, see fuse pressure), then blasts a cross that stops at pillars and breaks the first brick it meets.
+// A bomb burns for 3 s, then blasts a cross that stops at pillars and breaks the first brick it meets.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in a chain is
 // credited to the player whose bomb started it. Knocked-out players wait 3 s as ghosts, then respawn
 // with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
@@ -26,9 +26,6 @@
 // Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
 // Knockout streak: a credited knockout refills the scorer's bombs at once and adds a cell of blast range (up to 5).
 // The cells earned this way are lost on the scorer's own next knockout; range from pickups stays.
-//
-// Fuse pressure: from 90 s into a round every normal bomb has a 2 s fuse; every 20 s after that all blasts reach a
-// cell further and fuses lose another 0.25 s (at least 0.5 s stay). Bombs already lying follow; revenge bombs do not.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -160,9 +157,6 @@ export interface RoundData {
   speedIn: number; // ticks until the next speed pickup appears
   sunk: number; // rings of land sunk so far this round
   sinkIn: number; // ticks until the next ring sinks (0 once sinkMaxRings have sunk)
-  level: number; // fuse pressure level (0 = none yet, or outside play)
-  fuse: number; // ticks of fuse a normal bomb placed now gets
-  nextIn: number; // ticks until the level next rises (0 = never again, or outside play)
 }
 
 export const ROUND_ID = "round";
@@ -322,60 +316,18 @@ export function blastCells(d: BlastData): number[] {
   return out;
 }
 
-// --- fuse pressure ---------------------------------------------------------------------------------------
-
-const ROUND_TICKS = config.roundSeconds * config.tickHz;
-const PRESSURE_START = config.pressureStartSeconds * config.tickHz;
-const PRESSURE_STEP = config.pressureStepSeconds * config.tickHz;
-/** The level whose fuse is the shortest: nothing changes after it. */
-const PRESSURE_MAX_LEVEL = 1 + Math.ceil((config.pressureFuseSeconds - config.pressureFuseMinSeconds) / config.pressureFuseStepSeconds);
-
-/** Cells added to the blast range of every normal bomb at this level. */
-const pressureRange = (level: number) => Math.max(0, level - 1) * config.pressureRangeStep;
-
-/** Fuse pressure after this many ticks of play: the one source of RoundData.level, fuse and nextIn. */
-export function pressureAt(elapsedTicks: number): { level: number; fuse: number; rangeBonus: number; nextIn: number } {
-  if (elapsedTicks < PRESSURE_START) return { level: 0, fuse: BOMB_TYPES[0].fuse, rangeBonus: 0, nextIn: PRESSURE_START - elapsedTicks };
-  const since = elapsedTicks - PRESSURE_START;
-  const level = Math.min(PRESSURE_MAX_LEVEL, 1 + Math.floor(since / PRESSURE_STEP));
-  const secs = Math.max(config.pressureFuseMinSeconds, config.pressureFuseSeconds - (level - 1) * config.pressureFuseStepSeconds);
-  return {
-    level,
-    fuse: Math.round(secs * config.tickHz),
-    rangeBonus: pressureRange(level),
-    nextIn: level < PRESSURE_MAX_LEVEL ? PRESSURE_STEP - (since % PRESSURE_STEP) : 0,
-  };
-}
-
-/** Updates the round's pressure; when the level rises, normal bombs on the field get the shorter fuse and longer range. */
-function tickPressure(w: World, r: RoundData): void {
-  const { level, fuse, rangeBonus, nextIn } = pressureAt(ROUND_TICKS - r.ticksLeft);
-  if (level > r.level) {
-    const grow = rangeBonus - pressureRange(r.level);
-    for (const { data: b } of bodies<BombData>(w, "bomb")) {
-      if (b.type === REVENGE_BOMB) continue;
-      b.range += grow;
-      if (b.fuse > fuse) b.fuse = b.fuseMax = fuse;
-    }
-  }
-  r.level = level;
-  r.fuse = fuse;
-  r.nextIn = nextIn;
-}
-
 // --- round -----------------------------------------------------------------------------------------------
 
 function round(w: World): Entity<RoundData> {
   let r = get<RoundData>(w, ROUND_ID);
   if (!r) {
-    const { level, fuse, nextIn } = pressureAt(0);
     r = spawn<RoundData>(w, {
       id: ROUND_ID,
       kind: "round",
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: config.sinkEveryTicks, level, fuse, nextIn },
+      data: { phase: "play", ticksLeft: config.roundSeconds * config.tickHz, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: config.sinkEveryTicks },
     });
   }
   return r;
@@ -461,13 +413,11 @@ function startRound(w: World, r: Entity<RoundData>): void {
   clearKind(w, "pickup");
   r.data.tiles = buildTiles(w);
   r.data.phase = "play";
-  r.data.ticksLeft = ROUND_TICKS;
+  r.data.ticksLeft = config.roundSeconds * config.tickHz;
   r.data.winner = "";
   r.data.speedIn = config.speedPickupFirstTicks;
   r.data.sunk = 0;
   r.data.sinkIn = config.sinkEveryTicks;
-  r.data.level = 0; // the bombs are gone: nothing to adjust
-  tickPressure(w, r.data);
   r.data.round++;
   for (const p of bodies<PlayerData>(w, "player")) {
     const d = p.data;
@@ -504,9 +454,6 @@ function endRound(w: World, r: Entity<RoundData>): void {
   r.data.winner = best ? best.id : "";
   r.data.phase = "results";
   r.data.ticksLeft = config.resultsSeconds * config.tickHz;
-  r.data.level = 0;
-  r.data.fuse = pressureAt(0).fuse;
-  r.data.nextIn = 0;
   for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; }
 }
 
@@ -618,20 +565,17 @@ function liveBombs(w: World, owner: string): number {
   return n;
 }
 
-function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
+function dropBomb(w: World, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
   const cx = cellOf(p.x), cy = cellOf(p.y);
   const i = idx(cx, cy);
   if (bombs.has(i) || liveBombs(w, p.id) >= p.data.bombs) return;
   const type = BOMB_TYPES.find((t) => t.name === p.data.bomb) ?? BOMB_TYPES[0];
-  const fuse = r.level > 0 ? r.fuse : type.fuse;
-  // The pressure bonus may exceed maxBlastRange on purpose, and never touches the player's own range.
-  const range = p.data.range + type.rangeBonus + pressureRange(r.level);
   const b = spawn<BombData>(w, {
     kind: "bomb",
     x: centre(cx),
     y: centre(cy),
     r: C * 0.38,
-    data: { owner: p.id, rootOwner: p.id, fuse, fuseMax: fuse, range, type: type.name, cx, cy, dx: p.data.fx, dy: p.data.fy, slide: config.bombSlideTicks },
+    data: { owner: p.id, rootOwner: p.id, fuse: type.fuse, fuseMax: type.fuse, range: p.data.range + type.rangeBonus, type: type.name, cx, cy, dx: p.data.fx, dy: p.data.fy, slide: config.bombSlideTicks },
   });
   bombs.set(i, b);
 }
@@ -1064,10 +1008,7 @@ function botInput(w: World, id: string, n: number): Input {
     rivalCells.add(idx(cellOf(p.x), cellOf(p.y)));
     if (p.data.protect <= 0) targets.add(idx(cellOf(p.x), cellOf(p.y)));
   }
-  const steps = stepsLeft(config.bombSlideTicks, r.fuse);
-  const range = me.data.range + pressureRange(r.level); // reach of a bomb dropped now
-  // Cells the bot can walk before that bomb goes off (it only has to cross the last cell's edge), at most 4.
-  const run = Math.min(4, Math.floor((r.fuse * speedOf(me.data)) / C + 0.5));
+  const steps = stepsLeft(config.bombSlideTicks, config.fuseTicks);
   const open = (x: number, y: number) => tileAt(r, x, y) === "." && !bombs.has(idx(x, y));
 
   /** A bomb dropped on cell i facing (dx, dy) hits a brick or rival from where it ends up. */
@@ -1076,15 +1017,15 @@ function botInput(w: World, id: string, n: number): Input {
     const end = path[path.length - 1];
     const cx = end % COLS, cy = Math.floor(end / COLS);
     for (const [ex, ey] of DIRS) { const t = tileAt(r, cx + ex, cy + ey); if (burnable(t) && t !== ".") return true; }
-    return crossCells(r, cx, cy, range).some((c) => targets.has(c));
+    return crossCells(r, cx, cy, me.data.range).some((c) => targets.has(c));
   };
 
-  /** After that drop a safe cell lies within `run` steps, wherever the bomb stops and without walking after it. */
+  /** After that drop a safe cell lies within 4 steps, wherever the bomb stops and without walking after it. */
   const escapes = (i: number, dx: number, dy: number): boolean => {
     const path = slidePath(i % COLS, Math.floor(i / COLS), dx, dy, steps, open);
-    const after = pathCross(r, path, range);
+    const after = pathCross(r, path, me.data.range);
     const { dist } = bfs(i, (c) => walkable(c) && !path.includes(c));
-    for (let c = 0; c < dist.length; c++) if (dist[c] > 0 && dist[c] <= run && !danger.has(c) && !after.has(c)) return true;
+    for (let c = 0; c < dist.length; c++) if (dist[c] > 0 && dist[c] <= 4 && !danger.has(c) && !after.has(c)) return true;
     return false;
   };
 
@@ -1235,7 +1176,7 @@ export const rules: GameRules = {
       movePlayer(r, bombs, p, inp);
       if (d.boost > 0) d.boost--; // after the move: a pickup gives exactly speedBoostTicks fast moves
       const action = inp?.action ?? false;
-      if (action && !d.held) dropBomb(w, r, bombs, p);
+      if (action && !d.held) dropBomb(w, bombs, p);
       d.held = action;
       const cx = cellOf(p.x), cy = cellOf(p.y);
       for (const k of bodies<PickupData>(w, "pickup")) {
@@ -1260,6 +1201,5 @@ export const rules: GameRules = {
     tickLeader(w); // after every knockout of this tick
     tickSpeedPickup(w, r);
     if (--r.ticksLeft <= 0) endRound(w, re);
-    else tickPressure(w, r); // last: bombs dropped this tick are cut too, and the client sees matching counters
   },
 };

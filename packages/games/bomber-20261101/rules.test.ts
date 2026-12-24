@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SPEED_PICKUP, TORCH_PICKUP,
-  REVENGE_BOMB, SHOVE_TICKS, WATER, bombPath, crossCells, dangerCells, ringOf, warnedRing, pressureAt,
+  REVENGE_BOMB, SHOVE_TICKS, WATER, bombPath, crossCells, dangerCells, ringOf, warnedRing,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -1445,118 +1445,6 @@ describe("round loop", () => {
     expect(pl(w, "a").data.ko).toBe(0);
     expect(rd(w).tiles).not.toBe(before);
     expect(rd(w).ticksLeft).toBe(180 * config.tickHz);
-  });
-});
-
-describe("fuse pressure", () => {
-  const hz = config.tickHz;
-  const normal = (w: World) => bombs(w).filter((b) => b.data.type !== REVENGE_BOMB);
-
-  /** Ends the next tick at this many seconds into the round. */
-  function tickTo(w: World, secs: number, inputs: Record<string, Input> = {}): void {
-    rd(w).ticksLeft = (config.roundSeconds - secs) * hz + 1;
-    tick(w, inputs);
-  }
-
-  it("pressureAt: shorter fuses from 90 s, longer range every 20 s after, down to the floor", () => {
-    expect(pressureAt(0)).toEqual({ level: 0, fuse: 45, rangeBonus: 0, nextIn: 90 * hz });
-    expect(pressureAt(90 * hz - 1)).toEqual({ level: 0, fuse: 45, rangeBonus: 0, nextIn: 1 });
-    expect(pressureAt(90 * hz)).toEqual({ level: 1, fuse: 30, rangeBonus: 0, nextIn: 20 * hz });
-    expect(pressureAt(110 * hz - 1)).toEqual({ level: 1, fuse: 30, rangeBonus: 0, nextIn: 1 });
-    expect(pressureAt(110 * hz)).toEqual({ level: 2, fuse: 26, rangeBonus: 1, nextIn: 20 * hz });
-    expect(pressureAt(130 * hz)).toEqual({ level: 3, fuse: 23, rangeBonus: 2, nextIn: 20 * hz });
-    expect(pressureAt(150 * hz)).toMatchObject({ level: 4, fuse: 19 });
-    expect(pressureAt(170 * hz)).toMatchObject({ level: 5, fuse: 15 });
-    expect(pressureAt(1e6)).toMatchObject({ fuse: Math.round(0.5 * hz), nextIn: 0 });
-  });
-
-  it("the round entity follows pressureAt on every tick of play and shows none in the results", () => {
-    const w = arena({ a: [7, 5] });
-    const shown = () => ({ level: rd(w).level, fuse: rd(w).fuse, nextIn: rd(w).nextIn });
-    for (let t = 0; t < config.roundSeconds * hz; t++) {
-      const { level, fuse, nextIn } = pressureAt(t);
-      expect(shown()).toEqual({ level, fuse, nextIn });
-      tick(w);
-    }
-    expect(rd(w).phase).toBe("results");
-    expect(shown()).toEqual({ level: 0, fuse: config.fuseTicks, nextIn: 0 });
-  });
-
-  it("at 90 s a lying bomb is cut to 2 s and new ones start with 2 s, at the same range", () => {
-    const w = arena({ a: [1, 1], b: [9, 9], c: [1, 9] });
-    noSink(w);
-    tickTo(w, 89, { a: bomb, b: bomb });
-    expect(normal(w).map((b) => [b.data.fuse, b.data.fuseMax])).toEqual([[45, 45], [45, 45]]);
-    normal(w)[1].data.fuse = 12; // shorter than the new fuse already: never lengthened
-    tickTo(w, 90);
-    expect(normal(w).map((b) => [b.data.fuse, b.data.fuseMax, b.data.range])).toEqual([[30, 30, config.blastRange], [11, 45, config.blastRange]]);
-    tick(w, { c: bomb });
-    expect(normal(w)[2].data).toMatchObject({ owner: "c", fuse: 30, fuseMax: 30, range: config.blastRange });
-    tick(w, {}, 28);
-    expect(normal(w).map((b) => b.data.owner)).toEqual(["a", "c"]);
-    tick(w);
-    expect(normal(w).map((b) => b.data.owner)).toEqual(["c"]); // 30 ticks after the cut
-  });
-
-  it("at 110 s lying and new bombs reach a cell further, past maxBlastRange too; the player's range stays", () => {
-    const w = arena({ a: [1, 1], b: [9, 9] });
-    noSink(w);
-    pl(w, "b").data.range = config.maxBlastRange;
-    tickTo(w, 109, { a: bomb });
-    expect(normal(w)[0].data).toMatchObject({ fuse: 30, range: config.blastRange });
-    tickTo(w, 110);
-    expect(normal(w)[0].data).toMatchObject({ fuse: 26, fuseMax: 26, range: config.blastRange + 1 });
-    tick(w, { b: bomb });
-    expect(normal(w)[1].data).toMatchObject({ fuse: 26, fuseMax: 26, range: config.maxBlastRange + 1 });
-    expect(pl(w, "b").data.range).toBe(config.maxBlastRange);
-    expect(normal(w)[0].data.range).toBe(config.blastRange + 1); // once per step, not per tick
-  });
-
-  it("revenge bombs keep their own fuse and range", () => {
-    const w = arena({ a: [1, 1], g: [5, 5] });
-    noSink(w);
-    tickTo(w, 129);
-    Object.assign(pl(w, "g").data, { dead: true, respawn: 40, revenge: 40 });
-    tick(w, { g: bomb, a: bomb });
-    const revenge = bombs(w).find((b) => b.data.type === REVENGE_BOMB)!.data;
-    expect(revenge).toMatchObject({ fuse: config.revengeFuseTicks, fuseMax: config.revengeFuseTicks, range: config.revengeRange });
-    revenge.fuse = revenge.fuseMax = 40; // longer than the next level's fuse: still not cut
-    tickTo(w, 130);
-    expect(revenge).toMatchObject({ fuse: 39, fuseMax: 40, range: config.revengeRange });
-    expect(normal(w)[0].data).toMatchObject({ fuse: 23, range: config.blastRange + 2 });
-  });
-
-  it("a new round starts with the normal fuse and range", () => {
-    const w = arena({ a: [1, 1] });
-    tickTo(w, 150);
-    expect(rd(w).level).toBe(4);
-    rd(w).ticksLeft = 1;
-    tick(w, {}, 1 + config.resultsSeconds * hz);
-    expect(rd(w)).toMatchObject({ phase: "play", round: 2, level: 0, fuse: 45, nextIn: 90 * hz });
-    tick(w, { a: bomb });
-    expect(normal(w)[0].data).toMatchObject({ fuse: 45, fuseMax: 45, range: config.blastRange });
-  });
-
-  it("a bot counts on the longer blast and the shorter fuse of its next bomb", () => {
-    const presses = (secs: number, v: [number, number], shut: Array<[number, number]> = []): boolean => {
-      const w = arena({ bot: [5, 5], v });
-      noSink(w);
-      for (const [x, y] of shut) setTile(w, x, y, "#");
-      tickTo(w, secs);
-      Object.assign(pl(w, "bot").data, { fx: 0, fy: -1 });
-      for (let t = 0; t < 7; t++) {
-        w.tick = 700 + t;
-        if (rules.bot!(w, "bot", 0).action) return true;
-      }
-      return false;
-    };
-    // A wall above keeps the bomb at (5,5): a rival 4 cells away is in reach with 2 extra cells only.
-    expect(presses(80, [9, 5], [[5, 4]])).toBe(false);
-    expect(presses(130, [9, 5], [[5, 4]])).toBe(true);
-    // The only way out is the corner (7,6), 3 steps away: too far for the 1 s fuse at 170 s.
-    const lane: Array<[number, number]> = [[5, 4], [5, 6], [4, 5], [8, 5], [7, 4]];
-    expect(presses(80, [7, 5], lane)).toBe(true);
-    expect(presses(170, [7, 5], lane)).toBe(false);
   });
 });
 

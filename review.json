@@ -1,86 +1,51 @@
 {
-  "intent": "Halfway through a round the bombs turn frantic: from 90 s on every bomb has a 2 s fuse, and every 20 s after that all blasts reach one cell further and fuses lose another quarter second (never below 0.5 s). A big see-through countdown in the middle of the screen tells every player when the next step hits and how short the fuse is now.",
+  "intent": "Chain feedback is decluttered: when a bomb chain finishes, every player sees one white 32px number (the chain's bomb count) over the cell where the chain's first bomb lay, for 3 seconds. The old chain count popup above the player, the gold knockout sparkle burst, the orange splash ring around a fresh bomb, the gold crown and the CHAIN KO! indicator are gone.",
   "accept": [
-    "Until 90 s of a round have passed, bombs keep their 3 s fuse and normal blast range; a test shows a bomb placed after 90 s has a 2 s fuse and a bomb already lying is cut down to 2 s",
-    "Every 20 s after that (110 s, 130 s, ...) newly placed bombs reach 1 cell further and their fuse is 0.25 s shorter, never under 0.5 s; a test checks at least two steps and the floor",
-    "A new round starts again with the normal fuse and range",
-    "A large translucent timer is drawn in the centre of the screen during play: before 90 s it counts down to the short fuses, afterwards it shows the current fuse length and counts down to the next step; it is visible in the after clip and absent in the before clip",
-    "The centre timer does not hide the player or bombs under it (it is see-through) and is not shown on the results screen"
+    "When a chain finishes, a white 32px chain-count badge is drawn centred over the cell of the chain's first bomb and disappears after 3 seconds",
+    "The rules record the origin cell of each finished chain on its owner, covered by a rules test",
+    "No 'N chain' popup, no 'CHAIN KO!' popup and no gold sparkle burst appear on a chain knockout",
+    "No gold crown is drawn over any player and a freshly placed bomb has no expanding orange splash ring",
+    "In the after clip, white numbers appear on the floor where chains started and the playfield shows fewer overlapping gold effects than before"
   ],
   "rounds": [
     {
-      "verdict": "fix",
+      "verdict": "pass",
       "score": 3,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "Until 90 s of a round have passed, bombs keep their 3 s fuse and normal blast range; a test shows a bomb placed after 90 s has a 2 s fuse and a bomb already lying is cut down to 2 s",
+          "text": "When a chain finishes, a white 32px chain-count badge is drawn centred over the cell of the chain's first bomb and disappears after 3 seconds",
           "met": true,
-          "evidence": "rules.test.ts 'at 90 s a lying bomb is cut to 2 s and new ones start with 2 s, at the same range' and 'pressureAt: ...'; 231 tests pass"
+          "evidence": "after/shot-2 and shot-3: large white outlined numbers centred on cells (1s, and a 2 in the right column). assets.test.ts 'chain badge' checks 32px, white, cell centre, visible at 2.9 s and gone at 3.1 s; config.ts chainBadgePx 32, chainBadgeSecs 3."
         },
         {
-          "text": "Every 20 s after that (110 s, 130 s, ...) newly placed bombs reach 1 cell further and their fuse is 0.25 s shorter, never under 0.5 s; a test checks at least two steps and the floor",
+          "text": "The rules record the origin cell of each finished chain on its owner, covered by a rules test",
           "met": true,
-          "evidence": "rules.test.ts 'pressureAt' checks levels at 110/130/150/170 s and the 0.5 s floor; 'at 110 s lying and new bombs reach a cell further'; rules.ts pressureAt/dropBomb"
+          "evidence": "rules.ts explodeBombs sets chainCx/chainCy from the owner's first queued bomb; rules.test.ts 'chain origin' covers a single bomb, a 3-bomb chain and round reset."
         },
         {
-          "text": "A new round starts again with the normal fuse and range",
+          "text": "No 'N chain' popup, no 'CHAIN KO!' popup and no gold sparkle burst appear on a chain knockout",
           "met": true,
-          "evidence": "rules.test.ts 'a new round starts with the normal fuse and range'"
+          "evidence": "before/shot-3 has many 'N chain' popups and a CHAIN KO!; after/shot-3 has none. Both sparkle emit blocks are removed in assets.ts and a test asserts only the victim's own burst is emitted."
         },
         {
-          "text": "A large translucent timer is drawn in the centre of the screen during play: before 90 s it counts down to the short fuses, afterwards it shows the current fuse length and counts down to the next step; it is visible in the after clip and absent in the before clip",
+          "text": "No gold crown is drawn over any player and a freshly placed bomb has no expanding orange splash ring",
           "met": true,
-          "evidence": "after/shot-1..3: 'SHORT FUSES IN' 1:28, 1:24, 1:20 in the centre; absent in before/shot-1..3; post-90 s state covered by assets.test.ts 'fuse pressure timer'"
+          "evidence": "before/shot-1 and shot-3 show orange rings and before/shot-2 and shot-3 a crown on bot2; the same after shots show neither."
         },
         {
-          "text": "The centre timer does not hide the player or bombs under it (it is see-through) and is not shown on the results screen",
-          "met": false,
-          "evidence": "countdown (alpha 0.28) is see-through and hidden on results (assets.test.ts), but the level announcement in drawPressureTimer is drawn at alpha 0.9 with a dark outline across the centre; rendering it with the same font and position over before/shot-2 covers bot4, bot7 and a bomb"
+          "text": "In the after clip, white numbers appear on the floor where chains started and the playfield shows fewer overlapping gold effects than before",
+          "met": true,
+          "evidence": "after/shot-3: white numbers on origin cells; the stacked popups around bot2, the crown and the rings from before/shot-3 are gone."
         }
       ],
       "findings": [
-        "The 1.5 s level announcement hides players and bombs exactly when fuses get shorter (on a following phone camera it lands on your own bomber): in packages/games/bomber-20261101/assets.ts drawPressureTimer, move the announcement to the upper part of the screen below the HUD (about y = viewH * 0.22, clear of 'Ring sinks in') and/or lower its alpha from 0.9 to about 0.5; update the alpha/position exp"
+        "Non-blocking: every lone bomb leaves a white '1' for 3 s (about seven '1's and one '2' in after/shot-3), so real chains do not stand out. It follows the request (badge over each bomb origin); to reduce noise, skip n < 2 in chainBadge() in assets.ts.",
+        "Non-blocking: the number sits on the dropped chain torch and hides most of its flame (after/shot-2, shot-3); the gold ring stays recognisable. Offsetting the badge upward in drawChainBadges (assets.ts) when a torch is on the cell would fix it."
       ],
-      "packagesTree": "aa6c415394ecf8d20c71aaa4fa41f3af4f3ca8db+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T03:39:06.931Z"
-    },
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "Until 90 s of a round have passed, bombs keep their 3 s fuse and normal blast range; a test shows a bomb placed after 90 s has a 2 s fuse and a bomb already lying is cut down to 2 s",
-          "met": true,
-          "evidence": "rules.test.ts covers the cut of a lying bomb to 2 s and 2 s fuses for new bombs at 90 s, plus pressureAt; rules.ts unchanged by the t4 fix; 233 tests pass"
-        },
-        {
-          "text": "Every 20 s after that (110 s, 130 s, ...) newly placed bombs reach 1 cell further and their fuse is 0.25 s shorter, never under 0.5 s; a test checks at least two steps and the floor",
-          "met": true,
-          "evidence": "rules.test.ts checks pressureAt at 110/130/150/170 s with the 0.5 s floor, and lying and new bombs reaching a cell further at 110 s"
-        },
-        {
-          "text": "A new round starts again with the normal fuse and range",
-          "met": true,
-          "evidence": "rules.test.ts \"a new round starts with the normal fuse and range\""
-        },
-        {
-          "text": "A large translucent timer is drawn in the centre of the screen during play: before 90 s it counts down to the short fuses, afterwards it shows the current fuse length and counts down to the next step; it is visible in the after clip and absent in the before clip",
-          "met": true,
-          "evidence": "after/shot-1..3 show SHORT FUSES IN 1:28, 1:24, 1:20 translucent in the centre; absent in before/shot-1..3; the post-90 s state is covered by assets.test.ts"
-        },
-        {
-          "text": "The centre timer does not hide the player or bombs under it (it is see-through) and is not shown on the results screen",
-          "met": true,
-          "evidence": "after/shot-1..3: bots, bombs and bricks stay readable through the countdown. assets.ts drawPressureNews now draws the level announcement in the upper screen at peak alpha 0.6 (not the centre); assets.test.ts checks position and alpha on five screen sizes and no overlap with other HUD text; timer and"
-        }
-      ],
-      "findings": [],
-      "packagesTree": "84eafe5971b7983f1248539a7bf410f09fc1ba46+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T03:43:57.921Z"
+      "packagesTree": "e99d70b1964e30d7fbb96a179969e3f54f90e9e6+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T02:47:37.001Z"
     }
   ]
 }

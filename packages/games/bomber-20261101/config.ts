@@ -86,17 +86,6 @@ export const config = {
   sinkMaxRings: 3, // rings that can sink per round (a 7 x 5 core island always remains)
   shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away
 
-  // Fuse pressure
-  pressureStartSeconds: 90, // seconds into a round when fuse pressure starts (level 1)
-  pressureStepSeconds: 20, // every this many seconds after the start the level rises by 1
-  pressureFuseSeconds: 2, // fuse of every bomb at level 1
-  pressureFuseStepSeconds: 0.25, // fuse lost per further level
-  pressureFuseMinSeconds: 0.5, // fuse never gets shorter than this
-  pressureRangeStep: 1, // extra blast cells per level above 1 (level 1 adds none)
-  pressureTimerPx: 96, // font size of the centre-screen timer digits
-  pressureTimerAlpha: 0.28, // opacity of the centre-screen timer (see-through so play stays visible)
-  pressureFlashSeconds: 1.5, // how long the centre timer shows the "new level" announcement at full opacity
-
   // Round loop
   roundSeconds: 180,
   resultsSeconds: 5,
