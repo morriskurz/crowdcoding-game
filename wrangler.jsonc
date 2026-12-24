@@ -4,8 +4,9 @@
   "name": "tcg-live",
   "main": "apps/server/src/worker.ts",
   "compatibility_date": "2026-08-01",
-  // Stream overlay (ops repo apps/overlay, served locally) may embed the host and game pages.
-  "vars": { "BUILD_VERSION": "v1", "FRAME_ANCESTORS": "http://127.0.0.1:5200 http://localhost:5200 https://html-classic.itch.zone https://creativecodecampus.itch.io https://itch.io" },
+  // Stream overlay (ops repo apps/overlay, served locally) may embed the host and game pages,
+  // and so may itch.io and the game directories that list us (they frame /?embed=1).
+  "vars": { "BUILD_VERSION": "v1", "FRAME_ANCESTORS": "http://127.0.0.1:5200 http://localhost:5200 https://html-classic.itch.zone https://creativecodecampus.itch.io https://itch.io https://vibegamer.games https://rando.gg https://playvibegamer.com" },
   // Worker runs first so it can add CORS headers for the opaque-origin game iframe (spec §3/§4).
   "assets": { "directory": "./apps/client/dist", "binding": "ASSETS", "run_worker_first": true },
   // Idle bots are named after the chat's top suggesters: tcg-bot's GET /leaderboard (ops repo apps/bot).
