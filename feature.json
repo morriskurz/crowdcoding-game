@@ -1,9 +1,9 @@
 {
-  "id": "60",
-  "spec": "Remove the 15s chain-count halving and the Chain Beacon blast bonus. Keep one 32px chain badge that counts every knockout and persists until round end, shown to all players.",
+  "id": "61",
+  "spec": "Chain knockouts bank only after 8s alive; if you die sooner, your killer inherits half (rounded up). The badge pulses while pending.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/60-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T20:20:09.315Z"
+  "branch": "f/61-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T20:46:14.495Z"
 }

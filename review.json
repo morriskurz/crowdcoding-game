@@ -1,51 +1,10 @@
 {
-  "intent": "Chains become simple: every knockout you score adds 1 to your chain, and nothing takes it away until the round ends, not even being knocked out as the leader. One 32 px badge shows that number to everybody from the start of the round. The golden tile (chain beacon) with its longer blasts, doubled chain bombs and detonation is gone. (The 15 s halving was already removed earlier; nothing of it comes back.)",
+  "intent": "Knockouts no longer count at once: they wait in a pot that is banked as points and KO chain only when the player stays alive for 8 s after their latest knockout. Whoever is knocked out before that loses the pot, and the rival who did it takes half of it (rounded up) into their own pot, so a player on a run has something to protect and is worth hunting.",
   "accept": [
-    "Every credited knockout (blast, shove into the sea, spilled or revenge bomb) raises the scorer's badge number by exactly 1; bombs that hit nobody do not",
-    "The number never drops within a round, also not when the leader is knocked out; only a new round resets it (rules test)",
-    "The chain leader is the player with the most knockouts, and the bounty for knocking them out still pays",
-    "During play every player sees one 32 px badge with their own count, starting at 0; spectators see the leader's. No second chain display: no CHAIN xN text, no pale scoreboard rings",
-    "No golden tile ever appears: its bonus, detonation, rays, warning, sounds, config values and tests are gone and nothing replaces them"
+    "A knockout goes into the scorer's pending pot; score and KO chain rise by the whole pot once the scorer has been alive for 8 s after their latest knockout (or is alive when the round ends), proven by tests",
+    "A player knocked out with a pending pot loses it: the killer's pot grows by 1 for the knockout plus half of the victim's pot rounded up; without a killer (sea, crater, own bomb) nobody gets it; banked points are never lost, proven by tests",
+    "The KO chain badge in the HUD pulses while knockouts are pending and says how many, and is still when nothing is pending",
+    "On the field a player carrying pending knockouts is recognisable by a pulsing gold glow, without any new floating text or countdown on the field"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 3,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "Every credited knockout (blast, shove into the sea, spilled or revenge bomb) raises the scorer's badge number by exactly 1; bombs that hit nobody do not",
-          "met": true,
-          "evidence": "after/shot-2: bot11 has 1 point and badge 1 (before/shot-2: badge 2 for the same single point). Before clip at 2:56 gave bot4 a chain of 1 with 0 points; the after clip does not. Passing rules tests: 'blast, shove into the sea, spilled bomb and revenge bomb: each knockout counts exactly 1' and 'a ch"
-        },
-        {
-          "text": "The number never drops within a round, also not when the leader is knocked out; only a new round resets it (rules test)",
-          "met": true,
-          "evidence": "Passing rules tests: 'over whole rounds ko rises by exactly the knockouts credited and never drops; a new round starts it at 0' (requires a leader who was knocked out and still leads) and 'knocked out by a rival, by themselves or by the sea, the leader keeps knockouts and lead'."
-        },
-        {
-          "text": "The chain leader is the player with the most knockouts, and the bounty for knocking them out still pays",
-          "met": true,
-          "evidence": "after/shot-2 and shot-3: bot11, the only scorer, wears the red ring. Passing rules tests: 'at most one leader at any tick, always with the most knockouts' and 'knocking out the same leader twice pays the bounty twice' (scores 6, 7, 13)."
-        },
-        {
-          "text": "During play every player sees one 32 px badge with their own count, starting at 0; spectators see the leader's. No second chain display: no CHAIN xN text, no pale scoreboard rings",
-          "met": true,
-          "evidence": "Rendered the client with a bot as the local player: '0 Your KO chain' at 3:00 on 1280x720 and at 2:58 on 390x844, nothing overlapping it. Spectator: after/shot-2 '1 bot11 KO chain'. config.chainBadgePx is 32. The CHAIN xN text is gone from assets.ts; after/shot-3 has only the leader's red dot ring, "
-        },
-        {
-          "text": "No golden tile ever appears: its bonus, detonation, rays, warning, sounds, config values and tests are gone and nothing replaces them",
-          "met": true,
-          "evidence": "Golden tile in before/shot-2 and its gold burst in before/shot-3; neither in the after shots or the sampled after clip. No golden/beacon code or config left in the game directory. Passing rules test: 'over a whole bot round nothing exists but players, bombs, blasts, pickups and the round'."
-        }
-      ],
-      "findings": [
-        "older: name labels of players close together stack over bricks and over each other's bodies, so it is unclear whose they are (bot3 above bot0 in shot-2 and shot-3, before and after): name placement (placeText/nameStyle) in assets.ts",
-        "older: the floating text 'SPILL +1' covers the shield pickup under it at about 2:55, in both clips: event text placement (offerText/placeText) in assets.ts should avoid pickups"
-      ],
-      "packagesTree": "c85a238abd9426264b0e2b82d048cafc86313284+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-24T20:19:13.906Z"
-    }
-  ]
+  "rounds": []
 }
