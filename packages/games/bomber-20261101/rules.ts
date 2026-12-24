@@ -1,8 +1,12 @@
 // Agent-editable rules. Pure functions only. See guard script for banned APIs.
 // Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
-// A dropped bomb lies still on the tile where it was placed and blasts exactly 3 s later, whenever in the round and
-// whoever dropped it: a cross that stops at pillars and breaks the first brick it meets. Nothing moves a bomb. It
-// blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
+// A dropped bomb lies still on the tile where it was placed and blasts exactly 3 s later (a Heavy bomb later, see below),
+// whenever in the round and whoever dropped it: a cross that stops at pillars and breaks the first brick it meets. Nothing
+// moves a bomb. It blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
+// Heavy bomb: whoever keeps the button held after a drop and stands still on that bomb for 1 s makes it heavy: 2 cells more
+// reach, and it blasts 5 s after that moment instead. Letting go, any movement input, a shove or a knockout ends the
+// charge until a new press drops a bomb, and the bomb stays a normal one on its own fuse. In all else a heavy bomb counts
+// as the normal bomb it was. Bots charge some of theirs, where they can get out of the longer reach.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in one is
 // credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part.
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
@@ -80,6 +84,7 @@ export interface PlayerData {
   extraIn: number; // ticks until the extra bomb is earned (0 = no countdown running)
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (a bomb needs a fresh press)
+  charge: number; // ticks the button has been held for a Heavy bomb, the tick of the drop included (0 = not charging)
   killer: string; // who knocked this player out last ("" = nobody / self)
   home: number; // cell index of the last (re)spawn
   born: number; // tick of the last (re)spawn
@@ -123,6 +128,9 @@ export const SPEED_PICKUP = "speed";
 export const SHIELD_PICKUP = "shield";
 
 export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config.fuseTicks, rangeBonus: 0 }];
+
+/** A normal bomb its owner charged. Not in BOMB_TYPES: it is always dropped as a normal one first. */
+export const HEAVY_BOMB = "heavy";
 
 /** Dropped by a ghost. Not in BOMB_TYPES, so no living player ever holds it. */
 export const REVENGE_BOMB = "revenge";
@@ -309,11 +317,12 @@ export function crossCells(r: RoundData, cx: number, cy: number, range: number):
 /**
  * Ticks until each cell burns, sinks or falls in, as things stand now (0 = burning, Infinity = safe). A bomb in reach of an
  * earlier one goes off along with it; that is the only way the reactor does, while a spilled bomb waits for its own fuse.
+ * `without`: id of a bomb to leave out.
  */
-function burnTimes(w: World, r: RoundData): Float64Array {
+function burnTimes(w: World, r: RoundData, without = ""): Float64Array {
   const times = new Float64Array(COLS * ROWS).fill(Infinity);
   for (const b of bodies<BlastData>(w, "blast")) for (const i of blastCells(b.data)) times[i] = 0;
-  const left = bodies<BombData>(w, "bomb").map((b) => b.data);
+  const left = bodies<BombData>(w, "bomb").filter((b) => b.id !== without).map((b) => b.data);
   const due = (b: BombData) => {
     if (b.type === SPILL_BOMB) return b.fuse;
     return Math.min(b.type === REACTOR_BOMB ? Infinity : b.fuse, times[idx(b.cx, b.cy)]);
@@ -486,6 +495,7 @@ function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
   p.vx = 0;
   p.vy = 0;
   if (p.data.dead) p.data.held = false; // a button held through the respawn drops a bomb on the next tick
+  p.data.charge = 0;
   p.data.dead = false;
   p.data.drowned = false;
   p.data.respawn = 0;
@@ -559,7 +569,7 @@ function endRound(w: World, r: Entity<RoundData>): void {
   r.data.craterIn = 0;
   r.data.crater = -1;
   r.data.reactorIn = 0; // cleared with the bombs; the next one comes with the new round
-  for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; }
+  for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; p.data.charge = 0; }
 }
 
 // --- movement --------------------------------------------------------------------------------------------
@@ -596,12 +606,17 @@ function slide(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<Pla
   return used + Math.abs(next - pos);
 }
 
+/** The direction a movement input asks for, per axis -1, 0 or 1 (0 inside the stick's dead zone). */
+function stick(inp: Input | undefined): [number, number] {
+  const axis = (v: number) => (Math.abs(v) > config.stickDeadZone ? Math.sign(v) : 0);
+  return [axis(inp?.dx ?? 0), axis(inp?.dy ?? 0)];
+}
+
 /** Moves a living player by their input and turns them that way. */
 function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, inp: Input | undefined): void {
   const x0 = p.x, y0 = p.y;
   const dx = inp?.dx ?? 0, dy = inp?.dy ?? 0;
-  const sx = Math.abs(dx) > config.stickDeadZone ? Math.sign(dx) : 0;
-  const sy = Math.abs(dy) > config.stickDeadZone ? Math.sign(dy) : 0;
+  const [sx, sy] = stick(inp);
   if (sx || sy) {
     const speed = speedOf(p.data);
     const horizontalFirst = sx !== 0 && (sy === 0 || Math.abs(dx) >= Math.abs(dy));
@@ -623,10 +638,10 @@ function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entit
 /** A ghost drifts over walls, bricks, bombs, craters and water; only the arena's edge stops it. */
 function moveGhost(p: Entity<PlayerData>, inp: Input | undefined): void {
   const x0 = p.x, y0 = p.y;
-  const axis = (v: number) => (Math.abs(v) > config.stickDeadZone ? Math.sign(v) * config.ghostSpeed : 0);
+  const [sx, sy] = stick(inp);
   const clamp = (v: number, size: number) => Math.min(size - config.playerR, Math.max(config.playerR, v));
-  p.x = clamp(x0 + axis(inp?.dx ?? 0), ARENA.w);
-  p.y = clamp(y0 + axis(inp?.dy ?? 0), ARENA.h);
+  p.x = clamp(x0 + sx * config.ghostSpeed, ARENA.w);
+  p.y = clamp(y0 + sy * config.ghostSpeed, ARENA.h);
   p.vx = p.x - x0;
   p.vy = p.y - y0;
 }
@@ -644,10 +659,11 @@ const bombTypeOf = (d: PlayerData) => BOMB_TYPES.find((t) => t.name === d.bomb) 
 /** Range of a bomb leaving this player now. The late-round bonus may exceed maxBlastRange on purpose, and never touches the player's own range. */
 const bombRange = (r: RoundData, d: PlayerData) => d.range + bombTypeOf(d).rangeBonus + r.level * config.blastGrowCells;
 
-function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
+/** Drops a bomb on the player's cell; false when none lands: one lies there already, or all of theirs are out. */
+function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): boolean {
   const cx = cellOf(p.x), cy = cellOf(p.y);
   const i = idx(cx, cy);
-  if (bombs.has(i) || liveBombs(w, p.id) >= p.data.bombs) return;
+  if (bombs.has(i) || liveBombs(w, p.id) >= p.data.bombs) return false;
   const type = bombTypeOf(p.data);
   const b = spawn<BombData>(w, {
     kind: "bomb",
@@ -657,6 +673,21 @@ function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, 
     data: { owner: p.id, rootOwner: p.id, fuse: type.fuse, fuseMax: type.fuse, range: bombRange(r, p.data), type: type.name, cx, cy },
   });
   bombs.set(i, b);
+  return true;
+}
+
+/** One more tick of a running charge; at heavyChargeTicks the bomb under the player becomes heavy. `holds`: button held, no movement input. */
+function tickCharge(bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, holds: boolean): void {
+  const b = bombs.get(idx(cellOf(p.x), cellOf(p.y)))?.data; // nobody else's bomb can lie there but a ghost's
+  if (!holds || !b || b.owner !== p.id) {
+    p.data.charge = 0; // for good: the button is still down or already up, so only a new press starts another
+    return;
+  }
+  if (++p.data.charge < config.heavyChargeTicks) return;
+  p.data.charge = 0;
+  b.type = HEAVY_BOMB;
+  b.range += config.heavyRangeBonus;
+  b.fuse = b.fuseMax = config.heavyFuseTicks;
 }
 
 /** Places a ghost's one revenge bomb; on a closed cell nothing happens and the ghost keeps it. */
@@ -797,6 +828,7 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
     if (!drowns && (t !== "." || bombs.has(idx(x, y)))) break;
     p.x = centre(x);
     p.y = centre(y);
+    p.data.charge = 0;
     moved = true;
     if (drowns) {
       knockOut(w, r, p, s.owner);
@@ -900,6 +932,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   d.protect = 0;
   d.deaths++;
   // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
+  d.charge = 0;
   d.boost = 0;
   d.shield = false; // still held when the sea took them
   d.shoved = 0;
@@ -999,6 +1032,8 @@ const BOT_SETTLE_TICKS = 15; // bots do not bomb in their first second after a s
 const BOT_PICKUP_CELLS = 8; // bots go for a speed pickup or shield up to this many steps away
 const BOT_AWAY_TICKS = 45; // ... and do not walk back onto their spawn cell for 3 s
 const BOT_ESCAPE_CELLS = 4; // bots bomb only with a safe cell this many steps away: 32 ticks at normal speed, well within the fuse
+const BOT_HEAVY_ESCAPE_CELLS = 6; // ... and charge one only with such a cell this close: 48 ticks, well within the heavy fuse
+const BOT_HEAVY_SHARE = 0.6; // share of cells on which a bot charges its bomb, if it can get away from it
 
 function hash(...n: number[]): number {
   let h = 2166136261;
@@ -1090,6 +1125,40 @@ function ghostBotInput(w: World, r: RoundData, me: Entity<PlayerData>): Input {
   return go;
 }
 
+/** The ways a bot may walk, given when each cell burns (burnTimes). */
+function botWays(w: World, r: RoundData, me: Entity<PlayerData>, times: Float64Array) {
+  const bombs = bombMap(w);
+  // For 3 s after a spawn a bot does not go back to its spawn cell: it spreads out from the crowd.
+  const away = w.tick - me.data.born < BOT_AWAY_TICKS && me.data.home !== idx(cellOf(me.x), cellOf(me.y)) ? me.data.home : -1;
+  const perStep = C / speedOf(me.data);
+  const walkable = (i: number) => r.tiles[i] === "." && !bombs.has(i) && times[i] > 0 && i !== away;
+  /** Open for a walk that starts in `wait` ticks and gets here after `d` steps: it leaves the cell again before it burns. */
+  const passable = (i: number, d: number, wait = 0) => walkable(i) && times[i] > wait + (d + 1) * perStep;
+  /** A cell within `cells` steps of i stays safe when a bomb of this reach lies on i, without crossing that bomb again. */
+  const escape = (i: number, reach: number, cells: number, wait = 0): boolean => {
+    const after = new Set(crossCells(r, i % COLS, Math.floor(i / COLS), reach));
+    const reactor = get<BombData>(w, REACTOR_ID)?.data;
+    if (reactor && after.has(idx(reactor.cx, reactor.cy))) for (const c of crossCells(r, reactor.cx, reactor.cy, reactor.range)) after.add(c); // it goes off along with the bomb
+    const { dist } = bfs(i, (c, d) => d <= cells && passable(c, d, wait)); // never leads back over i, which the bomb closes
+    return dist.some((d, c) => d > 0 && times[c] === Infinity && !after.has(c));
+  };
+  return { walkable, passable, escape };
+}
+
+/**
+ * Whether a charging bot goes on holding. Every drop starts a charge, so this is also where it decides for a normal or a
+ * Heavy bomb, by its cell: the answer stays the same from tick to tick unless something else is going to burn, sink or
+ * drop that cell, or the way out from under the heavier bomb closes. Then it lets go and flees from a normal one.
+ */
+function botHolds(w: World, r: RoundData, me: Entity<PlayerData>, n: number): boolean {
+  const start = idx(cellOf(me.x), cellOf(me.y));
+  const own = bombMap(w).get(start);
+  if (!own || hash(n, start, r.round) % 100 >= BOT_HEAVY_SHARE * 100) return false;
+  const times = burnTimes(w, r, own.id);
+  if (times[start] < Infinity) return false;
+  return botWays(w, r, me, times).escape(start, own.data.range + config.heavyRangeBonus, BOT_HEAVY_ESCAPE_CELLS, config.heavyChargeTicks - me.data.charge);
+}
+
 /** Bot: flee danger, fetch pickups, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
@@ -1098,24 +1167,20 @@ function botInput(w: World, id: string, n: number): Input {
   if (!me || !re || re.data.phase !== "play") return idle;
   const r = re.data;
   if (me.data.dead) return me.data.revenge > 0 ? ghostBotInput(w, r, me) : idle;
-  const bombs = bombMap(w);
+  // Before the look at danger: the bot's own bomb makes its cell one.
+  if (me.data.charge > 0 && botHolds(w, r, me, n)) return { dx: 0, dy: 0, action: true };
   const times = burnTimes(w, r);
   const danger = dangerOf(times);
   const start = idx(cellOf(me.x), cellOf(me.y));
-  // For 3 s after a spawn a bot does not go back to its spawn cell: it spreads out from the crowd.
-  const away = w.tick - me.data.born < BOT_AWAY_TICKS && me.data.home !== start ? me.data.home : -1;
+  const { walkable, passable, escape } = botWays(w, r, me, times);
   const rivals = bodies<PlayerData>(w, "player").filter((p) => p.id !== id && !p.data.dead);
-  const walkable = (i: number) => r.tiles[i] === "." && !bombs.has(i) && times[i] > 0 && i !== away;
   const sinking = warnedRing(r);
   const stays = (i: number) => ringOf(i % COLS, Math.floor(i / COLS)) !== sinking && i !== r.crater; // not about to sink or fall in
-  const perStep = C / speedOf(me.data);
-  /** Open for a walk that gets here after `d` steps: it leaves the cell again before it burns. */
-  const passable = (i: number, d: number) => walkable(i) && times[i] > (d + 1) * perStep;
   const targets = new Set<number>();
   for (const p of rivals) if (p.data.protect <= 0) targets.add(idx(cellOf(p.x), cellOf(p.y)));
 
   if (danger.has(start)) {
-    const { dist, prev } = bfs(start, passable);
+    const { dist, prev } = bfs(start, (i, d) => passable(i, d));
     let best = -1;
     for (let i = 0; i < dist.length; i++) if (dist[i] > 0 && !danger.has(i) && (best < 0 || dist[i] < dist[best])) best = i;
     if (best < 0) {
@@ -1136,14 +1201,8 @@ function botInput(w: World, id: string, n: number): Input {
   const worth = (i: number): boolean =>
     crossCells(r, i % COLS, Math.floor(i / COLS), range).some((c) => !flat(r.tiles[c]) || targets.has(c) || (reactorHits && c === reactorCell));
 
-  /** Good to bomb from (i is safe now): something to hit, and a cell that stays safe close by without crossing the bomb again. */
-  const spot = (i: number): boolean => {
-    if (!worth(i)) return false;
-    const after = new Set(crossCells(r, i % COLS, Math.floor(i / COLS), range));
-    if (after.has(reactorCell)) for (const c of reactorCross) after.add(c); // it goes off along with the bomb
-    const { dist } = bfs(i, passable); // never leads back over i, which the bomb closes
-    return dist.some((d, c) => d > 0 && d <= BOT_ESCAPE_CELLS && !danger.has(c) && !after.has(c));
-  };
+  /** Good to bomb from (i is safe now): something to hit, and a cell that stays safe close by. */
+  const spot = (i: number): boolean => worth(i) && escape(i, range, BOT_ESCAPE_CELLS);
 
   // Fresh spawn: first step off the spawn cell to a fixed open neighbour, so a crowd that spawns
   // together spreads out (and visibly starts moving) before anyone bombs. Not when the spawn cell is going or gone:
@@ -1207,7 +1266,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1258,7 +1317,10 @@ export const rules: GameRules = {
       movePlayer(r, bombs, p, inp);
       if (d.boost > 0) d.boost--; // after the move: a pickup gives exactly speedBoostTicks fast moves
       const action = inp?.action ?? false;
-      if (action && !d.held) dropBomb(w, r, bombs, p);
+      const [sx, sy] = stick(inp);
+      const holds = action && !sx && !sy;
+      if (d.charge > 0) tickCharge(bombs, p, holds);
+      else if (action && !d.held && dropBomb(w, r, bombs, p) && holds) d.charge = 1;
       d.held = action;
       const cx = cellOf(p.x), cy = cellOf(p.y);
       for (const k of bodies<PickupData>(w, "pickup")) {

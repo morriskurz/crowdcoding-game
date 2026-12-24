@@ -1,9 +1,9 @@
 {
-  "id": "61",
-  "spec": "Chain knockouts bank only after 8s alive; if you die sooner, your killer inherits half (rounded up). The badge pulses while pending.",
+  "id": "62",
+  "spec": "Holding bomb placement for 1s plants a Heavy bomb with +2 blast radius and a 5s fuse, shown by a 40px pulsing ring; moving cancels the charge. Applies to all players.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/61-bomber-20261101",
+  "branch": "f/62-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-24T21:04:17.677Z"
+  "updatedAt": "2026-12-24T21:47:28.533Z"
 }
