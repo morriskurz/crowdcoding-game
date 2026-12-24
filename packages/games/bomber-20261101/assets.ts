@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
+import { blastCovers, CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type BlastData, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -19,6 +19,14 @@ const CRATE_PIP_EDGE = 1.5; // px of dark backing around the row
 const CRATE_ROW_W = config.cratesPerRefund * (CRATE_PIP + CRATE_PIP_GAP) - CRATE_PIP_GAP + 2 * CRATE_PIP_EDGE;
 const CRATE_ROW_H = CRATE_PIP + 2 * CRATE_PIP_EDGE;
 const REFUND_POP_SECS = 0.4;
+const SHARDS_PER_CRATE = 4; // pieces of a broken crate that fly to the bomb icon of the player it is credited to
+const SHARDS_MAX = 60; // in the air at once, over all players
+const SHARD_PX = 7.5; // px, without the dark edge
+const SHARD_EDGE = 1.5;
+const SHARD_SECS = 0.45; // one flight
+const SHARD_STAGGER = 0.05; // s between the pieces of one crate
+const SHARD_GLOW_SECS = 0.12; // the icon's ring lights up this long where one lands
+const SHARD_LIGHT = "#ffe3c2"; // their lit top edge, and that glow
 const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player; also the pot of pending knockouts
 const POT_TRACK = "#5a4310"; // under the pot's ring, where its time is used up
 const POT_PULSE = 1.2; // the badge's size at the peak of a beat, against its smallest
@@ -119,6 +127,9 @@ interface Shatter { x: number; y: number; r: number; seq: number; t0: number; sh
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
 const refundPops = new Map<string, number>(); // when (fx.time) a player's bomb came back for their 5th crate
 const popMarks: Array<Point & { t: number }> = []; // those pops at their icons in this frame, t = 0..1; the overlay draws them over fire and particles
+interface Shard { owner: string; x: number; y: number; bend: number; spin: number; t0: number } // bend: how far its path swings out, as a share of its length
+const shards: Shard[] = []; // crate pieces on their way to a bomb icon
+const iconSpots = new Map<string, Point>(); // the bomb icons as drawn in this frame, by player id
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -821,12 +832,75 @@ function drawRefundPop(ctx: CanvasRenderingContext2D, t: number): void {
   }
 }
 
+/** Sends the pieces of the crate that broke at (x, y), in cell (cx, cy), to the player whose blast broke it. */
+function throwShards(cx: number, cy: number, x: number, y: number, prev: Readonly<Ents>, next: Readonly<Ents>, fx: Fx): void {
+  const crates = (e: Entity | undefined) => num(dataOf(e).crates, 0);
+  const blast = Object.values(next).find((e) => {
+    if (e.kind !== "blast" || prev[e.id] || !blastCovers(e.data as unknown as BlastData, cx, cy)) return false;
+    const owner = str(dataOf(e).owner, "");
+    return prev[owner] !== undefined && crates(next[owner]) > crates(prev[owner]);
+  });
+  if (!blast) return;
+  const owner = str(dataOf(blast).owner, "");
+  if (dataOf(next[owner]).dead === true) return; // a ghost has no bomb icon
+  for (let i = 0; i < SHARDS_PER_CRATE && shards.length < SHARDS_MAX; i++) {
+    const a = Math.PI * (0.25 + i / 2); // one from each corner of the crate
+    const side = i % 2 ? 1 : -1;
+    shards.push({ owner, x: x + Math.cos(a) * C * 0.3, y: y + Math.sin(a) * C * 0.3, bend: side * (0.12 + 0.05 * i), spin: side * (5 + i), t0: fx.time + i * SHARD_STAGGER });
+  }
+}
+
+/** Crate pieces in flight, over bricks, fire and players. They follow the icon, and its ring lights up as they land. */
+function drawShards(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const glows = new Map<string, number>(); // by player id: one glow each, however many pieces land
+  const z = fx.camera.zoom;
+  const size = SHARD_PX + 2 * SHARD_EDGE;
+  for (let i = shards.length - 1; i >= 0; i--) {
+    const s = shards[i];
+    const age = fx.time - s.t0;
+    const e = latest[s.owner];
+    if (!e || age >= SHARD_SECS + SHARD_GLOW_SECS) { shards.splice(i, 1); continue; }
+    if (age >= SHARD_SECS) {
+      glows.set(s.owner, Math.max(glows.get(s.owner) ?? 0, 1 - (age - SHARD_SECS) / SHARD_GLOW_SECS));
+      continue;
+    }
+    const to = iconSpots.get(s.owner) ?? bombIconAt(e); // not drawn: off screen
+    const t = clamp(age / SHARD_SECS, 0, 1);
+    const k = t * t * (3 - 2 * t);
+    const dx = to.x - s.x, dy = to.y - s.y, out = s.bend * Math.sin(k * Math.PI);
+    const at = fx.camera.worldToScreen(s.x + dx * k - dy * out, s.y + dy * k + dx * out);
+    ctx.save();
+    ctx.translate(at.x, at.y);
+    ctx.rotate(s.spin * t);
+    ctx.scale(z, z);
+    ctx.fillStyle = "#1a0d06";
+    ctx.fillRect(-size / 2, -size / 2, size, size);
+    ctx.fillStyle = CRATE_COLOR;
+    ctx.fillRect(-SHARD_PX / 2, -SHARD_PX / 2, SHARD_PX, SHARD_PX);
+    ctx.fillStyle = SHARD_LIGHT;
+    ctx.fillRect(-SHARD_PX / 2, -SHARD_PX / 2, SHARD_PX, 2);
+    ctx.restore();
+  }
+  for (const [id, glow] of glows) {
+    const to = iconSpots.get(id) ?? bombIconAt(latest[id]);
+    const at = fx.camera.worldToScreen(to.x, to.y);
+    ctx.globalAlpha = glow;
+    ctx.strokeStyle = SHARD_LIGHT;
+    ctx.lineWidth = (ICON_RING_W + 1) * z;
+    ctx.beginPath();
+    ctx.arc(at.x, at.y, ICON_R * z, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
 /** The one bomb icon above a living player's head, at the same place in every state, with the crate pips on top. */
 function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, time: number): void {
   // From the last snapshot, like bombsOut: the drawn entity lags behind it and would show a ready bomb right after the blast.
   const now = latest[e.id] ? dataOf(latest[e.id]) : d;
   const slot = bombSlot(num(now.bombs, config.bombsPerPlayer), bombsOut.has(e.id), num(now.extraIn, 0));
   const { x, y } = bombIconAt(e);
+  iconSpots.set(e.id, { x, y });
   const disc = (px: number, py: number, r: number, color: string) => {
     ctx.fillStyle = color;
     ctx.beginPath();
@@ -2195,6 +2269,7 @@ function forgetFrame(): void {
   discs.length = 0;
   chargeMarks.length = 0;
   popMarks.length = 0;
+  iconSpots.clear();
   nameTags.clear();
   nameWidths.clear();
   self = null;
@@ -2379,6 +2454,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
   for (const m of [shoveDirs, splashStart, shatters, refundPops]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
+  for (let i = shards.length - 1; i >= 0; i--) {
+    const p = next[shards[i].owner];
+    if (!sameRound || !p || dataOf(p).dead === true) shards.splice(i, 1);
+  }
   bombsOut.clear();
   for (const e of Object.values(next)) {
     // Revenge and spilled bombs are not out of the owner's slot, and the reactor has no owner.
@@ -2422,6 +2502,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       }
       if (t1[i] !== ".") continue;
       fx.particles.emit({ x, y, count: 14, color: CRATE_COLOR, speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
+      throwShards(i % COLS, Math.floor(i / COLS), x, y, prev, next, fx);
     }
   }
 
@@ -2782,6 +2863,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   chargeMarks.length = 0;
+  drawShards(ctx, fx);
   for (const m of popMarks) {
     const s = fx.camera.worldToScreen(m.x, m.y);
     ctx.save();

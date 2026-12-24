@@ -669,6 +669,113 @@ describe("crates", () => {
   });
 });
 
+describe("crate shards", () => {
+  const LIT = "#ff9a4d";
+  type At = { x: number; y: number };
+  /** Where the overlay draws shards, and the circles it strokes. */
+  function overlay(time: number) {
+    const shards: At[] = [], rings: At[] = [];
+    let at = { x: 0, y: 0 };
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "translate") return (x: number, y: number) => { at = { x, y }; };
+        if (prop === "fillRect") return (_x: number, _y: number, w: number, h: number) => { if (t.fillStyle === LIT && w === h) shards.push(at); };
+        if (prop === "arc") return (x: number, y: number) => { if (t.strokeStyle === "#ffe3c2") rings.push({ x, y }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        return () => undefined;
+      },
+    });
+    drawOverlay(ctx, mockFx(time));
+    return { shards, rings };
+  }
+
+  const CELL = { x: 7 * config.cell + config.cell / 2, y: 5 * config.cell + config.cell / 2 };
+  const CELL_I = 5 * config.cols + 7;
+  const ICON_Y = 14 + 3 + 8.5; // above the player's middle, about
+  const round = (bricks: number[], n = 1): Entity => {
+    const tiles = [...".".repeat(config.cols * config.rows)];
+    for (const i of bricks) tiles[i] = "b";
+    return ent("round", "round", { phase: "play", round: n, tiles: tiles.join("") });
+  };
+  const player = (id: string, crates: number, more: Record<string, unknown> = {}, x = 100, y = 420) => ent(id, "player", { bombs: 1, extraIn: 0, crates, ...more }, x, y);
+  const blast = (owner: string, cy = 5, more: Record<string, unknown> = {}) => ent(`x-${owner}-${cy}`, "blast", { owner, ticksLeft: 6, cx: 5, cy, up: 0, down: 0, left: 0, right: 2, ...more });
+  const mean = (l: At[]) => ({ x: l.reduce((s, p) => s + p.x, 0) / l.length, y: l.reduce((s, p) => s + p.y, 0) / l.length });
+  const far = (l: At[], to: At) => Math.max(...l.map((p) => Math.hypot(p.x - to.x, p.y - to.y)));
+
+  let now = 70000;
+  /** The crate at CELL breaks. Everything about the snapshots can be replaced. */
+  function breakCrate(o: { prev?: Ents; next?: Ents } = {}): number {
+    now += 10;
+    onSnapshot(null, { round: round([CELL_I]) }, mockFx(now)); // nothing left over
+    onSnapshot({ round: round([CELL_I]), a: player("a", 0), ...o.prev }, { round: round([]), a: player("a", 1), x: blast("a"), ...o.next }, mockFx(now));
+    return now;
+  }
+
+  it("fly from the crate's cell to the icon of the player who broke it, light it up and are gone", () => {
+    const t = breakCrate(), icon = { x: 100, y: 420 - ICON_Y };
+    const first = overlay(t).shards;
+    expect(first).toHaveLength(4);
+    expect(far(first, CELL)).toBeLessThan(config.cell / 2);
+    const way = [0, 0.15, 0.25, 0.35, 0.44].map((s) => mean(overlay(t + s).shards.map((p) => ({ x: Math.hypot(p.x - icon.x, p.y - icon.y), y: 0 }))).x);
+    for (let i = 1; i < way.length; i++) expect(way[i]).toBeLessThan(way[i - 1]);
+    const landing = overlay(t + 0.5);
+    expect(landing.rings).toHaveLength(1);
+    expect(Math.hypot(landing.rings[0].x - icon.x, landing.rings[0].y - icon.y)).toBeLessThan(2);
+    expect(far(landing.shards, icon)).toBeLessThan(60);
+    expect(overlay(t + 0.75)).toEqual({ shards: [], rings: [] });
+  });
+
+  it("follow the player to where they are now", () => {
+    const t = breakCrate();
+    const moved = { round: round([]), a: player("a", 1, {}, 500, 100) };
+    onSnapshot(moved, moved, mockFx(t + 0.2));
+    const end = mean(overlay(t + 0.44).shards);
+    expect(Math.hypot(end.x - 500, end.y - (100 - ICON_Y))).toBeLessThan(40);
+  });
+
+  it("go to the player with the credit when another blast covers the cell too", () => {
+    const b = player("b", 0, {}, 500, 100);
+    const t = breakCrate({ prev: { a: player("a", 0), b }, next: { x: blast("b"), y: blast("a"), b } });
+    expect(mean(overlay(t + 0.44).shards).x).toBeLessThan(200);
+  });
+
+  it("do not fly without a living player who got the credit, nor on a round change", () => {
+    for (const [name, o] of [
+      ["no blast", { next: { x: player("z", 0) } }],
+      ["a blast elsewhere", { next: { x: blast("a", 6) } }],
+      ["an old blast", { prev: { "x-a-5": blast("a") } }],
+      ["no owner", { next: { x: blast("") } }],
+      ["no credit", { next: { a: player("a", 0) } }],
+      ["dead", { next: { a: player("a", 1, { dead: true }) } }],
+      ["another round", { next: { round: round([], 2) } }],
+    ] as Array<[string, { prev?: Ents; next?: Ents }]>) {
+      expect(overlay(breakCrate(o)).shards, name).toEqual([]);
+    }
+  });
+
+  it("vanish when their player dies or leaves, or the round changes", () => {
+    const was = { round: round([]), a: player("a", 1) };
+    for (const [name, next] of [
+      ["same", was], ["dead", { ...was, a: player("a", 1, { dead: true }) }], ["left", { round: was.round }], ["round", { ...was, round: round([], 2) }],
+    ] as Array<[string, Ents]>) {
+      const t = breakCrate();
+      onSnapshot(was, next, mockFx(t + 0.1));
+      expect(overlay(t + 0.1).shards, name).toHaveLength(name === "same" ? 4 : 0);
+    }
+  });
+
+  it("are never more than 60, and fly again afterwards", () => {
+    const all = Array.from({ length: 40 }, (_, i) => config.cols + i);
+    const t = breakCrate({
+      prev: { round: round(all) },
+      next: { a: player("a", 40), ...Object.fromEntries(Array.from({ length: config.rows }, (_, y) => [`x${y}`, blast("a", y, { left: 5, right: config.cols })])) },
+    });
+    expect(overlay(t).shards).toHaveLength(60);
+    expect(overlay(t + 1).shards).toEqual([]);
+    expect(overlay(breakCrate()).shards).toHaveLength(4);
+  });
+});
+
 describe("HUD layout", () => {
   /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
   function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}, time = 100, others: Record<string, Record<string, unknown>> = {}) {
