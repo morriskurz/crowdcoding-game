@@ -21,6 +21,7 @@
 // Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
 // chain length, torch, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
+// Bots do it too: their ghosts chase the nearest rival and bomb one who stands still or cannot get out in time.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -348,6 +349,7 @@ function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
   p.y = centre(cy);
   p.vx = 0;
   p.vy = 0;
+  if (p.data.dead) p.data.held = false; // a button held through the respawn drops a bomb on the next tick
   p.data.dead = false;
   p.data.drowned = false;
   p.data.respawn = 0;
@@ -731,7 +733,7 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   d.revenge = config.revengeWindowTicks;
   d.protect = 0;
   d.deaths++;
-  d.held = false;
+  // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
   d.boost = 0;
   d.shoved = 0;
   d.killer = killer === p.id ? "" : killer;
@@ -832,13 +834,67 @@ function steer(me: Entity<PlayerData>, cell: number, action: boolean): Input {
   return { dx: Math.abs(ddx) > near ? Math.sign(ddx) : 0, dy: Math.abs(ddy) > near ? Math.sign(ddy) : 0, action };
 }
 
+const BOT_LAST_CHANCE_TICKS = 10; // a ghost bot with this little of its window left settles for a poor spot
+const BOT_KILLER_DETOUR = 1.5 * C; // px a ghost bot goes further for a rival other than its killer (who scores nothing)
+
+/** Whether a player cannot walk off their cell before a revenge bomb placed there now goes off. */
+function trapped(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): boolean {
+  const cx = cellOf(p.x), cy = cellOf(p.y);
+  const offX = p.x - centre(cx), offY = p.y - centre(cy);
+  const speed = speedOf(p.data);
+  for (const [dx, dy] of DIRS) {
+    const x = cx + dx, y = cy + dy, i = idx(x, y);
+    if (tileAt(r, x, y) !== "." || bombs.has(i)) continue;
+    // Line up with the exit, then walk to the cell's edge.
+    const walk = Math.ceil((dx ? Math.abs(offY) + C / 2 - dx * offX : Math.abs(offX) + C / 2 - dy * offY) / speed);
+    let from = Infinity, until = 0; // ticks from now between which the exit burns
+    for (const b of bodies<BlastData>(w, "blast")) {
+      if (blastCovers(b.data, x, y)) { from = 0; until = Math.max(until, b.data.ticksLeft); }
+    }
+    for (const b of bombs.values()) {
+      if (!crossCells(r, b.data.cx, b.data.cy, b.data.range).includes(i)) continue;
+      from = Math.min(from, b.data.fuse);
+      until = Math.max(until, b.data.fuse + config.blastTicks);
+    }
+    const before = walk + Math.ceil(C / speed) <= from; // through the exit before it burns
+    if (walk < config.revengeFuseTicks && (before || until + walk < config.revengeFuseTicks)) return false;
+  }
+  return true;
+}
+
+/** A ghost bot: chase the nearest rival and drop the revenge bomb on them; without a rival drift to the middle. */
+function ghostBotInput(w: World, r: RoundData, me: Entity<PlayerData>): Input {
+  const toward = (x: number, y: number, action: boolean): Input => {
+    const axis = (d: number) => (Math.abs(d) > config.ghostSpeed / 2 ? Math.sign(d) : 0); // no jitter around the goal
+    return { dx: axis(x - me.x), dy: axis(y - me.y), action };
+  };
+  let target: Entity<PlayerData> | undefined;
+  let best = Infinity;
+  for (const p of bodies<PlayerData>(w, "player")) {
+    if (p.id === me.id || p.data.dead || p.data.protect > 0) continue;
+    const d = Math.hypot(p.x - me.x, p.y - me.y) + (p.id === me.data.killer ? BOT_KILLER_DETOUR : 0);
+    if (d < best) { best = d; target = p; }
+  }
+  if (!target) return toward(ARENA.w / 2, ARENA.h / 2, false);
+  const bombs = bombMap(w);
+  // The bomb lands where the ghost is after this tick's move.
+  const go = toward(target.x, target.y, false);
+  const cx = cellOf(me.x + go.dx * config.ghostSpeed), cy = cellOf(me.y + go.dy * config.ghostSpeed);
+  if (me.data.held || tileAt(r, cx, cy) !== "." || bombs.has(idx(cx, cy))) return go;
+  const away = Math.abs(cellOf(target.x) - cx) + Math.abs(cellOf(target.y) - cy);
+  const still = target.vx === 0 && target.vy === 0;
+  const drop = away === 0 ? still || me.data.revenge <= BOT_LAST_CHANCE_TICKS || trapped(w, r, bombs, target) : away === 1 && me.data.revenge <= BOT_LAST_CHANCE_TICKS;
+  return { ...go, action: drop };
+}
+
 /** Bot: flee danger, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
   const me = get<PlayerData>(w, id);
   const re = get<RoundData>(w, ROUND_ID);
-  if (!me || !re || re.data.phase !== "play" || me.data.dead) return idle;
+  if (!me || !re || re.data.phase !== "play") return idle;
   const r = re.data;
+  if (me.data.dead) return me.data.revenge > 0 ? ghostBotInput(w, r, me) : idle;
   const bombs = bombMap(w);
   const danger = dangerCells(w, r);
   const burning = new Set<number>();

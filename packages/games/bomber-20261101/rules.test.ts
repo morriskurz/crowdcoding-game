@@ -1748,6 +1748,113 @@ describe("revenge bomb", () => {
     expect(bombs(w).length).toBe(0);
     expect([data(w, "k").chain, data(w, "k").chainSeq, data(w, "v").chain]).toEqual([4, 0, 1]);
   });
+
+  it("a button held through the knockout places nothing until it is released and pressed again", () => {
+    const w = arena({ k: [1, 1], g: [5, 5] });
+    due(w, "k", 5, 5);
+    tick(w, { g: bomb }); // pressed in the tick of the knockout
+    const g = data(w, "g");
+    expect(g.dead).toBe(true);
+    tick(w, { g: bomb }, 12); // the death cell has stopped burning
+    expect([bombs(w).filter((b) => b.data.type === REVENGE_BOMB).length, g.revengeSeq, g.revenge]).toEqual([0, 0, config.revengeWindowTicks - 12]);
+    tick(w);
+    tick(w, { g: bomb });
+    expect(g.revengeSeq).toBe(1);
+  });
+
+  it("a button held through the respawn, or into a new round, drops a normal bomb right after it", () => {
+    for (const newRound of [false, true]) {
+      const w = haunted();
+      const g = data(w, "g");
+      tick(w, { g: bomb }, 5);
+      g.revenge = 0;
+      if (newRound) {
+        rd(w).phase = "results";
+        rd(w).ticksLeft = 1;
+      } else g.respawn = 1;
+      tick(w, { g: bomb });
+      expect([newRound, g.dead]).toEqual([newRound, false]);
+      tick(w, { g: bomb });
+      expect(bombs(w).filter((b) => b.data.owner === "g" && b.data.type === "normal").length).toBe(1);
+    }
+  });
+
+  describe("bot ghosts", () => {
+    const ghost = (w: World) => rules.bot!(w, "g", 1);
+
+    it("steer toward the nearest living, unprotected rival, rather not the killer", () => {
+      const w = haunted(); // k is nearer, by less than the detour
+      put(w, "k", 3, 5);
+      put(w, "v", 5, 8);
+      expect(ghost(w)).toEqual({ dx: 0, dy: 1, action: false });
+      data(w, "v").protect = 9;
+      expect(ghost(w)).toEqual({ dx: -1, dy: 0, action: false }); // only the killer is left
+      data(w, "v").protect = 0;
+      put(w, "v", 13, 11);
+      expect(ghost(w).dx).toBe(-1); // the other rival is far away
+      data(w, "k").dead = true;
+      expect(ghost(w)).toEqual({ dx: 1, dy: 1, action: false });
+    });
+
+    it("drift to the middle without a rival, and idle once the bomb is gone", () => {
+      const w = haunted();
+      data(w, "k").protect = data(w, "v").protect = 99;
+      expect(ghost(w)).toEqual({ dx: 1, dy: 1, action: false });
+      data(w, "k").protect = data(w, "v").protect = 0;
+      expect(ghost(w)).not.toEqual(idle);
+      data(w, "g").revenge = 0;
+      expect(ghost(w)).toEqual(idle);
+    });
+
+    it("chase a standing rival over the bricks, bomb and burn them", () => {
+      const w = haunted();
+      setTile(w, 7, 7, "b");
+      for (let t = 0; t < config.revengeWindowTicks && !data(w, "v").dead; t++) tick(w, { g: ghost(w) });
+      expect([data(w, "g").revengeSeq, data(w, "v").dead, data(w, "v").killer]).toEqual([1, true, "k"]);
+    });
+
+    it("press on a shared floor cell only, and release a held button first", () => {
+      const w = haunted();
+      put(w, "v", 5, 5);
+      expect(ghost(w).action).toBe(true);
+      data(w, "g").held = true;
+      expect(ghost(w).action).toBe(false);
+      data(w, "g").held = false;
+      for (const ch of ["b", "#", WATER]) {
+        setTile(w, 5, 5, ch);
+        expect({ ch, action: ghost(w).action }).toEqual({ ch, action: false });
+      }
+      setTile(w, 5, 5, ".");
+      due(w, "k", 5, 5, 40);
+      expect(ghost(w).action).toBe(false);
+    });
+
+    it("wait out a rival who can walk away, but not one whose exits are shut or burn", () => {
+      const w = haunted();
+      put(w, "v", 5, 5);
+      pl(w, "v").vx = config.moveSpeed; // on the move
+      expect(ghost(w).action).toBe(false);
+      for (const [cx, cy] of [[4, 5], [5, 4], [5, 6]]) setTile(w, cx, cy, "b");
+      expect(ghost(w).action).toBe(false); // (6,5) is open
+      due(w, "k", 7, 5, 6); // its line covers the exit too soon to get through
+      expect(ghost(w).action).toBe(true);
+      bombs(w)[0].data.fuse = 40;
+      expect(ghost(w).action).toBe(false);
+      setTile(w, 6, 5, "b");
+      expect(ghost(w).action).toBe(true);
+    });
+
+    it("use the bomb up near the end of the window, also next to the rival", () => {
+      const w = haunted();
+      put(w, "v", 6, 5);
+      pl(w, "v").vx = config.moveSpeed;
+      expect(ghost(w).action).toBe(false);
+      data(w, "g").revenge = 5;
+      expect(ghost(w).action).toBe(true);
+      put(w, "v", 9, 5);
+      expect(ghost(w).action).toBe(false);
+    });
+  });
 });
 
 describe("bots and determinism", () => {
@@ -1766,6 +1873,29 @@ describe("bots and determinism", () => {
 
   it("same seed and inputs give the same world", () => {
     expect(JSON.stringify(botRun(9, 600))).toBe(JSON.stringify(botRun(9, 600)));
+  });
+
+  it("ghosts of a full bot round place revenge bombs and knock rivals out with them", () => {
+    const w = createWorld(3);
+    rules.init!(w);
+    const ids = Array.from({ length: 12 }, (_, i) => `bot:${i + 1}`);
+    for (const id of ids) joinPlayer(w, rules, id, id);
+    let burnt = 0;
+    const alive = new Set<string>();
+    for (let t = 0; t < config.roundSeconds * config.tickHz; t++) {
+      const inputs: Record<string, Input> = {};
+      ids.forEach((id, i) => { inputs[id] = rules.bot!(w, id, i + 1); });
+      runTick(w, rules, inputs);
+      const fires = blasts(w).filter((b) => b.data.revenge);
+      for (const p of bodies<PlayerData>(w, "player")) {
+        if (!p.data.dead) alive.add(p.id);
+        else if (alive.delete(p.id) && !p.data.drowned && fires.some((b) => b.data.cx === cellOf(p.x) && b.data.cy === cellOf(p.y))) burnt++;
+      }
+    }
+    expect(rd(w).phase).toBe("results");
+    const placed = bodies<PlayerData>(w, "player").reduce((n, p) => n + p.data.revengeSeq, 0);
+    expect(placed).toBeGreaterThan(0);
+    expect(burnt).toBeGreaterThan(0);
   });
 
   it("at most one leader at any tick, always with the longest chain", () => {
