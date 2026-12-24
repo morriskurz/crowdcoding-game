@@ -6,5 +6,39 @@
     "The chain badge over the first bomb's cell shows the chain count and, once that chain knocked someone out, a gold +N with the points it earned",
     "The leader bounty, hunt doubling, knockout streak and revenge bomb work as before"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "No torch ever appears on the field, nobody carries one, and no torch popup, glow or HUD line is drawn",
+          "met": true,
+          "evidence": "before/shot-2 and shot-3 show torch sprites and x2 torch carriers; after/shot-1..3 and 12 frames sampled from after/video.mp4 show none. No 'torch' left in the game's sources; drop, pickup and drawing code removed from rules.ts and assets.ts."
+        },
+        {
+          "text": "A knockout by a chain adds exactly 1 point to the chain starter's score, whatever the chain length (no percent bonus, no x1.5 multiplier); scores stay whole numbers",
+          "met": true,
+          "evidence": "rules.ts knockOut: points = hunt ? leaderHuntFactor : 1, plus the flat leader bounty; bonus and mult removed. rules.test.ts 'a knockout is worth exactly 1 point, however long the chain' passes (261/261). after/shot-3: bot6 has score 1."
+        },
+        {
+          "text": "The chain badge over the first bomb's cell shows the chain count and, once that chain knocked someone out, a gold +N with the points it earned",
+          "met": true,
+          "evidence": "after/shot-3: white '1' with gold '+1' near the blast cross, legible; bare white counts elsewhere. assets.ts chainBadgeParts, tested in assets.test.ts."
+        },
+        {
+          "text": "The leader bounty, hunt doubling, knockout streak and revenge bomb work as before",
+          "met": true,
+          "evidence": "rules.ts keeps the bounty, hunt factor, streak and revenge logic; the 'chain leader', 'knockout streak' and 'revenge bomb' tests pass. after/shot-3 shows the REVENGE! popup and leader ring."
+        }
+      ],
+      "findings": [
+        "Non-blocking: in after/shot-3 the gold '+1' badge sits right beside the 'BLAST +1' / 'REVENGE!' popups and reads as part of them; if touched again, separate them in packages/games/bomber-20261101/assets.ts."
+      ],
+      "packagesTree": "9f53529007a1ab98b506ddb2d4fa291cbaf2a230+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T08:04:19.474Z"
+    }
+  ]
 }
