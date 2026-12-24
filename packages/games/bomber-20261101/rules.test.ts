@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
-  rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, GOLD_ID, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
+  rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
   REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, SHOVE_TICKS, SPILL_BOMB, CRATER, WATER, crossCells, dangerCells, ringOf, warnedRing, blastGrowthAt,
-  type BlastData, type BombData, type GoldData, type PickupData, type PlayerData, type RoundData,
+  type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
 
@@ -53,11 +53,6 @@ function arena(players: Record<string, [number, number]>, seed = 7): World {
 /** Holds back the sinking rings, for long tests about something else. */
 function noSink(w: World): void {
   rd(w).sinkIn = 1e9;
-}
-
-/** Holds back the golden tiles, which break bricks, set off the reactor and draw bots. */
-function noGold(w: World): void {
-  rd(w).goldIn = 1e9;
 }
 
 /** Holds back the craters, for long tests about something else. */
@@ -368,7 +363,6 @@ describe("bots and resting bombs", () => {
 
   it("wait in front of a line of fire instead of walking in and out", () => {
     const w = field([5, 7], [13, 11]);
-    noGold(w);
     setTile(w, 5, 2, "b"); // worth a walk up the column, across (5,5)
     lay(w, 7, 5, 40);
     for (let t = 0; t < 20 * config.tickHz && tileAt(rd(w), 5, 2) === "b"; t++) {
@@ -1112,7 +1106,6 @@ describe("speed pickup", () => {
     const w = arena({ bot: [3, 1] });
     setTile(w, 1, 2, "b"); // (1,1) is a dead end in the bomb's line, and holds the pickup
     speedAt(w, 1, 1);
-    noGold(w);
     put(w, "bot", 5, 1);
     tick(w, { bot: bomb });
     put(w, "bot", 2, 1); // one step from the pickup; safety is (3,2), two steps the other way
@@ -1450,7 +1443,6 @@ describe("sinking rings", () => {
   it("the border and ring 1 sink after sinkEveryTicks and stay water until the next round", () => {
     const w = createWorld(3); // real arena: bricks and pillars sink too
     rules.init!(w);
-    noGold(w);
     const ring2 = () => [...rd(w).tiles].filter((_, i) => ringOf(i % config.cols, Math.floor(i / config.cols)) >= 2).join("");
     const before = ring2();
     tick(w, {}, sinkEveryTicks - 1);
@@ -1507,7 +1499,6 @@ describe("sinking rings", () => {
 
   it("warns for the last sinkWarnTicks before each sink, and the warned ring is danger", () => {
     const w = arena({});
-    noGold(w);
     for (let ring = 1; ring <= sinkMaxRings; ring++) {
       for (let left: number = sinkEveryTicks; left > 0; left--) {
         expect({ left, ring: warnedRing(rd(w)) }).toEqual({ left, ring: left <= sinkWarnTicks ? ring : -1 });
@@ -1583,11 +1574,10 @@ describe("craters", () => {
     rd(w).craterIn = left;
   }
 
-  /** Walls everywhere but for these cells; neither gold nor speed pickups come. */
+  /** Walls everywhere but for these cells; no speed pickups come. */
   function only(w: World, cells: Array<[number, number, string]>): void {
     rd(w).tiles = "#".repeat(config.cols * config.rows);
     for (const [cx, cy, ch] of cells) setTile(w, cx, cy, ch);
-    noGold(w);
     rd(w).speedIn = 1e9;
   }
 
@@ -1619,7 +1609,6 @@ describe("craters", () => {
     data: { owner: "a", rootOwner: "a", fuse: 45, fuseMax: 45, range: 2, type: "normal", cx, cy, ...data },
   });
   const layPickup = (w: World, cx: number, cy: number) => spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: 12, data: { type: "blast+1", cx, cy } });
-  const layGold = (w: World, cx: number, cy: number) => spawn<GoldData>(w, { id: GOLD_ID, kind: "gold", x: centre(cx), y: centre(cy), r: 18, data: { cx, cy, ttl: 200 } });
 
   it("open at 90, 105, ... 165 s and at no other tick, each marked for exactly the 15 ticks before", () => {
     const w = createWorld(4);
@@ -1658,12 +1647,11 @@ describe("craters", () => {
     expect([rd(w).phase, rd(w).craterIn, rd(w).crater, holes(w)]).toEqual(["play", START, -1, []]);
   });
 
-  it("pick a floor tile without bomb, golden tile or reactor, also under a player or a pickup", () => {
+  it("pick a floor tile without bomb or reactor, also under a player or a pickup", () => {
     for (let seed = 1; seed <= 25; seed++) {
       const w = arena({ a: [7, 5] }, seed);
-      only(w, [[REACTOR_CX, REACTOR_CY, "."], [6, 6, "."], [8, 6, "."], [7, 5, "."], [7, 7, "b"]]);
+      only(w, [[REACTOR_CX, REACTOR_CY, "."], [6, 6, "."], [7, 5, "."], [7, 7, "b"]]);
       lay(w, 6, 6);
-      layGold(w, 8, 6);
       layPickup(w, 7, 5);
       expect(nextMark(w)).toBe(idx(7, 5));
     }
@@ -1751,19 +1739,16 @@ describe("craters", () => {
     expect([on(w, "onto"), pl(w, "onto").data.dead]).toEqual([idx(5, 5), true]);
   });
 
-  it("swallow bomb, pickup and golden tile without a blast", () => {
+  it("swallow bomb and pickup without a blast", () => {
     const w = arena({ a: [9, 7] });
-    noGold(w);
     lay(w, 5, 5, { fuse: 5 });
     layPickup(w, 5, 5);
-    layGold(w, 5, 5);
     lay(w, 9, 5);
     layPickup(w, 9, 5);
     mark(w, 5, 5);
     tick(w);
     expect(bombs(w).map((b) => b.data.cx)).toEqual([9]);
     expect(bodies<PickupData>(w, "pickup").map((k) => k.data.cx)).toEqual([9]);
-    expect(get(w, GOLD_ID)).toBeUndefined();
     for (let t = 0; t < 10; t++) { tick(w); expect(blasts(w)).toEqual([]); }
     expect(pl(w, "a").data).toMatchObject({ extraIn: 0, ko: 0 });
   });
@@ -1792,7 +1777,6 @@ describe("craters", () => {
 
   it("give no cover: blast and shockwave pass over one, which stays", () => {
     const w = arena({ a: [1, 11], b: [6, 5], c: [8, 7] });
-    noGold(w);
     setTile(w, 4, 5, CRATER);
     setTile(w, 5, 7, CRATER);
     setTile(w, 6, 7, "b");
@@ -1844,7 +1828,6 @@ describe("craters", () => {
     for (const [cx, cy] of [[5, 5], [7, 5], [5, 6], [9, 8], [8, 7]] as [number, number][]) {
       for (const fresh of [0, config.protectTicks]) {
         const w = arena({ bot: [cx, cy] });
-        noGold(w);
         Object.assign(pl(w, "bot").data, { protect: fresh, home: idx(cx, cy) });
         mark(w, cx, cy, craterWarnTicks);
         let off = false;
@@ -1870,7 +1853,6 @@ describe("craters", () => {
   it("a crater is no target for a bot, what lies behind it is", () => {
     const presses = (brick: boolean): boolean => {
       const w = arena({ bot: [5, 5] });
-      noGold(w);
       setTile(w, 6, 5, CRATER);
       if (brick) setTile(w, 7, 5, "b");
       for (let t = 0; t < 7; t++) {
@@ -1898,7 +1880,7 @@ describe("craters", () => {
         const now = holes(w);
         if (!now.length) continue;
         if (now.length > n) expect({ seed, pieces: pieces(rd(w).tiles) }).toEqual({ seed, pieces: 1 });
-        const things = [...bodies<BombData>(w, "bomb"), ...bodies<PickupData>(w, "pickup"), ...bodies<GoldData>(w, "gold")].map((e) => idx(e.data.cx, e.data.cy));
+        const things = [...bodies<BombData>(w, "bomb"), ...bodies<PickupData>(w, "pickup")].map((e) => idx(e.data.cx, e.data.cy));
         for (const id of ids) {
           const p = pl(w, id);
           if (p.data.dead) { last.delete(id); continue; }
@@ -2101,7 +2083,6 @@ describe("leader", () => {
     };
     for (const [way, knock] of Object.entries(ways)) {
       const w = field({ a: 6, b: 2 });
-      noGold(w);
       noCraters(w);
       data(w, "a").bombs = 0; // nothing to spill
       knock(w);
@@ -2593,7 +2574,6 @@ describe("reactor", () => {
 
   it("never goes off by itself; its range grows every 180 ticks up to 6, however late in the round", () => {
     const w = arena({});
-    noGold(w);
     noCraters(w);
     const { fuse, fuseMax } = reactor(w)!.data;
     for (let t = 1; t < config.roundSeconds * config.tickHz; t++) {
@@ -2720,525 +2700,6 @@ describe("reactor", () => {
   });
 });
 
-describe("golden tile", () => {
-  const { goldFirstTicks, goldEveryTicks, goldLifeTicks, goldMinCells, goldCaptureTicks, goldBuffTicks }: Record<string, number> = config;
-  const data = (w: World, id: string) => pl(w, id).data;
-  const golds = (w: World) => bodies<GoldData>(w, "gold");
-  const left = { dx: -1, dy: 0, action: false };
-
-  /** A tile at this cell, and no other one on the way. */
-  function lay(w: World, cx: number, cy: number): Entity<GoldData> {
-    rd(w).goldIn = 1e9;
-    return spawn<GoldData>(w, { id: GOLD_ID, kind: "gold", x: centre(cx), y: centre(cy), r: 1, data: { cx, cy, ttl: goldLifeTicks } });
-  }
-
-  /** a at (5,5) with the bonus just claimed; v far away. */
-  function claimed(): World {
-    const w = arena({ a: [5, 5], v: [13, 11] });
-    noSink(w);
-    lay(w, 5, 5);
-    tick(w, {}, goldCaptureTicks);
-    expect([data(w, "a").gold, data(w, "a").goldSeq]).toEqual([goldBuffTicks, 1]);
-    return w;
-  }
-
-  /** Bricks everywhere but on these cells. */
-  function only(w: World, cells: [number, number][]): void {
-    rd(w).tiles = "b".repeat(config.cols * config.rows);
-    for (const [x, y] of cells) setTile(w, x, y, ".");
-  }
-
-  function layBomb(w: World, owner: string, cx: number, cy: number, fuse: number): void {
-    spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner, rootOwner: owner, fuse, fuseMax: config.fuseTicks, range: 2, type: "normal", cx, cy } });
-  }
-
-  describe("appearing", () => {
-    /** Ticks at which a tile appeared, with a check that there is never more than one. */
-    function appearances(w: World, ticks: number, each: (g: Entity<GoldData> | undefined) => void = () => {}): number[] {
-      const out: number[] = [];
-      for (let t = 1; t <= ticks; t++) {
-        tick(w);
-        const all = golds(w);
-        expect(all.length).toBeLessThanOrEqual(1);
-        if (all[0]?.data.ttl === goldLifeTicks) out.push(t);
-        each(all[0]);
-      }
-      return out;
-    }
-
-    it("after 4 s, then every 15 s; unclaimed it lies there until the next one, without a gap", () => {
-      const w = arena({ a: [1, 1] });
-      noSink(w);
-      expect([goldFirstTicks, goldEveryTicks]).toEqual([4 * config.tickHz, 15 * config.tickHz]);
-      let present = 0;
-      const at = appearances(w, goldFirstTicks + 3 * goldEveryTicks - 1, (g) => { if (g) present++; });
-      expect(at).toEqual([0, 1, 2].map((k) => goldFirstTicks + k * goldEveryTicks));
-      expect(present).toBe(3 * goldLifeTicks);
-    });
-
-    it("unclaimed it is gone after exactly goldLifeTicks ticks", () => {
-      const w = arena({ a: [1, 1] });
-      tick(w, {}, goldFirstTicks);
-      rd(w).goldIn = 1e9;
-      tick(w, {}, goldLifeTicks - 1);
-      expect(golds(w).map((g) => g.data.ttl)).toEqual([1]);
-      tick(w);
-      expect(golds(w)).toEqual([]);
-    });
-
-    it("an early claim does not bring the next one forward", () => {
-      const w = arena({ a: [1, 1] });
-      noSink(w);
-      tick(w, {}, goldFirstTicks);
-      const { cx, cy } = golds(w)[0].data;
-      put(w, "a", cx, cy);
-      tick(w, {}, goldCaptureTicks);
-      expect([golds(w).length, data(w, "a").goldSeq]).toEqual([0, 1]);
-      expect(appearances(w, goldEveryTicks)).toEqual([goldEveryTicks - goldCaptureTicks]);
-    });
-
-    it("on a safe, empty floor cell, far from every living player and never on a ring that sinks under it", () => {
-      let seen = 0;
-      for (let seed = 1; seed <= 30; seed++) {
-        const w = createWorld(seed * 101);
-        rules.init!(w);
-        const ids = [1, 2, 3, 4].map((i) => `bot:${i}`);
-        for (const id of ids) joinPlayer(w, rules, id, id);
-        for (let t = 0; t < 900; t++) {
-          const inputs: Record<string, Input> = {};
-          ids.forEach((id, i) => { inputs[id] = rules.bot!(w, id, i + 1); });
-          runTick(w, rules, inputs);
-          const g = golds(w)[0];
-          if (!g) continue;
-          const { cx, cy, ttl } = g.data;
-          expect({ seed, t, tile: tileAt(rd(w), cx, cy) }).toEqual({ seed, t, tile: "." });
-          if (ttl !== goldLifeTicks) continue;
-          seen++;
-          expect([g.id, g.x, g.y]).toEqual([GOLD_ID, centre(cx), centre(cy)]);
-          const near = bodies<PlayerData>(w, "player").filter((p) => !p.data.dead && Math.abs(cellOf(p.x) - cx) + Math.abs(cellOf(p.y) - cy) < goldMinCells);
-          expect({ seed, t, near: near.map((p) => p.id) }).toEqual({ seed, t, near: [] });
-          expect(dangerCells(w, rd(w)).has(idx(cx, cy))).toBe(false);
-          expect(bodies<BombData>(w, "bomb").some((b) => b.data.cx === cx && b.data.cy === cy)).toBe(false);
-          expect(bodies<PickupData>(w, "pickup").some((k) => k.data.cx === cx && k.data.cy === cy)).toBe(false);
-        }
-      }
-      expect(seen).toBeGreaterThan(60);
-    });
-
-    it("waits, trying every tick, while no cell is far enough from everyone; ghosts do not count", () => {
-      const w = arena({ a: [1, 1], b: [5, 1] });
-      noSink(w);
-      rd(w).speedIn = 1e9;
-      only(w, [[1, 1], [2, 1], [3, 1], [4, 1], [5, 1]]);
-      tick(w, {}, goldFirstTicks + 30);
-      expect([golds(w).length, rd(w).goldIn]).toEqual([0, 1]);
-      Object.assign(data(w, "b"), { dead: true, respawn: 100 });
-      tick(w);
-      expect(golds(w).map((g) => [g.data.cx, g.data.cy])).toEqual([[5, 1]]); // exactly goldMinCells from a
-      expect(rd(w).goldIn).toBe(goldEveryTicks); // counted from here
-    });
-
-    it("not on a pickup, nor on the reactor's cell while a new reactor is due", () => {
-      const w = arena({ a: [1, 1] });
-      noSink(w);
-      Object.assign(rd(w), { speedIn: 1e9, goldIn: 1, reactorIn: 100 });
-      delete w.entities[REACTOR_ID];
-      only(w, [[1, 1], [1, 2], [REACTOR_CX, REACTOR_CY], [REACTOR_CX + 1, REACTOR_CY]]);
-      const k = spawn<PickupData>(w, { kind: "pickup", x: 0, y: 0, r: 1, data: { type: SPEED_PICKUP, cx: REACTOR_CX + 1, cy: REACTOR_CY } });
-      tick(w, {}, 5);
-      expect(golds(w)).toEqual([]);
-      delete w.entities[k.id];
-      tick(w);
-      expect(golds(w).map((g) => g.data.cx)).toEqual([REACTOR_CX + 1]);
-    });
-
-    it("not on a ring that sinks within its life", () => {
-      for (const [sinkIn, sunk, n] of [[goldLifeTicks, 0, 0], [goldLifeTicks + 1, 0, 1], [goldLifeTicks, 1, 1]]) {
-        const w = arena({ a: [1, 1] });
-        only(w, [[1, 1], [12, 11], [13, 11]]); // ring 1
-        Object.assign(rd(w), { speedIn: 1e9, goldIn: 1, sinkIn: sinkIn + 1, sunk });
-        tick(w);
-        expect({ sinkIn: rd(w).sinkIn, sunk, n: golds(w).length }).toEqual({ sinkIn, sunk, n });
-      }
-    });
-  });
-
-  describe("claiming", () => {
-    it("takes 15 ticks in a row on its cell, protected or not", () => {
-      expect(goldCaptureTicks).toBe(15);
-      for (const protect of [0, 100]) {
-        const w = arena({ a: [5, 5] });
-        lay(w, 5, 5);
-        data(w, "a").protect = protect;
-        tick(w, {}, 14);
-        expect([data(w, "a").goldHold, data(w, "a").gold, data(w, "a").goldSeq, golds(w).length]).toEqual([14, 0, 0, 1]);
-        tick(w);
-        expect([data(w, "a").goldHold, data(w, "a").gold, data(w, "a").goldSeq, golds(w).length]).toEqual([0, goldBuffTicks, 1, 0]);
-      }
-    });
-
-    it("starts over after stepping off", () => {
-      const w = arena({ a: [5, 5] });
-      lay(w, 5, 5);
-      tick(w, {}, 14);
-      put(w, "a", 6, 5);
-      tick(w);
-      expect(data(w, "a").goldHold).toBe(0);
-      tick(w, { a: left }, 8); // walks back on
-      while (data(w, "a").goldHold < 14) tick(w);
-      expect(data(w, "a").gold).toBe(0);
-      tick(w);
-      expect(data(w, "a").gold).toBe(goldBuffTicks);
-    });
-
-    it("starts over after a shove, and ghosts do not count", () => {
-      const w = arena({ a: [8, 5], b: [1, 1] });
-      lay(w, 8, 5);
-      tick(w, {}, 13);
-      layBomb(w, "b", 5, 5, 1);
-      tick(w);
-      expect([cellOf(pl(w, "a").x), data(w, "a").goldHold]).toEqual([9, 0]);
-
-      const g = arena({ a: [5, 5] });
-      lay(g, 5, 5);
-      tick(g, {}, 10);
-      Object.assign(data(g, "a"), { dead: true, respawn: 100 });
-      tick(g, {}, 20);
-      expect([data(g, "a").goldHold, data(g, "a").goldSeq]).toEqual([0, 0]);
-    });
-
-    it("two players each count for themselves; the first one there gets it alone", () => {
-      const w = arena({ a: [1, 1], b: [5, 5] });
-      lay(w, 5, 5);
-      tick(w, {}, 5);
-      put(w, "a", 5, 5);
-      tick(w, {}, 9);
-      expect([data(w, "a").goldHold, data(w, "b").goldHold]).toEqual([9, 14]);
-      tick(w);
-      expect([data(w, "a").goldHold, data(w, "b").goldHold, data(w, "a").gold, data(w, "b").gold]).toEqual([0, 0, 0, goldBuffTicks]);
-      tick(w, {}, 20);
-      expect(data(w, "a").goldSeq).toBe(0);
-    });
-
-    it("a tie gives it to exactly one, not always the same", () => {
-      const winners = new Set<string>();
-      for (let seed = 1; seed <= 20; seed++) {
-        const w = arena({ a: [5, 5], b: [5, 5] }, seed);
-        lay(w, 5, 5);
-        tick(w, {}, goldCaptureTicks);
-        const won = ["a", "b"].filter((id) => data(w, id).gold > 0);
-        expect(won.length).toBe(1);
-        winners.add(won[0]);
-      }
-      expect(winners.size).toBe(2);
-    });
-  });
-
-  describe("bonus", () => {
-    it("lasts exactly 150 ticks of longer bombs, for the claimer only, and leaves their own range alone", () => {
-      expect(goldBuffTicks).toBe(150);
-      for (const [n, bonus] of [[1, 1], [150, 1], [151, 0]]) { // the drop is the n-th tick after the claim
-        const w = claimed();
-        tick(w, {}, n - 1);
-        tick(w, { a: bomb, v: bomb });
-        const range = (id: string) => bombs(w).find((b) => b.data.owner === id)!.data.range;
-        expect({ n, a: range("a"), v: range("v") }).toEqual({ n, a: config.blastRange + bonus, v: config.blastRange });
-        expect([data(w, "a").range, data(w, "a").gold]).toEqual([config.blastRange, Math.max(0, 150 - n)]);
-      }
-    });
-
-    it("goes past maxBlastRange", () => {
-      const w = claimed();
-      data(w, "a").range = config.maxBlastRange;
-      tick(w, { a: bomb });
-      expect(bombs(w)[0].data.range).toBe(config.maxBlastRange + config.goldRangeBonus);
-    });
-
-    it("a second claim starts the time anew instead of adding to it", () => {
-      const w = claimed();
-      tick(w, {}, 50);
-      lay(w, 5, 5);
-      tick(w, {}, goldCaptureTicks);
-      expect([data(w, "a").gold, data(w, "a").goldSeq]).toEqual([goldBuffTicks, 2]);
-    });
-
-    it("a knockout counts once meanwhile, burnt or shoved into the sea", () => {
-      for (const sea of [false, true]) {
-        const w = arena({ a: [1, 1], v: [sea ? 8 : 7, 5] });
-        setTile(w, 9, 5, WATER);
-        data(w, "v").bombs = 0;
-        data(w, "a").gold = 100;
-        layBomb(w, "a", 5, 5, 1);
-        tick(w);
-        expect([data(w, "v").dead, data(w, "v").drowned, data(w, "a").ko, data(w, "a").score]).toEqual([true, sea, 1, 1]);
-      }
-    });
-
-    it("a knockout ends it; the bombs spilled in it still have the longer range", () => {
-      const w = claimed();
-      layBomb(w, "v", 5, 3, 1);
-      tick(w);
-      expect([data(w, "a").dead, data(w, "a").gold]).toEqual([true, 0]);
-      expect(bombs(w).map((b) => [b.data.type, b.data.range])).toEqual([[SPILL_BOMB, config.blastRange + config.goldRangeBonus]]);
-    });
-  });
-
-  describe("detonation", () => {
-    const { goldWarnTicks, goldBlastRange, blastTicks }: Record<string, number> = config;
-    const at = (w: World, cx: number, cy: number) => blasts(w).find((b) => b.data.cx === cx && b.data.cy === cy)?.data;
-    const cells = (w: World, cx: number, cy: number) => crossCells(rd(w), cx, cy, goldBlastRange);
-
-    /** The given players, no pickups, rings or reactor in the way, and a tile at (5,5) that detonates in `ttl` ticks. */
-    function due(players: Record<string, [number, number]>, ttl = 1): World {
-      const w = arena(players);
-      noSink(w);
-      Object.assign(rd(w), { speedIn: 1e9, reactorIn: 1e9 });
-      delete w.entities[REACTOR_ID];
-      lay(w, 5, 5).data.ttl = ttl;
-      return w;
-    }
-
-    it("comes exactly goldLifeTicks after the tile appeared, two cells each way, for nobody, and burns blastTicks", () => {
-      const w = arena({ a: [1, 1] });
-      noSink(w);
-      Object.assign(rd(w), { speedIn: 1e9, level: 3 }); // late in the round it is no longer
-      rd(w).ticksLeft = 40 * config.tickHz;
-      lay(w, 5, 5);
-      tick(w, {}, goldLifeTicks - 1);
-      expect([golds(w).length, blasts(w).length]).toEqual([1, 0]);
-      tick(w);
-      expect(golds(w)).toEqual([]);
-      expect(blasts(w).map((b) => b.data)).toEqual([{ owner: "", ticksLeft: blastTicks, cx: 5, cy: 5, up: 2, down: 2, left: 2, right: 2, gold: true }]);
-      tick(w, {}, blastTicks - 1);
-      expect(blasts(w).length).toBe(1);
-      tick(w);
-      expect(blasts(w)).toEqual([]);
-    });
-
-    it("stops at pillars and water, and breaks only the first brick", () => {
-      const w = due({ a: [1, 1] });
-      setTile(w, 6, 5, "#");
-      setTile(w, 5, 7, WATER);
-      setTile(w, 4, 5, "b");
-      setTile(w, 3, 5, "b");
-      tick(w);
-      expect(at(w, 5, 5)).toMatchObject({ up: 2, down: 1, left: 1, right: 0 });
-      expect([tileAt(rd(w), 4, 5), tileAt(rd(w), 3, 5)]).toEqual([".", "b"]);
-    });
-
-    it("a claimed tile never detonates, not even one claimed on its last tick", () => {
-      const w = due({ a: [5, 5] }, goldCaptureTicks + 1);
-      tick(w, {}, goldCaptureTicks);
-      expect([data(w, "a").goldSeq, golds(w).length]).toEqual([1, 0]);
-      for (let t = 0; t < goldLifeTicks; t++) {
-        tick(w);
-        expect(blasts(w)).toEqual([]);
-      }
-      const late = due({ a: [5, 5] }, goldCaptureTicks); // one tick too late
-      tick(late, {}, goldCaptureTicks);
-      expect([data(late, "a").goldSeq, data(late, "a").dead]).toEqual([0, true]);
-    });
-
-    it("knocks out without a score for anybody, the leader too; shield and protection help as usual", () => {
-      const w = due({ v: [5, 4], s: [4, 5], p: [6, 5], x: [13, 11] });
-      Object.assign(data(w, "v"), { ko: 5, lead: true });
-      data(w, "s").shield = true;
-      data(w, "p").protect = 100;
-      tick(w);
-      expect(data(w, "v")).toMatchObject({ dead: true, deaths: 1, killer: "", drowned: false, ko: 5, lead: true });
-      expect(data(w, "s")).toMatchObject({ dead: false, shield: false, shieldSeq: 1 });
-      expect(data(w, "p").dead).toBe(false);
-      tick(w, {}, blastTicks + config.spillFuseTicks); // the victim's spilled bomb is nobody's either
-      for (const id of ["v", "s", "p", "x"]) {
-        expect({ id, ...data(w, id) }).toMatchObject({ id, ko: id === "v" ? 5 : 0, score: 0, bountySeq: 0, koRange: 0, extraIn: 0 });
-      }
-    });
-
-    it("the spilled bomb of its victim is nobody's; a bomb which that sets off is its own owner's", () => {
-      const w = due({ v: [5, 4], b: [1, 11] });
-      layBomb(w, "b", 5, 2, 40); // out of the golden cross, in reach of the bomb spilled on (5,4)
-      tick(w);
-      expect(bombs(w).filter((b) => b.data.type === SPILL_BOMB).map((b) => b.data.rootOwner)).toEqual([""]);
-      tick(w, {}, config.spillFuseTicks);
-      expect(at(w, 5, 4)).toMatchObject({ owner: "", spill: "v" });
-      expect(at(w, 5, 2)!.owner).toBe("b");
-    });
-
-    it("shoves a player just beyond a full arm; one shoved into the sea drowns for nobody", () => {
-      const w = due({ a: [8, 5], v: [5, 8] });
-      setTile(w, 5, 9, WATER);
-      tick(w);
-      expect([cellOf(pl(w, "a").x), data(w, "a").dead]).toEqual([9, false]);
-      expect(data(w, "v")).toMatchObject({ dead: true, drowned: true, killer: "" });
-      expect([data(w, "a").score, data(w, "a").ko]).toEqual([0, 0]);
-    });
-
-    it("a player's bomb in an arm goes off for its owner, with all that follows", () => {
-      const w = due({ a: [1, 11], b: [13, 11], v: [9, 6], m: [6, 5], s: [7, 8] });
-      layBomb(w, "a", 7, 5, 40);
-      layBomb(w, "b", 9, 5, 40);
-      tick(w);
-      expect(blasts(w).map((b) => [b.data.cx, b.data.owner]).sort()).toEqual([[5, ""], [7, "a"], [9, "a"]]);
-      expect(data(w, "a").extraIn).toBe(0);
-      // m stood in the golden cross and in a's: a's knockout. s was shoved by a's bomb.
-      expect([data(w, "v").killer, data(w, "m").killer]).toEqual(["a", "a"]);
-      expect([cellOf(pl(w, "s").y), data(w, "s").dead]).toEqual([9, false]);
-      expect([data(w, "a").ko, data(w, "a").score, data(w, "b").score]).toEqual([2, 2, 0]);
-      expect(data(w, "b").extraIn).toBe(config.extraBombTicks); // b's own bomb blasted
-    });
-
-    it("a player's bomb on the tile's own cell goes off along with it and is its owner's", () => {
-      const w = due({ a: [1, 11], v: [8, 5] });
-      layBomb(w, "a", 5, 5, 40);
-      bombs(w)[0].data.range = 3; // reaches v, whom the golden blast does not
-      tick(w);
-      expect(bombs(w).filter((b) => b.data.type !== SPILL_BOMB)).toEqual([]);
-      expect(blasts(w).map((b) => [b.data.owner, b.data.right, b.data.gold]).sort()).toEqual([["", 2, true], ["a", 3, undefined]]);
-      expect([data(w, "v").killer, data(w, "a").score, data(w, "a").ko]).toEqual(["a", 1, 1]);
-    });
-
-    it("a bomb dropped into its fire is its owner's too", () => {
-      const w = due({ a: [6, 5], v: [8, 5] });
-      data(w, "a").protect = 100;
-      tick(w);
-      put(w, "v", 8, 5); // shoved
-      data(w, "a").protect = 100;
-      tick(w, { a: bomb });
-      tick(w);
-      expect(at(w, 6, 5)!.owner).toBe("a");
-      expect([data(w, "v").killer, data(w, "a").score, data(w, "a").ko]).toEqual(["a", 1, 1]);
-    });
-
-    it("a bomb that a rival's blast reaches in the same tick goes off for the rival", () => {
-      const w = due({ a: [1, 11], b: [13, 11] });
-      layBomb(w, "a", 7, 5, 40);
-      layBomb(w, "b", 9, 5, 1);
-      tick(w);
-      expect(at(w, 7, 5)!.owner).toBe("b");
-    });
-
-    it("sets off the reactor for nobody; a bomb the reactor reaches is its owner's", () => {
-      const w = arena({ v: [REACTOR_CX - 1, REACTOR_CY], a: [1, 1], u: [11, 6] });
-      noSink(w);
-      lay(w, REACTOR_CX, REACTOR_CY - 1).data.ttl = 1;
-      layBomb(w, "a", REACTOR_CX + 2, REACTOR_CY, 40);
-      setTile(w, 9, 6, ".");
-      setTile(w, 10, 6, ".");
-      tick(w);
-      expect([reactor(w), rd(w).reactorIn]).toEqual([undefined, config.reactorRespawnTicks]);
-      expect(at(w, REACTOR_CX, REACTOR_CY)!.owner).toBe("");
-      expect(data(w, "v")).toMatchObject({ dead: true, killer: "" });
-      expect(at(w, REACTOR_CX + 2, REACTOR_CY)!.owner).toBe("a");
-      expect(data(w, "u").killer).toBe("a");
-      expect([data(w, "a").score, data(w, "a").ko]).toEqual([1, 1]);
-    });
-
-    it("its cross, and that of a bomb it would set off, is danger only in the last 45 ticks; nobody is placed there", () => {
-      const w = due({ a: [1, 1] }, goldWarnTicks + 1);
-      expect(goldWarnTicks).toBe(45);
-      layBomb(w, "a", 7, 5, 1000); // burns by itself much later
-      const bot = () => rules.bot!(w, "a", 0);
-      put(w, "a", 5, 4);
-      expect(dangerCells(w, rd(w))).toEqual(new Set(crossCells(rd(w), 7, 5, 2)));
-      expect(bot().dy).toBeLessThanOrEqual(0);
-      tick(w);
-      for (let ttl = goldWarnTicks; ttl > 0; ttl--) {
-        expect(golds(w)[0].data.ttl).toBe(ttl);
-        expect(dangerCells(w, rd(w))).toEqual(new Set([...cells(w, 5, 5), ...crossCells(rd(w), 7, 5, 2)]));
-        tick(w);
-      }
-      const spawns = due({ a: [1, 1] }, goldWarnTicks);
-      only(spawns, [[5, 4], [5, 5], [5, 6], [11, 1], [12, 1]]);
-      for (let k = 0; k < 20; k++) expect(freeCell(spawns, rd(spawns))[0]).toBeGreaterThan(10);
-    });
-  });
-
-  describe("bots", () => {
-    const botTick = (w: World) => tick(w, { bot: rules.bot!(w, "bot", 1) });
-    const cell = (w: World) => [cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)];
-
-    /** A lone bot, with a rival far off, and a tile at (9,1). */
-    function field(bot: [number, number], ttl = goldLifeTicks): World {
-      const w = arena({ bot, v: [13, 11] });
-      noSink(w);
-      rd(w).speedIn = 1e9;
-      lay(w, 9, 1).data.ttl = ttl;
-      return w;
-    }
-
-    it("walk straight to a tile, past a brick and a pickup, stay on it and claim it", () => {
-      const w = field([1, 1]);
-      setTile(w, 1, 3, "b"); // worth a bomb right here
-      spawn<PickupData>(w, { kind: "pickup", x: centre(1), y: centre(2), r: 1, data: { type: SPEED_PICKUP, cx: 1, cy: 2 } });
-      let on = 0;
-      for (let t = 0; t < 8 * 8 + goldCaptureTicks + 4 && !data(w, "bot").goldSeq; t++) {
-        botTick(w);
-        expect(bombs(w)).toEqual([]);
-        if (on) expect(cell(w)).toEqual([9, 1]);
-        if (cell(w)[0] === 9) on++;
-      }
-      expect([data(w, "bot").goldSeq, on]).toEqual([1, goldCaptureTicks]);
-    });
-
-    it("do not chase one while they hold the bonus, nor without time to claim it, nor further than 12 steps", () => {
-      const first = (w: World) => { setTile(w, 1, 3, "b"); w.tick = 700; for (let t = 0; t < 7; t++, w.tick++) if (rules.bot!(w, "bot", 0).action) return "bomb"; return "go"; };
-      expect(first(field([1, 1]))).toBe("go");
-      const holds = field([1, 1]);
-      data(holds, "bot").gold = 100;
-      expect(first(holds)).toBe("bomb");
-      expect(first(field([1, 1], config.goldWarnTicks + goldCaptureTicks + 8 * 8 - 1))).toBe("bomb");
-      const far = field([1, 1]);
-      Object.assign(golds(far)[0].data, { cx: 13, cy: 1 });
-      expect(first(far)).toBe("go"); // 12 steps
-      Object.assign(golds(far)[0].data, { cx: 13, cy: 2 });
-      expect(first(far)).toBe("bomb"); // 13
-    });
-
-    it("flee a bomb rather than hold on to the tile", () => {
-      const w = field([9, 1]);
-      layBomb(w, "v", 11, 1, 20);
-      for (let t = 0; t < 20 + config.blastTicks; t++) botTick(w);
-      expect(data(w, "bot").deaths).toBe(0);
-      for (let t = 0; t < 60 && !data(w, "bot").goldSeq; t++) botTick(w);
-      expect(data(w, "bot").goldSeq).toBe(1); // it comes back once the line is clear
-    });
-
-    it("leave the cross before the blast, and stay out while it burns", () => {
-      for (const start of [[9, 1], [8, 1], [9, 3]] as [number, number][]) {
-        const w = field(start, config.goldWarnTicks);
-        const cross = new Set(crossCells(rd(w), 9, 1, config.goldBlastRange));
-        expect(cross.has(idx(...start))).toBe(true);
-        let blasted = false;
-        for (let t = 0; t < config.goldWarnTicks + config.blastTicks - 1; t++) {
-          botTick(w);
-          if (!blasts(w).some((b) => b.data.gold)) continue;
-          blasted = true;
-          expect(cross.has(idx(...(cell(w) as [number, number])))).toBe(false);
-        }
-        expect([blasted, data(w, "bot").deaths]).toEqual([true, 0]);
-      }
-    });
-  });
-
-  it("the end of a round clears the tile, the bonus and the count; a new round starts over", () => {
-    const w = claimed();
-    lay(w, 5, 5);
-    tick(w, {}, 5);
-    rd(w).ticksLeft = 1;
-    tick(w);
-    expect(rd(w).phase).toBe("results");
-    expect([golds(w).length, data(w, "a").gold, data(w, "a").goldHold]).toEqual([0, 0, 0]);
-    lay(w, 5, 5); // whatever is left goes with the restart, too
-    Object.assign(data(w, "a"), { gold: 9, goldHold: 9 });
-    tick(w, {}, config.resultsSeconds * config.tickHz);
-    expect([rd(w).round, rd(w).goldIn, golds(w).length, data(w, "a").gold, data(w, "a").goldHold]).toEqual([2, goldFirstTicks, 0, 0, 0]);
-    tick(w, {}, goldFirstTicks - 1);
-    expect(golds(w)).toEqual([]);
-    tick(w);
-    expect(golds(w).length).toBe(1);
-  });
-});
-
 describe("bots and determinism", () => {
   function botRun(seed: number, ticks: number, each: (w: World) => void = () => {}): World {
     const w = createWorld(seed);
@@ -3255,6 +2716,12 @@ describe("bots and determinism", () => {
 
   it("same seed and inputs give the same world", () => {
     expect(JSON.stringify(botRun(9, 600))).toBe(JSON.stringify(botRun(9, 600)));
+  });
+
+  it("over a whole bot round nothing exists but players, bombs, blasts, pickups and the round", () => {
+    const kinds = new Set<string>();
+    botRun(9, config.roundSeconds * config.tickHz, (w) => { for (const e of Object.values(w.entities)) kinds.add(e.kind); });
+    expect([...kinds].sort()).toEqual(["blast", "bomb", "pickup", "player", "round"]);
   });
 
   it("ghosts of a full bot round place revenge bombs and knock rivals out with them", () => {
