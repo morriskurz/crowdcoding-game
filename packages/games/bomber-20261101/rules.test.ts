@@ -2292,6 +2292,7 @@ describe("chain leader", () => {
 
   it("surviving as leader is worth nothing, however long", () => {
     const w = field({ a: 6 });
+    data(w, "a").chainIn = 1e9; // holds back the halving
     tick(w, {}, 120 * config.tickHz);
     expect([data(w, "a").lead, data(w, "a").deaths]).toEqual([true, 0]);
     for (const p of bodies<PlayerData>(w, "player")) expect(p.data.score).toBe(0);
@@ -2304,6 +2305,158 @@ describe("chain leader", () => {
     tick(w, {}, 1 + config.resultsSeconds * config.tickHz);
     expect(rd(w).round).toBe(2);
     expect(leaders(w)).toEqual([]);
+  });
+});
+
+describe("chain decay", () => {
+  const H = config.chainHalveTicks;
+  const data = (w: World, id: string) => pl(w, id).data;
+  const leaders = (w: World) => bodies<PlayerData>(w, "player").filter((p) => p.data.lead).map((p) => p.id);
+  const state = (w: World, id: string) => [data(w, id).chain, data(w, id).chainIn];
+
+  /** Players apart from each other without bombs to spill (a spilled bomb would extend a chain). */
+  function field(): World {
+    const w = arena({ a: [3, 3], b: [11, 3], v: [11, 9] });
+    noSink(w);
+    data(w, "v").bombs = 0;
+    return w;
+  }
+
+  /** a's own bomb at (3,3) goes off this tick; v stands next to it when `ko`. */
+  function blow(w: World, ko: boolean): void {
+    put(w, "a", 3, 3);
+    tick(w, { a: bomb });
+    put(w, "a", 3, 9);
+    if (ko) put(w, "v", 4, 3);
+    bombs(w)[0].data.fuse = 1;
+    const before = data(w, "a").ko;
+    tick(w);
+    expect(data(w, "a").ko - before).toBe(ko ? 1 : 0);
+  }
+
+  it("halves exactly chainHalveTicks ticks after the knockout, not a tick earlier", () => {
+    const w = field();
+    blow(w, true);
+    expect(state(w, "a")).toEqual([1, H]);
+    data(w, "a").chain = 4;
+    tick(w, {}, H - 1);
+    expect(state(w, "a")).toEqual([4, 1]);
+    tick(w);
+    expect(state(w, "a")).toEqual([2, H]);
+  });
+
+  it("goes 5, 2, 1, 0, one countdown each; the origin stays until 0; chainSeq and score never change", () => {
+    const w = field();
+    blow(w, true);
+    const a = data(w, "a");
+    a.chain = 5;
+    const { chainSeq, score } = a;
+    for (const [chain, chainIn, cx, cy] of [[2, H, 3, 3], [1, H, 3, 3], [0, 0, -1, -1], [0, 0, -1, -1]]) {
+      tick(w, {}, H);
+      expect([a.chain, a.chainIn, a.chainCx, a.chainCy]).toEqual([chain, chainIn, cx, cy]);
+      expect([a.chainSeq, a.score]).toEqual([chainSeq, score]);
+    }
+  });
+
+  it("a knockout restarts the countdown, whichever chain it comes with", () => {
+    const w = field();
+    blow(w, true);
+    tick(w, {}, 100);
+    expect(state(w, "a")).toEqual([1, H - 100]);
+    blow(w, true);
+    expect(state(w, "a")).toEqual([1, H]);
+  });
+
+  it("a knockout in the tick of the halving comes after it and starts a full countdown", () => {
+    const w = field();
+    Object.assign(data(w, "a"), { chain: 5, chainIn: 1 });
+    put(w, "v", 7, 7);
+    spawn<BlastData>(w, { kind: "blast", x: centre(7), y: centre(7), r: 1, data: { owner: "a", ticksLeft: 2, cx: 7, cy: 7, up: 0, down: 0, left: 0, right: 0 } });
+    tick(w);
+    expect(data(w, "a").ko).toBe(1);
+    expect(state(w, "a")).toEqual([2, H]);
+  });
+
+  it("knocking yourself out is no credit", () => {
+    const w = field();
+    Object.assign(data(w, "a"), { chain: 2, chainIn: 50, bombs: 0 });
+    Object.assign(data(w, "b"), { chain: 5, chainIn: 90 }); // the leader: a keeps the chain
+    put(w, "a", 7, 7);
+    spawn<BlastData>(w, { kind: "blast", x: centre(7), y: centre(7), r: 1, data: { owner: "a", ticksLeft: 2, cx: 7, cy: 7, up: 0, down: 0, left: 0, right: 0 } });
+    tick(w);
+    expect(data(w, "a").dead).toBe(true);
+    expect(state(w, "a")).toEqual([2, 49]);
+  });
+
+  it("a chain without a knockout starts a countdown when none runs, but never restarts one", () => {
+    const w = field();
+    blow(w, false);
+    expect(state(w, "a")).toEqual([1, H]);
+    tick(w, {}, 98);
+    blow(w, false); // two ticks
+    expect([data(w, "a").chainSeq, ...state(w, "a")]).toEqual([2, 1, H - 100]);
+  });
+
+  it("a chain without a countdown gets one instead of being halved; a countdown without a chain ends", () => {
+    const w = field();
+    data(w, "a").chain = 4;
+    data(w, "b").chainIn = 7;
+    tick(w);
+    expect([state(w, "a"), state(w, "b")]).toEqual([[4, H], [0, 0]]);
+  });
+
+  it("the lead passes in the tick the leader's chain falls below a rival's; at 0 nobody leads", () => {
+    const w = field();
+    Object.assign(data(w, "a"), { chain: 5, chainIn: 2 });
+    Object.assign(data(w, "b"), { chain: 3, chainIn: 100 });
+    tick(w);
+    expect(leaders(w)).toEqual(["a"]);
+    tick(w);
+    expect([data(w, "a").chain, ...leaders(w)]).toEqual([2, "b"]);
+    data(w, "a").chain = 0;
+    Object.assign(data(w, "b"), { chain: 1, chainIn: 2 });
+    tick(w);
+    expect(leaders(w)).toEqual(["b"]);
+    tick(w);
+    expect([data(w, "b").chain, ...leaders(w)]).toEqual([0]);
+  });
+
+  it("a drowning restarts it, although the chain grows after the knockout", () => {
+    const w = arena({ a: [5, 5], v: [8, 5] });
+    tick(w, { a: bomb });
+    put(w, "a", 9, 9);
+    setTile(w, 9, 5, WATER);
+    Object.assign(data(w, "a"), { chain: 3, chainIn: 40 });
+    bombs(w)[0].data.fuse = 1;
+    tick(w);
+    expect(data(w, "v").drowned).toBe(true);
+    expect(state(w, "a")).toEqual([2, H]);
+  });
+
+  it("runs for ghosts, and stands still during the results", () => {
+    const w = field();
+    Object.assign(data(w, "a"), { chain: 4, chainIn: 1, dead: true, respawn: 1000 });
+    tick(w);
+    expect(state(w, "a")).toEqual([2, H]);
+    rd(w).ticksLeft = 1;
+    tick(w);
+    expect(rd(w).phase).toBe("results");
+    tick(w, {}, 10);
+    expect(state(w, "a")).toEqual([2, H - 1]);
+  });
+
+  it("the leader's knockout and a new round clear it", () => {
+    const w = field();
+    Object.assign(data(w, "v"), { chain: 3, chainIn: 90, lead: true });
+    Object.assign(data(w, "b"), { chain: 2, chainIn: 200 });
+    blow(w, true);
+    expect(state(w, "v")).toEqual([0, 0]);
+    rd(w).ticksLeft = 1;
+    tick(w);
+    expect(data(w, "b").chainIn).toBeGreaterThan(0);
+    tick(w, {}, config.resultsSeconds * config.tickHz);
+    expect(rd(w).round).toBe(2);
+    for (const id of ["a", "b", "v"]) expect(state(w, id)).toEqual([0, 0]);
   });
 });
 
@@ -2887,6 +3040,20 @@ describe("bots and determinism", () => {
     });
     expect(led).toBeGreaterThan(100);
     expect(holders.size).toBeGreaterThan(1); // the lead changes hands
+  });
+
+  it("a chain countdown runs exactly while there is a chain, at every tick", () => {
+    let halved = 0;
+    const last = new Map<string, [number, number]>();
+    botRun(9, 1500, (w) => {
+      for (const { id, data: d } of bodies<PlayerData>(w, "player")) {
+        expect({ tick: w.tick, id, runs: d.chainIn > 0 }).toEqual({ tick: w.tick, id, runs: d.chain > 0 });
+        const [chain, seq] = last.get(id) ?? [0, 0];
+        if (d.chain > 0 && d.chain < chain && d.chainSeq === seq) halved++;
+        last.set(id, [d.chain, d.chainSeq]);
+      }
+    });
+    expect(halved).toBeGreaterThan(0);
   });
 
   it("over a whole round every score is 1 per knockout plus 5 per leader bounty, at every tick", () => {

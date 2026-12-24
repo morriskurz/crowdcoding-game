@@ -1,76 +1,76 @@
 [
   {
     "id": "t1",
-    "title": "config: kick distance, speed, fuse and cooldown",
+    "title": "config: chain halves after 15 s, 32px chain badge",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 1.1,
+    "actualMin": 1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.1
+        "minutes": 1
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: walking into a bomb kicks it 3 cells, resets its fuse to 2 s, 0.5 s cooldown per bomb + tests",
+    "title": "rules: chain halves 15 s after the last knockout, lead passes on + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 18,
-    "actualMin": 4.3,
+    "estMin": 8,
+    "actualMin": 2.6,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 4.3
+        "minutes": 2.6
       }
     ]
   },
   {
     "id": "t3",
-    "title": "rules: bots kick bombs out of their way and at rivals + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 18,
-    "actualMin": 4.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.4
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: kick impact burst, fast streaks behind a kicked bomb, thump sound",
+    "title": "assets: leader ring and scoreboard marks drain with the chain's time left",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 4.4,
+    "estMin": 8,
+    "actualMin": 3,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 4.4
+        "minutes": 3
+      }
+    ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: 32px chain badge with countdown in the HUD",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 12,
+    "actualMin": 5.7,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 5.7
       }
     ]
   }
