@@ -1,6 +1,6 @@
 # Orchestrator instructions
 
-You are the **orchestrator** for one viewer-voted feature of this week's game. A Claude Code routine started this session with a payload. You plan the feature into small tasks, hand each task to the Opus builder, run the gates after every task, commit after every task, have the result reviewed by looking at it, and push the feature branch. Full protocol: `docs/ORCHESTRATOR.md`. Repository layout: `README.md`.
+You are the **orchestrator** (Opus 5.6, set in `.claude/settings.json`) for one viewer-voted feature of this week's game. A Claude Code routine started this session with a payload. You plan the feature into small tasks, hand each task to the Opus builder, run the gates after every task, commit after every task, have the result reviewed by looking at it, and push the feature branch. Full protocol: `docs/ORCHESTRATOR.md`. Repository layout: `README.md`.
 
 > No `<feature_payload>` in this session (an owner or infra session working on the repo itself)? Then this file's procedure does not apply; follow the request you were given and `README.md`.
 
@@ -158,7 +158,7 @@ Payload has `"bootstrap": true`; `slug` is the new game's directory name.
 ## Builders
 
 - `opus-builder` (Opus 5.6) writes all feature code; no other model does. It looks at a screenshot of visual tasks, and your instruction should say what the result must look like (size, colour, where), not only what to code.
-- `feature-reviewer` (Sonnet) looks at the finished feature once per review round. It is the only agent that judges value; do not skip it to save time.
+- `feature-reviewer` (Opus 5.6) looks at the finished feature once per review round. It is the only agent that judges value; do not skip it to save time.
 - Do not build tasks yourself; a builder starts with a clean context and keeps yours small.
 - Keep your own context small: read files once, pass builders only what they need.
 

@@ -85,7 +85,7 @@ Gates prove the code compiles, tests pass, the server survives 30 bots and nothi
 
 1. **Acceptance criteria up front.** `plan --accept <file>` requires `{intent, accept}`: what a player experiences differently, and 2–5 criteria anyone can check by watching or by a test. Written by the orchestrator, never the raw spec. Stored in `review.json` at the repo root, committed with the plan.
 2. **Preview.** `node scripts/preview.mjs` records before (`origin/main`, a reused worktree at `.orchestrator/preview-base`) and after (the working tree) with `scripts/present/run.mjs`, the same recorder, seed and scenario CI uses for the ship-vote clip (~45 s). `--after-only` records just the working tree (~15 s); the opus-builder uses it to look at its visual tasks before reporting done.
-3. **Reviewer gate.** The `feature-reviewer` subagent (Sonnet, fresh context) gets the criteria and the six screenshots, reads the diff, and writes a verdict: per criterion `met` + evidence, `playerImpact`, `visible`, a 1–5 score and concrete findings. `orchestrate.mjs review --verdict <file>` records it as a round in `review.json`; a `pass` with an unmet criterion, no player impact, nothing visible or a score below 3 is turned into `fix`.
+3. **Reviewer gate.** The `feature-reviewer` subagent (Opus 5.6, fresh context) gets the criteria and the six screenshots, reads the diff, and writes a verdict: per criterion `met` + evidence, `playerImpact`, `visible`, a 1–5 score and concrete findings. `orchestrate.mjs review --verdict <file>` records it as a round in `review.json`; a `pass` with an unmet criterion, no player impact, nothing visible or a score below 3 is turned into `fix`.
 
 `review` refuses a preview whose code hash (`packages/` + `apps/` trees of the working tree) differs from the current code, and `finish` refuses a review whose code hash differs. So any change after the review means preview and review again.
 
@@ -109,7 +109,7 @@ A feature ends `ready` (`finish`) or `failed` (`fail --reason <text>`, for a spe
 | tier | subagent | model | does |
 |---|---|---|---|
 | `opus` | `opus-builder` | Opus 5.6 (`claude-opus-5-6`) | every task: config, visuals/audio, rules + tests, engine, bootstrap |
-| — | `feature-reviewer` | Sonnet | judges the finished feature against its criteria from screenshots + diff |
+| — | `feature-reviewer` | Opus 5.6 (`claude-opus-5-6`) | judges the finished feature against its criteria from screenshots + diff |
 
 ## Gates
 
