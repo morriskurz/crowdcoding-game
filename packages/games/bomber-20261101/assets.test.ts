@@ -520,12 +520,17 @@ describe("HUD layout", () => {
   }
   const hit = (a: Box, b: Box) => a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01 && a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01;
 
+  const REPEATS = /^score$|^score \d|^round \d/i; // what the goal line and the ranking already say
+
   it("keeps the whole arena on screen and the timer and scoreboard off it and off each other", () => {
     for (const [W, H] of SCREENS) for (const phase of ["play", "results"]) {
       const { arena, boxes, texts } = frame(W, H, { phase });
       const where = `${W}x${H} ${phase}`;
       const l = hudLayout(W, H);
-      expect(texts.map((t) => t.s), where).toContain("SCORE");
+      expect(texts.filter((t) => REPEATS.test(t.s)).map((t) => t.s), where).toEqual([]);
+      const rows = texts.filter((t) => /^(?:\d\. )?Pla/.test(t.s)).length;
+      expect(rows, where).toBeGreaterThanOrEqual(l.board.rows);
+      expect(boxes[1].h, where).toBeCloseTo(9 + rows * (l.mode === "stack" ? 20 : 24), 0); // rows only, no title row
       for (const k of ["x", "y", "w", "h"] as const) expect(arena[k], where).toBeCloseTo(l.arena[k], 3);
       expect(boxes, where).toHaveLength(2);
       expect(boxes[0].h, where).toBeCloseTo(53, 0); // the timer
@@ -582,7 +587,7 @@ describe("HUD layout", () => {
     expect(texts.filter((t) => t.s === GOAL_TEXT)).toHaveLength(1);
   });
 
-  const STATUS = /next round|revenge bomb|back in|ring sinks|KO x|SPEED|fuses in|reactor in|^score \d|^round \d/i;
+  const STATUS = /next round|revenge bomb|back in|ring sinks|KO x|SPEED|fuses in|reactor in/i;
   it("writes nothing over the arena and exactly one status line, in the timer panel, on every screen", () => {
     const pressure = { level: 0, fuse: 45, nextIn: 400, ticksLeft: 1500, reactorIn: 200 };
     const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
@@ -604,6 +609,20 @@ describe("HUD layout", () => {
       expect(status, where).toHaveLength(1);
       expect(status[0].s, where).toContain(want); // whole, never cut off before its seconds
       expect(status[0].y, where).toBe(timer.y + 41);
+    }
+  });
+
+  it("shows only the clock in the timer panel, and no score or round text, when no countdown runs", () => {
+    const calm = { sinkIn: 0, nextIn: 0, reactorIn: 0 };
+    for (const [W, H] of SCREENS) for (const me of ["p1", ""]) {
+      const { boxes, texts } = frame(W, H, calm, me);
+      const where = `${W}x${H} ${me || "spectator"}`;
+      expect(boxes, where).toHaveLength(2);
+      expect(boxes[0].h, where).toBeCloseTo(37, 0);
+      const { timer, board } = hudLayout(W, H);
+      expect(texts.filter((t) => hit(t.box, boxes[0])).map((t) => [t.s, t.y]), where).toEqual([["1:00", timer.y + 20]]);
+      expect(boxes[1].y, where).toBe(board.y + 0.5); // the board stays where it is
+      expect(texts.filter((t) => REPEATS.test(t.s) || STATUS.test(t.s)).map((t) => t.s), where).toEqual([]);
     }
   });
 
@@ -638,14 +657,13 @@ describe("HUD layout", () => {
 
 describe("status line", () => {
   const T = config.tickHz;
-  const info = { score: 12.5, rank: 3, players: 9, reactor: false };
   const calm = { phase: "play" as const, round: 4, ticksLeft: 2000, sunk: 0, sinkIn: 0, level: 0, nextIn: 0, reactorIn: 0 };
-  const text = (rd: Record<string, unknown>, me?: Record<string, unknown>, over = {}) => statusLine({ ...calm, ...rd }, me, { ...info, ...over }).text;
+  const text = (rd: Record<string, unknown>, me?: Record<string, unknown>, reactor = false) => statusLine({ ...calm, ...rd }, me, reactor).text;
 
   it("shows the most urgent thing first: each beats everything below it", () => {
     // From the least to the most urgent, each added to what is already going on.
     const steps: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
-      ["Score 12 · #3 of 9", {}, {}],
+      ["", {}, {}],
       ["Reactor in 20s", { reactorIn: 20 * T }, {}],
       ["SHORT FUSES IN 10", { nextIn: 10 * T }, {}],
       ["SPEED 5.5s", {}, { boost: 5.5 * T }],
@@ -665,14 +683,14 @@ describe("status line", () => {
     expect(text({ sinkIn: 300, nextIn: 200, level: 2 }, {})).toBe("Shorter fuses in 14s");
     expect(text({ nextIn: 60, level: 1 }, {})).toBe("SHORTER FUSES IN 4");
     expect(text({ sinkIn: 300, reactorIn: 150 }, {})).toBe("Reactor in 10s");
-    expect(text({ sinkIn: 300, reactorIn: 150 }, {}, { reactor: true })).toBe("Ring sinks in 20s");
-    expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("Score 12 · #3 of 9");
-    expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("Score 12 · #3 of 9");
+    expect(text({ sinkIn: 300, reactorIn: 150 }, {}, true)).toBe("Ring sinks in 20s");
+    expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("");
+    expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("");
   });
 
-  it("tells spectators the round, and marks what is urgent", () => {
-    expect(text({})).toBe("Round 4 · 9 bombers");
-    const urgent = (rd: Record<string, unknown>, me?: Record<string, unknown>) => statusLine({ ...calm, ...rd }, me, info).urgent;
+  it("is empty for spectators too when nothing counts down, and marks what is urgent", () => {
+    expect(text({})).toBe("");
+    const urgent = (rd: Record<string, unknown>, me?: Record<string, unknown>) => statusLine({ ...calm, ...rd }, me, false).urgent;
     expect([urgent({ sinkIn: 20 }), urgent({ nextIn: 20 }), urgent({}, { dead: true, revenge: 20 })]).toEqual([true, true, true]);
     expect([urgent({}), urgent({ sinkIn: 300 }), urgent({}, { boost: 20 }), urgent({}, { dead: true })]).toEqual([false, false, false, false]);
   });

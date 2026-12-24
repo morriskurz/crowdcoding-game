@@ -188,7 +188,7 @@ function tileArt(): NonNullable<typeof art> {
 }
 
 const HUD_COL = 208; // px, the HUD column left of the arena
-const HUD_ROW = 91; // px, a compact scoreboard of three rows; the timer beside it is lower
+const HUD_ROW = 70; // px, a compact scoreboard of three rows; the timer beside it is lower
 const HUD_STATUS_W = 400; // px, the host's status line for keyboard players at the top left ends before this
 const HUD_CHIP = { w: 210, h: 36 }; // px, the host's "watching NAME" for spectators: top right corner, top left on touch
 const HUD_WATCH_W = 118; // px, the host's Watch button on touch screens, in the top right corner down to y 46
@@ -2296,11 +2296,10 @@ const pressureBlast = (level: number) => Math.max(0, level - 1) * config.pressur
 
 const secsOf = (ticks: number): number => Math.max(0, Math.ceil(ticks / config.tickHz));
 
-export interface StatusInfo { score: number; rank: number; players: number; reactor: boolean } // reactor: one stands now
 export interface Status { text: string; short?: string; color?: string; urgent: boolean }
 
-/** The one status line under the round clock: the most urgent countdown there is, else the score (spectators: the round). */
-export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> | undefined, info: StatusInfo): Status {
+/** The one status line under the round clock: the most urgent countdown there is, else empty. `reactor`: one stands now. */
+export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> | undefined, reactor: boolean): Status {
   const ticksLeft = num(rd.ticksLeft, Infinity);
   if (rd.phase === "results") return { text: `Next round in ${secsOf(num(rd.ticksLeft, 0))}`, urgent: false };
   if (me?.dead === true) {
@@ -2322,11 +2321,9 @@ export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> |
   if (secsOf(fuses) <= PRESSURE_URGENT_SECS) {
     return { text: `${first ? "SHORT" : "SHORTER"} FUSES IN ${secsOf(fuses)}`, color: PRESSURE_URGENT_COLOR, urgent: true };
   }
-  const calm = ([["Ring sinks", ring], [first ? "Short fuses" : "Shorter fuses", fuses], ["Reactor", info.reactor ? Infinity : due(rd.reactorIn)]] as Array<[string, number]>)
+  const calm = ([["Ring sinks", ring], [first ? "Short fuses" : "Shorter fuses", fuses], ["Reactor", reactor ? Infinity : due(rd.reactorIn)]] as Array<[string, number]>)
     .reduce((a, b) => (b[1] < a[1] ? b : a));
-  if (calm[1] < Infinity) return { text: `${calm[0]} in ${secsOf(calm[1])}s`, urgent: false };
-  // Half points count for the ranking, but read as noise on screen.
-  return { text: me ? `Score ${Math.floor(info.score)} · #${info.rank} of ${info.players}` : `Round ${num(rd.round, 1)} · ${info.players} bombers`, urgent: false };
+  return { text: calm[1] < Infinity ? `${calm[0]} in ${secsOf(calm[1])}s` : "", urgent: false };
 }
 
 /** The font size at which `text` is at most `maxW` wide, `px` if it already is. */
@@ -2397,13 +2394,13 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const secs = secsOf(num(rd.ticksLeft, 0));
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "RESULTS";
   const myRank = me ? ranked.findIndex((p) => p.id === me.id) + 1 : 0;
-  const status = statusLine(rd, me && dataOf(me), { score: me ? score(me) : 0, rank: myRank, players: players.length, reactor: latest[REACTOR_ID] !== undefined });
+  const status = statusLine(rd, me && dataOf(me), latest[REACTOR_ID] !== undefined);
   ctx.font = "600 13px Geist, system-ui, sans-serif"; // hudTimer's, whose panel grows with this line
   const room = layout.timer.w - 28;
   // The seconds stand at the end, so a narrow phone gets shorter words instead of a cut line.
   const line = fitText(ctx, status.short && ctx.measureText(status.text).width > room ? status.short : status.text, room);
   // The results show more of the ranking where the column has the room (the vote chip of the overlay sits at the bottom left).
-  const fits = Math.floor((H - 50 - layout.board.y - 31) / 24);
+  const fits = Math.floor((H - 50 - layout.board.y - 10) / 24);
   const boardRows = wide && !play ? Math.max(layout.board.rows, Math.min(8, fits)) : layout.board.rows;
   // The local player always sees their own row: when they are further down it takes the last place.
   const top = ranked.slice(0, boardRows);
@@ -2417,7 +2414,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
 
   if (hasBoard) {
     const { x: bx, y: by, w: bw } = layout.board;
-    hudBoard(ctx, bx, by, bw, "SCORE", top.map((p, i) => ({
+    hudBoard(ctx, bx, by, bw, "", top.map((p, i) => ({
       name: meBelow && p === me ? `${myRank}. ${name(p.id)}` : name(p.id), value: fmt(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
       // The chain leader (the bounty target) wears the same red ring as in the arena.
       icon: dataOf(p).lead === true ? (g, x, y, r) => {
