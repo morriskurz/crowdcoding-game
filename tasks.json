@@ -1,76 +1,45 @@
 [
   {
     "id": "t1",
-    "title": "config: own settings for the late-round longer blasts, apart from the fuse",
+    "title": "config: golden tile timing, distance, blast and buff numbers",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 1.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.4
-      }
-    ]
+    "done": false
   },
   {
     "id": "t2",
-    "title": "assets: remove kick, rolling and short-fuse visuals, sounds and texts",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 3.1,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 3.1
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "rules: bombs rest on their tile with a fixed 3 s fuse; kick, slide and fuse shortening removed, bots adapted + tests",
+    "title": "rules: golden tile appears, is captured in 1 s, buffs range and chain for 10 s + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 16.1,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 16.1
-      }
-    ]
+    "estMin": 15,
+    "done": false
+  },
+  {
+    "id": "t3",
+    "title": "rules: unclaimed golden tile detonates in a 2-tile cross, bots race for the tile + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 15,
+    "done": false
   },
   {
     "id": "t4",
-    "title": "config: delete the unused kick, slide and fuse-shortening numbers",
+    "title": "assets: golden tile, capture ring, blast warning, golden player and golden blast + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 3,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
+    "estMin": 20,
+    "done": false
   }
 ]
