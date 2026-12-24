@@ -1,9 +1,9 @@
 {
-  "id": "63",
-  "spec": "All players get one bomb slot: one HUD bomb icon with a 20s recharge ring, max 1 held. Remove the second held-bomb slot and its icon. Bomb recharge stays 20s after blast; max held changes from 2 to 1.",
+  "id": "64",
+  "spec": "Breaking a crate cuts 2s off the 20s bomb recharge; every 5th crate broken instantly refunds the bomb, removing dead waiting.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/63-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T22:48:28.182Z"
+  "branch": "f/64-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T23:12:54.596Z"
 }

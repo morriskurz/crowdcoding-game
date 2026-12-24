@@ -1,58 +1,45 @@
 [
   {
     "id": "t1",
-    "title": "rules: one bomb slot, empty after its blast and full again 20 s later + tests",
+    "title": "config: recharge cut per crate and crates per instant refund",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 3,
+    "done": false
+  },
+  {
+    "id": "t2",
+    "title": "rules: broken crates cut the recharge, every 5th refunds the bomb + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 18,
-    "actualMin": 8.6,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 8.6
-      }
-    ]
+    "estMin": 15,
+    "done": false
   },
   {
-    "id": "t2",
-    "title": "assets: a single bomb icon with a 20 s recharge ring above each player",
+    "id": "t3",
+    "title": "assets: five crate pips at the bomb icon and the 5th-crate refund effect",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 15,
-    "actualMin": 9,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 9
-      }
-    ]
+    "done": false
   },
   {
-    "id": "t3",
-    "title": "config: remove maxBombsHeld, describe the single slot",
+    "id": "t4",
+    "title": "assets: crate shards fly from broken crates to the breaker's bomb icon",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 4,
-    "actualMin": 1.6,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.6
-      }
-    ]
+    "estMin": 15,
+    "done": false
   }
 ]
