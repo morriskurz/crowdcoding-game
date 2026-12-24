@@ -37,18 +37,6 @@ export const config = {
   speedBoostFactor: 1.3, // move speed multiplier while boosted
   speedBoostTicks: 90, // boost lasts 6 s
 
-  // Golden tile (stand on it to claim a bomb bonus; unclaimed it detonates)
-  goldEveryTicks: 225, // a new tile is due 15 s after the previous one appeared
-  goldFirstTicks: 60, // the first one of a round appears after 4 s
-  goldMinCells: 4, // grid steps (|dx| + |dy|) to every living player when it appears; while no cell qualifies it waits
-  goldLifeTicks: 225, // unclaimed it detonates 15 s after it appeared
-  goldWarnTicks: 45, // the last 3 s before that its cross flashes a warning, and bots keep out
-  goldCaptureTicks: 15, // stand on it for 1 s without a break to claim it
-  goldBlastRange: 2, // arm length in cells of its detonation
-  goldBuffTicks: 150, // the claimer's bonus lasts 10 s
-  goldRangeBonus: 1, // cells added to the blast range of bombs the claimer drops meanwhile
-  goldChainFactor: 2, // each bomb added to the claimer's chain meanwhile counts this many times
-
   // Knockouts
   respawnTicks: 45, // 3 s as a ghost before respawning
   protectTicks: 30, // 2 s of blinking protection after a (re)spawn
@@ -69,8 +57,8 @@ export const config = {
   reactorMaxRange: 6, // it never grows past this
   reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
 
-  // Knockout chains and the chain leader (red ring)
-  chainBadgePx: 32, // diameter in screen px of the HUD's chain badge
+  // Knockout chains (a player's chain = their knockouts of this round) and the chain leader (red ring)
+  chainBadgePx: 32, // diameter in screen px of the HUD badge showing the player's knockouts of this round
   leaderBountyPoints: 5, // the only leader bonus, paid on top of the knockout's 1 point for knocking out the chain leader (red ring)
 
   // Score burst (particles at the scorer when its score rises)
