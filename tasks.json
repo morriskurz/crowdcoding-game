@@ -1,57 +1,95 @@
 [
   {
     "id": "t1",
-    "title": "rules: chains last the round, no halving countdown + tests",
+    "title": "config: crater start, interval and warning time",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
+      "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 15,
-    "actualMin": 2.8,
+    "estMin": 4,
+    "actualMin": 1.5,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.8
+        "minutes": 1.5
       }
     ]
   },
   {
     "id": "t2",
-    "title": "assets: plain whole number on the chain badge, full rings, no countdown",
+    "title": "rules: from 90 s a random open tile becomes a crater every 15 s + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 2.1,
+    "estMin": 20,
+    "actualMin": 7.7,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.1
+        "minutes": 7.7
       }
     ]
   },
   {
     "id": "t3",
-    "title": "config: remove the chain halving timer",
+    "title": "assets: cracking warning, crater hole, collapse effect and status line + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 3,
-    "actualMin": 1,
+    "estMin": 18,
+    "actualMin": 4.8,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1
+        "minutes": 4.8
+      }
+    ]
+  },
+  {
+    "id": "t4",
+    "title": "rules: a crater never cuts the land; without a safe tile it is skipped",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 5,
+    "actualMin": 1.5,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 1.5
+      }
+    ]
+  },
+  {
+    "id": "t5",
+    "title": "assets: warning cracks reach further from the start",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 5,
+    "actualMin": 1.4,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 1.4
       }
     ]
   }

@@ -3,7 +3,7 @@ import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { bombPips, closeUpFor, drawBackground, drawEntity, drawOverlay, goldShare, GOAL_TEXT, hudLayout, isNewGold, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
-import { crossCells, GOLD_ID, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
+import { CRATER, crossCells, GOLD_ID, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -748,6 +748,7 @@ describe("status line", () => {
       ["Reactor in 20s", { reactorIn: 20 * T }, {}],
       ["LONGER BLASTS IN 10", { nextIn: 10 * T }, {}],
       ["SPEED 5.5s", {}, { boost: 5.5 * T }],
+      ["CRATER OPENS 1", { crater: 40, craterIn: config.craterWarnTicks }, {}],
       ["RING SINKS 3", { sinkIn: config.sinkWarnTicks }, {}],
       ["BACK IN 2", {}, { dead: true, respawn: 2 * T }],
       ["DROP REVENGE BOMB · 2", {}, { revenge: 2 * T }],
@@ -766,6 +767,10 @@ describe("status line", () => {
     expect(text({ sinkIn: 300, reactorIn: 150 }, {}, true)).toBe("Ring sinks in 20s");
     expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("");
     expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("");
+    expect(text({ crater: -1, craterIn: 150, reactorIn: 350 }, {})).toBe("Crater in 10s");
+    expect(text({ crater: -1, craterIn: 400, reactorIn: 350 }, {})).toBe("Reactor in 24s");
+    expect(text({ crater: -1, craterIn: 0 }, {})).toBe("");
+    expect(text({ crater: -1, craterIn: 150, ticksLeft: 90 }, {})).toBe("");
   });
 
   it("is empty for spectators too when nothing counts down, and marks what is urgent", () => {
@@ -2039,6 +2044,7 @@ describe("reactor", () => {
     expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, "#"), 4)[0]).toHaveLength(1);
     expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, WATER), 4)[0]).toHaveLength(1);
     expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, "b"), 4)[0]).toHaveLength(4);
+    expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, CRATER), 4)[0]).toHaveLength(4); // no cover
 
     const wash = (ents: Ents) => frame(ents).rects.filter((r) => r.style === GREEN && r.w === C && r.h === C);
     const cells = wash({ round: round(), [REACTOR_ID]: reactor(3, 90) });
@@ -2447,5 +2453,145 @@ describe("golden tile", () => {
     drawOverlay(o.ctx, fx);
     expect(o.texts).toContain("KO!");
     expect(o.texts.join("|")).not.toMatch(/\+1 KO/);
+  });
+});
+
+describe("craters", () => {
+  const { cols, rows, cell } = config;
+  const HOT = "#ff2414", CRACK = "#0a0406", STONE = "#a89f92", SPLASH = "#c9ecff", BUBBLE = "#d8f2ff";
+  const AT = 5 * cols + 7, X = 7.5 * cell, Y = 5.5 * cell;
+
+  /** Records rects, fills, strokes, images, scales and the length of each stroked path. */
+  function recCtx() {
+    const rects: { style: string; alpha: number; x: number; y: number }[] = [];
+    const fills: string[] = [], strokes: { style: string; len: number }[] = [], scales: number[] = [], texts: string[] = [];
+    const images: { img: unknown; x: number; y: number }[] = [];
+    let len = 0, px = 0, py = 0;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "beginPath") return () => { len = 0; };
+        if (prop === "moveTo") return (x: number, y: number) => { px = x; py = y; };
+        if (prop === "lineTo") return (x: number, y: number) => { len += Math.hypot(x - px, y - py); px = x; py = y; };
+        if (prop === "fillRect") return (x: number, y: number) => { rects.push({ style: String(t.fillStyle), alpha: Number(t.globalAlpha), x, y }); };
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); };
+        if (prop === "stroke") return () => { strokes.push({ style: String(t.strokeStyle), len }); };
+        if (prop === "scale") return (k: number) => { scales.push(k); };
+        if (prop === "drawImage") return (img: unknown, x: number, y: number) => { images.push({ img, x, y }); };
+        if (prop === "fillText" || prop === "strokeText") return (s: string) => { texts.push(s); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, rects, fills, strokes, scales, texts, images };
+  }
+  beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const tiles = (put: Record<number, string> = {}) => [...".".repeat(cols * rows)].map((t, i) => put[i] ?? t).join("");
+  const round = (over: Record<string, unknown> = {}) =>
+    ent("round", "round", { phase: "play", round: 1, ticksLeft: 1200, sunk: config.sinkMaxRings, sinkIn: 0, tiles: tiles(), crater: -1, craterIn: 200, ...over });
+  const marked = (craterIn: number) => round({ crater: AT, craterIn });
+
+  function background(r: Entity, time = 80000, since = 0) {
+    onSnapshot(null, { round: r }, mockFx(time));
+    const c = recCtx();
+    drawBackground(c.ctx, mockFx(time + since));
+    return c;
+  }
+
+  it("draws a crater as a picture of its own: no brick, floor, pillar or sea", () => {
+    const pillar = AT + 1, brick = AT + 2, floor = AT + 3, floor2 = AT + 4;
+    const c = background(round({ tiles: tiles({ [AT]: CRATER, [pillar]: "#", [brick]: "b" }) }));
+    const at = (i: number) => c.images.find((m) => m.x === (i % cols) * cell && m.y === Math.floor(i / cols) * cell)?.img;
+    expect(at(AT)).toBeDefined();
+    for (const other of [pillar, brick, floor, floor2]) expect(at(AT)).not.toBe(at(other));
+    expect(c.rects.some((q) => q.style === "#123f78" || q.style === "#f1dfa9")).toBe(false);
+  });
+
+  it("warns on the marked tile only, while it is marked, with cracks that grow to its edges", () => {
+    const hot = (c: ReturnType<typeof recCtx>) => c.rects.filter((q) => q.style === HOT);
+    expect(hot(background(round()))).toEqual([]);
+    expect(hot(background(round({ phase: "results", crater: AT, craterIn: 5 })))).toEqual([]);
+    let before = 0;
+    for (const left of [config.craterWarnTicks, 10, 5, 1]) {
+      const c = background(marked(left));
+      expect(hot(c)).toHaveLength(1);
+      expect(Math.abs(hot(c)[0].x - (X - cell / 2))).toBeLessThanOrEqual(2); // it trembles
+      expect(Math.abs(hot(c)[0].y - (Y - cell / 2))).toBeLessThanOrEqual(2);
+      const len = c.strokes.find((q) => q.style === CRACK)!.len;
+      expect(len).toBeGreaterThan(before);
+      before = len;
+      expect(c.texts).toEqual([]);
+    }
+  });
+
+  it("flashes three times in that second, smoothly between snapshots", () => {
+    const alphas = Array.from({ length: 60 }, (_, i) => {
+      const c = background(marked(config.craterWarnTicks - Math.floor(i / 4)), 80100, (i % 4) / 60);
+      return c.rects.find((q) => q.style === "#ffffff")!.alpha;
+    });
+    const peaks = alphas.filter((v, i) => i > 0 && i < 59 && v > alphas[i - 1] && v >= alphas[i + 1]);
+    expect(peaks).toHaveLength(3);
+    for (let i = 1; i < alphas.length; i++) expect(Math.abs(alphas[i] - alphas[i - 1])).toBeLessThan(0.15);
+    expect(Math.max(...alphas) - Math.min(...alphas)).toBeGreaterThan(0.4);
+  });
+
+  it("throws up stone and dust once when it opens, not on a round change nor for who joins later", () => {
+    const run = (prev: Entity | null, next: Entity) => {
+      const fx = mockFx(80200);
+      fx.camera.shake = vi.fn();
+      onSnapshot(prev && { round: prev }, { round: next }, fx);
+      return {
+        stone: fx.particles.emit.mock.calls.filter(([o]: any[]) => o.color === STONE).length,
+        bricks: fx.particles.emit.mock.calls.filter(([o]: any[]) => o.color === "#ff9a4d").length,
+        sounds: fx.sfx.play.mock.calls.map(([s]: any[]) => s), shakes: fx.camera.shake.mock.calls.length,
+      };
+    };
+    const open = round({ tiles: tiles({ [AT]: CRATER }) });
+    expect(run(marked(1), open)).toEqual({ stone: 1, bricks: 0, sounds: ["explode"], shakes: 1 });
+    const quiet = { stone: 0, bricks: 0, sounds: [], shakes: 0 };
+    expect(run(open, open)).toEqual(quiet);
+    expect(run(null, open)).toEqual(quiet);
+    expect(run(open, round({ round: 2 }))).toEqual(quiet);
+    expect(run(round({ round: 0 }), open)).toEqual(quiet);
+    // The crack when it is marked: once.
+    expect(run(round(), marked(15))).toEqual({ ...quiet, sounds: ["hit"] });
+    expect(run(marked(15), marked(14))).toEqual(quiet);
+  });
+
+  it("lets a player fall into a crater, smaller and smaller, then shows the ghost; the sea still splashes", () => {
+    const fall = (id: string, tile: string, x = X, start = 80300) => {
+      const at = (secs: number) => {
+        const p = ent(id, "player", { dead: true, drowned: true, killer: "", respawn: config.respawnTicks - Math.round(secs * config.tickHz) }, x, Y);
+        onSnapshot(null, { round: round({ tiles: tiles({ [AT]: tile }) }), [id]: p }, mockFx(start + secs));
+        const c = recCtx();
+        drawEntity(c.ctx, p, mockFx(start + secs));
+        return { ...c, wet: c.strokes.some((q) => q.style === SPLASH || q.style === BUBBLE), body: c.fills.includes(playerColor(id)) };
+      };
+      return [at(0), at(0.2), at(0.4), at(0.8), at(2)];
+    };
+    // Also for one who is drawn a few px short of the tile they fell from.
+    for (const [id, x] of [["f", X], ["g", X - cell / 2 - 4]] as const) {
+      const steps = fall(id, CRATER, x);
+      expect(steps.map((s) => s.wet)).toEqual([false, false, false, false, false]);
+      expect(steps.map((s) => s.body)).toEqual([true, true, true, true, true]); // the body, then the ghost
+      const [a, b, c] = steps.map((s) => s.scales[0]);
+      expect(a).toBe(1);
+      expect(b).toBeLessThan(a);
+      expect(c).toBeLessThan(b);
+      expect(steps.slice(3).flatMap((s) => s.scales)).toEqual([]);
+    }
+    // The knockout's burst is small there: it would hide the fall.
+    const burst = (tile: string) => {
+      const fx = mockFx(80400), p = (over: Record<string, unknown>) => ent("i", "player", { deaths: 0, ...over }, X, Y);
+      onSnapshot({ round: round(), i: p({}) }, { round: round({ tiles: tiles({ [AT]: tile }) }), i: p({ dead: true, drowned: true, deaths: 1 }) }, fx);
+      return fx.particles.emit.mock.calls.map(([o]: any[]) => o).find((o: any) => o.color === playerColor("i")).count;
+    };
+    expect(burst(CRATER)).toBeLessThan(burst(WATER) / 2);
+    const sea = fall("h", WATER);
+    expect(sea.map((s) => s.scales.length)).toEqual([0, 0, 0, 0, 0]);
+    expect(sea.slice(1).every((s) => s.wet)).toBe(true); // the first ring takes a frame to appear
   });
 });
