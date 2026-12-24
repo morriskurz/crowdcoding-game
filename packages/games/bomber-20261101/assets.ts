@@ -31,6 +31,10 @@ const REVENGE_RING_GAP_LEAD = 14;
 const REVENGE_ICON_R = 12; // the bomb over the head of a ghost that still has one
 const REVENGE_FUSE_H = 15; // its fuse and spark reach this far above the body
 const REVENGE_SPARK = "#ffd21f";
+const TRAIL_GAP = 3; // px between a sliding bomb and its speed streaks
+const TRAIL_LEN = 28; // px, the middle streak at its longest
+const GUIDE_ALPHA = 0.32; // the local player's "a bomb would slide here" marks
+const DUST_COLOR = "#d5d9e0"; // puff where a sliding bomb is stopped
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -352,6 +356,86 @@ export function bombPips(bombs: number, live: number, extraIn: number): { ready:
   const ready = clamp(bombs - live, 0, bombs);
   const charge = bombs < config.maxBombsHeld && extraIn > 0 ? clamp(1 - extraIn / config.extraBombTicks, 0, 1) : null;
   return { ready, out: bombs - ready, charge };
+}
+
+export interface Streak { x0: number; y0: number; x1: number; y1: number; alpha: number; mid: boolean }
+
+/**
+ * Speed streaks behind a sliding bomb, relative to its centre: from the edge (x0, y0) to the tail (x1, y1).
+ * Null at rest, and on the drop tick: the bomb has not moved yet and may be blocked right away.
+ */
+export function bombTrail(dx: number, dy: number, slide: number, r: number = C * 0.38, time = 0): Streak[] | null {
+  if (slide <= 0 || slide >= config.bombSlideTicks || (dx === 0 && dy === 0)) return null;
+  const travelled = ((config.bombSlideTicks - slide) * C) / config.bombSlideTicksPerCell;
+  return [-1, 0, 1].map((k) => {
+    const side = k * r * 0.62;
+    const from = Math.sqrt(r * r - side * side) + TRAIL_GAP;
+    const wave = 0.85 + 0.15 * Math.sin(time * 16 + k * 2.1); // each streak stretches and shrinks in its own beat
+    const to = from + Math.min(travelled, (k === 0 ? TRAIL_LEN : TRAIL_LEN * 0.8) * wave);
+    return {
+      x0: -dx * from - dy * side, y0: -dy * from + dx * side,
+      x1: -dx * to - dy * side, y1: -dy * to + dx * side,
+      alpha: k === 0 ? 0.6 : 0.65, mid: k === 0,
+    };
+  });
+}
+
+/** Cells a bomb dropped at (cx, cy) would slide through now: open floor without a blocker, at most the fuse's worth. */
+export function slideGuide(tiles: string, blocked: ReadonlySet<number>, cx: number, cy: number, dx: number, dy: number): Array<[number, number]> {
+  const cells: Array<[number, number]> = [];
+  if (dx === 0 && dy === 0) return cells;
+  const max = Math.floor(config.bombSlideTicks / config.bombSlideTicksPerCell);
+  for (let k = 1; k <= max; k++) {
+    const x = cx + dx * k, y = cy + dy * k;
+    if (x < 0 || y < 0 || x >= COLS || y >= ROWS) break;
+    const i = y * COLS + x;
+    if (tiles[i] !== "." || blocked.has(i)) break;
+    cells.push([x, y]);
+  }
+  return cells;
+}
+
+/** An open arrowhead with its tip at (x, y), pointing along the unit direction (dx, dy). */
+function chevronPath(ctx: CanvasRenderingContext2D, x: number, y: number, dx: number, dy: number, half: number): void {
+  ctx.beginPath();
+  ctx.moveTo(x - dx * half - dy * half, y - dy * half + dx * half);
+  ctx.lineTo(x, y);
+  ctx.lineTo(x - dx * half + dy * half, y - dy * half - dx * half);
+}
+
+/** Which way a player faces; before the first input: down, as in the rules. */
+function facing(d: Record<string, unknown>): { dx: number; dy: number } {
+  const dx = num(d.fx, 0), dy = num(d.fy, 0);
+  return dx === 0 && dy === 0 ? { dx: 0, dy: 1 } : { dx, dy };
+}
+
+/** Faint marks on the floor where a bomb the local player drops now would slide; none without a ready bomb. */
+function drawSlideGuide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
+  if (!playing() || bombPips(num(d.bombs, config.bombsPerPlayer), liveBombs.get(e.id) ?? 0, 0).ready === 0) return;
+  const cx = Math.floor(e.x / C), cy = Math.floor(e.y / C);
+  const blocked = new Set<number>(); // what stops a bomb: other bombs and living players
+  for (const o of Object.values(latest)) {
+    const od = dataOf(o);
+    if (o.kind === "bomb") blocked.add(num(od.cy, Math.floor(o.y / C)) * COLS + num(od.cx, Math.floor(o.x / C)));
+    else if (o.kind === "player" && o.id !== e.id && od.dead !== true) blocked.add(Math.floor(o.y / C) * COLS + Math.floor(o.x / C));
+  }
+  if (blocked.has(cy * COLS + cx)) return;
+  const { dx, dy } = facing(d);
+  ctx.save();
+  ctx.globalAlpha = GUIDE_ALPHA;
+  ctx.strokeStyle = "#ffffff";
+  ctx.fillStyle = "#ffffff";
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const [x, y] of slideGuide(tilesOf(latest["round"]), blocked, cx, cy, dx, dy)) {
+    ctx.beginPath();
+    ctx.arc(centre(x) - (dx * C) / 2, centre(y) - (dy * C) / 2, 2, 0, Math.PI * 2);
+    ctx.fill();
+    chevronPath(ctx, centre(x) + dx * 3, centre(y) + dy * 3, dx, dy, 6);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /** Space kept free above the head for whatever sits there now (crown, rings); pips and name stack on top of it. */
@@ -725,6 +809,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.restore();
     return;
   }
+  if (e.id === fx.me) drawSlideGuide(ctx, e, d);
   const mult = num(d.mult, 0);
   if (mult > 0) {
     if (mult < 30) ctx.globalAlpha = Math.sin(fx.time * 24) > 0 ? 1 : 0.25;
@@ -807,8 +892,21 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.fillText(`x${(1 + bonus / 100).toFixed(1)}`, e.x + r + 18, e.y - r + 2); // beside the head: pips and name are above it
   }
   if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
-  // Eyes look where the player walks.
-  const lx = clamp(e.vx, -1, 1) * 3, ly = clamp(e.vy, -1, 1) * 3;
+  // Eyes and a notch on the rim show the facing: a dropped bomb slides that way.
+  const face = facing(d);
+  const lx = face.dx * 4, ly = face.dy * 4;
+  const tip = r + 3, base = r - 5; // the tip ends below the bomb pips
+  ctx.beginPath();
+  ctx.moveTo(e.x + face.dx * base - face.dy * 6, e.y + face.dy * base + face.dx * 6);
+  ctx.lineTo(e.x + face.dx * tip, e.y + face.dy * tip);
+  ctx.lineTo(e.x + face.dx * base + face.dy * 6, e.y + face.dy * base - face.dx * 6);
+  ctx.closePath();
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#0b0e14";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
   ctx.fillStyle = "#0b0e14";
   for (const ex of [-4.5, 4.5]) {
     ctx.beginPath();
@@ -857,6 +955,39 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
+/** A sliding bomb's streaks (white in the middle, the owner's colour beside it) and a chevron ahead of it. */
+function drawBombSlide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, time: number): void {
+  const dx = num(d.dx, 0), dy = num(d.dy, 0);
+  const streaks = bombTrail(dx, dy, num(d.slide, 0), e.r, time);
+  if (!streaks) return;
+  const color = playerColor(str(d.owner, ""));
+  ctx.save();
+  for (const s of streaks) {
+    ctx.fillStyle = s.mid ? "#ffffff" : color;
+    ctx.globalAlpha = s.alpha;
+    // Wedges of growing length on top of each other: solid at the bomb, thin and faint at the tail.
+    for (const share of [0.4, 0.7, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(e.x + s.x0 - dy * 3.2, e.y + s.y0 + dx * 3.2);
+      ctx.lineTo(e.x + s.x0 + (s.x1 - s.x0) * share, e.y + s.y0 + (s.y1 - s.y0) * share);
+      ctx.lineTo(e.x + s.x0 + dy * 3.2, e.y + s.y0 - dx * 3.2);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const ahead = e.r + 10 + Math.sin(time * 10);
+  for (const [style, w] of [["#0b0e14", 5.5], ["#ffffff", 2.8]] as const) {
+    ctx.strokeStyle = style;
+    ctx.lineWidth = w;
+    chevronPath(ctx, e.x + dx * ahead, e.y + dy * ahead, dx, dy, 5);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const fuseMax = Math.max(1, num(d.fuseMax, config.fuseTicks));
@@ -886,6 +1017,7 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     }
   }
   ctx.restore();
+  drawBombSlide(ctx, e, d, fx.time);
   if (late) drawGlow(ctx, e.x, e.y, r * 2.4, "#ff3b1f", 0.35 + 0.35 * pulse(fx.time, 0.2));
   ctx.save();
   ctx.fillStyle = "rgba(0,0,0,0.35)";
@@ -1249,6 +1381,21 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         }
       }
     }
+  }
+
+  // A sliding bomb ran into something: dust at the side that hit. Not for one that was blocked before it moved,
+  // nor for one about to go off anyway.
+  for (const e of Object.values(next)) {
+    const q = e.kind === "bomb" ? prev[e.id] : undefined;
+    if (!q) continue;
+    const a = dataOf(q), b = dataOf(e);
+    const was = num(a.slide, 0);
+    if (was <= 0 || was >= config.bombSlideTicks || num(b.slide, 0) > 0 || num(b.fuse, 0) <= 1) continue;
+    fx.particles.emit({
+      x: e.x + num(a.dx, 0) * e.r, y: e.y + num(a.dy, 0) * e.r, count: 9, color: DUST_COLOR,
+      speed: 55, life: 0.5, size: 3.5, drag: 2, additive: false,
+    });
+    if (str(b.owner, "") === fx.me) fx.sfx.play("click", { volume: 0.25, pitch: 0.6 });
   }
 
   for (const e of Object.values(prev)) {
