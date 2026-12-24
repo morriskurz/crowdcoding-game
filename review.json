@@ -7,5 +7,45 @@
     "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
     "Bots use the revenge bomb: in the after clip at least one ghost places one"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": false,
+      "criteria": [
+        {
+          "text": "A knocked-out player can move as a ghost and place exactly one revenge bomb with the action button before respawning (within 3 s of the knockout); a second press places nothing",
+          "met": true,
+          "evidence": "rules.ts moveGhost/dropRevengeBomb; rules.test.ts 'a ghost drifts at ghostSpeed...' and 'a fresh press places exactly one'; all 176 tests pass"
+        },
+        {
+          "text": "The revenge bomb's blast covers only its own tile (no arms) and knocks out an unprotected player standing on it",
+          "met": true,
+          "evidence": "config revengeRange 0; rules.test.ts 'burns only its own cell, without a shockwave, and the ghost's killer scores'"
+        },
+        {
+          "text": "A knockout by a revenge bomb raises the knockout count and score of the player who knocked the ghost out, not the ghost's (tested in rules.test.ts)",
+          "met": true,
+          "evidence": "rules.test.ts 'burns only its own cell...' asserts killer k gains ko and score 1, ghost g stays 0"
+        },
+        {
+          "text": "A ghost that still holds its revenge bomb shows a visible bomb marker, and the revenge bomb and its blast look clearly different from normal bombs (purple) in the after clip",
+          "met": false,
+          "evidence": "Only the armed ghost shows, in the last ~0.6 s of after/video.mp4: purple bot2 with a ~7px skull icon, partly behind the '+5 LEADER KO!' popup. No revenge bomb or purple blast appears anywhere in the clip; shot-1..3 match before"
+        },
+        {
+          "text": "Bots use the revenge bomb: in the after clip at least one ghost places one",
+          "met": false,
+          "evidence": "after/video.mp4 (12 s): the one knockout with a visible ghost (bot2) happens at about 11.3 s and the clip ends with the marker still shown, so no ghost places a bomb. The full-round test proves bots do it, not in this clip"
+        }
+      ],
+      "findings": [
+        "No revenge bomb or blast in the 12 s after clip: bot2 is knocked out at about tick 170 of 180 next to bot6, and ghostBotInput in rules.ts waits for a still/trapped target or the last 10 ticks of 45. Make ghost bots drop on the first legal tick with a rival on or next to their cell, so the purple bomb (and ideally its blast) lands before the clip ends; then preview again and check the frames after ",
+        "Armed-ghost marker is too small for a phone: in assets.ts raise REVENGE_ICON_R from 7 to about 12 and draw it as a recognisable bomb (fuse and spark), kept readable over the KO popups"
+      ],
+      "packagesTree": "cd6a9592ee8c9bc3b0f59c4fdfdbe6a2931170f5+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T00:31:06.279Z"
+    }
+  ]
 }
