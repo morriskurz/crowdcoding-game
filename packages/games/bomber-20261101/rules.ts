@@ -4,7 +4,7 @@
 // whoever dropped it: a cross that stops at pillars and breaks the first brick it meets. Nothing moves a bomb. It
 // blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in one is
-// credited to the player whose bomb started it and scores them 1 point, however many bombs took part.
+// credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part.
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // A player starts with one bomb; 20 s after a bomb of theirs blasts they hold a second one until the round ends
@@ -13,10 +13,15 @@
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
 // one cell further away. Shoved into the sea they drown: a knockout for the owner of the bomb that started the chain reaction.
-// KO chain: a player's knockouts of the round, however scored: each counts 1. It only grows; a new round starts it at 0.
-// Leader: the player with the most knockouts (at least 1; a tie never steals the lead). Whoever knocks the leader out
-// gets 5 points on top of the 1 for the knockout, every time. The leader keeps knockouts and lead, also as a ghost,
-// until someone has more. Nothing else changes a score.
+// Pot: a knockout, however scored, first waits in the scorer's pot. Once they have been alive for 8 s after their latest
+// knockout the whole pot is banked: each knockout in it adds 1 to their KO chain and 1 point. The clock stands still while
+// they are a ghost, and every new knockout restarts it. Knocked out before that, they lose the pot: half of it (rounded up)
+// goes into the pot of the rival who did it, on top of the 1 for the knockout; without a rival all of it is lost.
+// When a round ends, the living bank their pots at once and ghosts lose theirs.
+// KO chain: a player's banked knockouts of the round. It only grows; a new round starts it at 0.
+// Leader: the player with the longest KO chain (at least 1; a tie never steals the lead); pots do not count. Whoever
+// knocks the leader out gets 5 points at once, every time, besides the knockout in their pot. The leader keeps chain and
+// lead, also as a ghost, until someone has more. Nothing else changes a score.
 // Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It sets bombs off, but
 // they go off for their own owners. No extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
@@ -60,8 +65,11 @@ export interface BlockType {
 }
 
 export interface PlayerData {
-  ko: number; // knockouts scored this round, shown as the KO chain: +1 each, never lost before the next round; decides the lead
-  score: number; // points this round (decides the winner): 1 per knockout, plus the leader bounty
+  ko: number; // knockouts banked this round, shown as the KO chain: never lost before the next round; decides the lead
+  score: number; // points this round (decides the winner): 1 per banked knockout, plus the leader bounty
+  pend: number; // the pot: pending knockouts, not in ko and score yet; lost on this player's own knockout
+  pendIn: number; // ticks alive left until the pot is banked (0 = nothing pending)
+  gain: number; // knockouts credited during the current tick, on their way into the pot; always 0 between ticks
   deaths: number; // times knocked out this round
   dead: boolean; // ghost waiting to respawn
   respawn: number; // ticks until respawn while dead
@@ -75,7 +83,7 @@ export interface PlayerData {
   killer: string; // who knocked this player out last ("" = nobody / self)
   home: number; // cell index of the last (re)spawn
   born: number; // tick of the last (re)spawn
-  lead: boolean; // has the most knockouts of the round (at most one player); kept through an own knockout
+  lead: boolean; // has the most banked knockouts of the round (at most one player); kept through an own knockout
   bountySeq: number; // increments each time this player collects the leader bounty (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
   shield: boolean; // holds a shield: the next blast takes it instead of knocking the player out
@@ -165,7 +173,7 @@ export interface RoundData {
   phase: "play" | "results";
   ticksLeft: number;
   round: number;
-  winner: string; // most knockouts at the end of the last round ("" = nobody scored)
+  winner: string; // highest score at the end of the last round ("" = nobody scored)
   cols: number;
   rows: number;
   tiles: string;
@@ -513,6 +521,9 @@ function startRound(w: World, r: Entity<RoundData>): void {
     const d = p.data;
     d.ko = 0;
     d.score = 0;
+    d.pend = 0;
+    d.pendIn = 0;
+    d.gain = 0;
     d.deaths = 0;
     d.range = config.blastRange;
     d.koRange = 0;
@@ -532,6 +543,12 @@ function startRound(w: World, r: Entity<RoundData>): void {
 function endRound(w: World, r: Entity<RoundData>): void {
   clearKind(w, "bomb");
   clearKind(w, "blast");
+  for (const { data: d } of bodies<PlayerData>(w, "player")) {
+    if (!d.dead) bankPot(d);
+    d.pend = 0; // a ghost's pot is lost
+    d.pendIn = 0;
+  }
+  tickLeader(w); // the pots just banked may change the lead
   let best: Entity<PlayerData> | null = null;
   for (const p of bodies<PlayerData>(w, "player")) if (p.data.score > 0 && (!best || p.data.score > best.data.score)) best = p;
   r.data.winner = best ? best.id : "";
@@ -718,7 +735,30 @@ function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
   else if (PICKUP_TYPES.length && roll < config.shieldChance + config.pickupChance) drop({ type: pickWeighted(w, PICKUP_TYPES).name, cx, cy });
 }
 
-/** Hands the lead to the player with the most knockouts (at least 1). The holder keeps it on a tie; otherwise the first with the max gets it. */
+/** Counts the whole pot: chain and points. */
+function bankPot(d: PlayerData): void {
+  d.ko += d.pend;
+  d.score += d.pend;
+  d.pend = 0;
+  d.pendIn = 0;
+}
+
+/**
+ * Moves the knockouts credited this tick into their scorers' pots and runs the clocks of the living. Call it after every
+ * knockout of the tick: whoever is knocked out in the tick their clock would run out has lost the pot already, and a
+ * knockout scored in that tick restarts the clock.
+ */
+function settlePots(w: World): void {
+  for (const { data: d } of bodies<PlayerData>(w, "player")) {
+    if (d.gain > 0) {
+      d.pend += d.gain;
+      d.gain = 0;
+      d.pendIn = config.bankTicks;
+    } else if (!d.dead && d.pend > 0 && --d.pendIn <= 0) bankPot(d);
+  }
+}
+
+/** Hands the lead to the player with the most banked knockouts (at least 1). The holder keeps it on a tie; otherwise the first with the max gets it. */
 function tickLeader(w: World): void {
   const all = bodies<PlayerData>(w, "player");
   let max = 0;
@@ -846,7 +886,10 @@ function ageBlasts(w: World): void {
   for (const b of bodies<BlastData>(w, "blast")) if (--b.data.ticksLeft <= 0) despawn(w, b.id);
 }
 
-/** Knocks a player out; `killer` scores, unless it is the player's own id. */
+/**
+ * Knocks a player out; `killer` scores, unless it is the player's own id. The credit waits in `gain` until settlePots, so
+ * `pend` is still the pot from before this tick: the order of a tick's knockouts does not matter to the pots.
+ */
 function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
   const d = p.data;
   spillBombs(w, r, p, killer); // first: the bombs keep the range the player had
@@ -862,14 +905,16 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   d.shoved = 0;
   d.range -= d.koRange;
   d.koRange = 0;
+  const pot = d.pend;
+  d.pend = 0;
+  d.pendIn = 0;
   d.killer = killer === p.id ? "" : killer;
   p.vx = 0;
   p.vy = 0;
   const k = killer !== p.id ? get<PlayerData>(w, killer) : undefined;
   if (k && k.kind === "player") {
-    k.data.ko++;
-    k.data.score++;
-    if (d.lead) { // as of the last tickLeader: this tick's knockouts do not count yet
+    k.data.gain += 1 + Math.ceil(pot * config.inheritShare);
+    if (d.lead) { // as of the last tickLeader; paid at once, not into the pot
       k.data.score += config.leaderBountyPoints;
       k.data.bountySeq++;
     }
@@ -1162,7 +1207,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1238,7 +1283,8 @@ export const rules: GameRules = {
         p.data.protect = config.shieldGraceTicks; // outlasts this blast
       } else knockOut(w, r, p, b.data.owner);
     }
-    tickLeader(w); // after every knockout of this tick
+    settlePots(w); // after every knockout of this tick
+    tickLeader(w); // after the pots: a chain that grew this tick counts
     tickSpeedPickup(w, r);
     if (--r.ticksLeft <= 0) endRound(w, re);
     else tickBlastGrowth(w, r); // last: bombs dropped this tick grow too, and the client sees matching counters
