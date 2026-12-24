@@ -6,5 +6,41 @@
     "A self-knockout or a drowning without a knocker rewards nobody",
     "The scorer shows a popup naming the reward at the knockout and wears a visible streak marker (one pip per earned cell) until they die"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": false,
+      "criteria": [
+        {
+          "text": "A knockout credited to a player raises that player's blast range by 1 cell, never past 5 cells through knockouts, and gives them the maximum of held bombs at once with no 20 s countdown left",
+          "met": true,
+          "evidence": "rules.ts knockOut sets bombs=maxBombsHeld, extraIn=0, range++ only below koRangeMax; rules.test.ts 'refills the bombs at once' and 'never push the range past koRangeMax'"
+        },
+        {
+          "text": "When that player is knocked out (blast or sea), the range earned from knockouts is taken away again; range from pickups stays",
+          "met": true,
+          "evidence": "rules.ts knockOut: range -= koRange, koRange = 0; tests for own knockout with pickup range, drowning and shove into the sea"
+        },
+        {
+          "text": "A self-knockout or a drowning without a knocker rewards nobody",
+          "met": true,
+          "evidence": "rules.ts rewards only a credited killer other than the victim; test 'a self-knockout rewards nobody'"
+        },
+        {
+          "text": "The scorer shows a popup naming the reward at the knockout and wears a visible streak marker (one pip per earned cell) until they die",
+          "met": false,
+          "evidence": "after/shot-3: top popup runs into the timer panel, lower one is dim and overlapped by '+1 bot2' and '1 chain'; no pip can be made out in the shot; after/video at 11.9 s: bot2's pip is a single dot about 7 px wide in 1280x720, about 2 px on a phone"
+        }
+      ],
+      "findings": [
+        "The streak marker is practically invisible: in packages/games/bomber-20261101/assets.ts drawStreakPips make it much bigger and brighter (STREAK_PIP_R about 7, gap about 17, bright yellow-orange with a thick dark or white outline, or a flame icon per cell like the torch marker), adjust streakDrop so it still clears the rings and labels, and update the r === 3.5 matcher and positions in assets.test.",
+        "The lower 'BLAST +1 · BOMB READY' popup is unreadable among '+1 bot2', '1 chain' and 'TORCH x2': in assets.ts onSnapshot give it a clear slot above the other popups of the same moment (draw it last or on top), use a brighter colour than #ff5a1f on brick and a larger size (about 24), and shorten it (e.g. 'BLAST +1')",
+        "For a scorer in the top rows the popup is cut off by the timer panel (after/shot-3 and video 11.9 s): in assets.ts clamp the popup y to below the panel (roughly the second arena row) or place it below the player there"
+      ],
+      "packagesTree": "9e8c051d09f3d8c68f2e4921b0f386c39c6e3c0e+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T01:58:20.391Z"
+    }
+  ]
 }
