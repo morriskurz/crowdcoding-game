@@ -566,7 +566,7 @@ describe("knockouts", () => {
     expect(pl(w2, "b").data.chainSeq).toBe(0);
     expect(pl(w2, "c").data.chainSeq).toBe(0);
 
-    // a second chain by the same player
+    // a second, shorter chain by the same player is not recorded
     tick(w2, {}, config.blastTicks + 1);
     pl(w2, "a").data.dead = false;
     put(w2, "a", 1, 1);
@@ -574,8 +574,9 @@ describe("knockouts", () => {
     put(w2, "a", 1, 5);
     bombs(w2)[0].data.fuse = 1;
     tick(w2);
-    expect(pl(w2, "a").data.chain).toBe(1);
-    expect(pl(w2, "a").data.chainSeq).toBe(2);
+    expect(bombs(w2).length).toBe(0);
+    expect(pl(w2, "a").data.chain).toBe(3);
+    expect(pl(w2, "a").data.chainSeq).toBe(1);
   });
 
   it("a knockout scores exactly 1 point, however long the chain", () => {
@@ -933,12 +934,22 @@ describe("spilled bombs", () => {
     expect(data(w, "c").chain).toBe(1);
   });
 
-  it("a chain the scorer starts in the same tick is recorded first, then extended", () => {
+  it("a chain the scorer starts in the same tick is recorded first when long enough, then extended", () => {
     const w = knock();
-    data(w, "a").chain = 7;
+    expect(data(w, "a").chain).toBe(1);
     lay(w, "a", 11, 9, config.spillFuseTicks);
     tick(w, {}, config.spillFuseTicks);
     expect([data(w, "a").chain, data(w, "a").chainCx, data(w, "a").chainCy]).toEqual([2, 11, 9]);
+  });
+
+  it("next to a shorter chain in the same tick only the spilled bomb extends the count", () => {
+    const w = knock();
+    data(w, "a").chain = 7;
+    lay(w, "a", 11, 9, config.spillFuseTicks);
+    lay(w, "c", 9, 9, 40); // set off by it: a chain of two
+    tick(w, {}, config.spillFuseTicks);
+    expect(bombs(w)).toEqual([]);
+    expect([data(w, "a").chain, data(w, "a").chainCx, data(w, "a").chainCy, data(w, "a").chainSeq]).toEqual([8, 3, 1, 2]);
   });
 
   it("falls only on open floor without a bomb; what finds no cell is lost", () => {
@@ -1801,8 +1812,7 @@ describe("chain leader", () => {
     data(w, "c").chain = 3;
     tick(w);
     expect(leaders(w)).toEqual(["c"]);
-    data(w, "c").chain = 1; // a shorter new chain: the first of the tied players takes over
-    tick(w);
+    hit(w, "c", "c"); // the chain is gone: the first of the tied players takes over
     expect(leaders(w)).toEqual(["a"]);
   });
 
@@ -1872,7 +1882,6 @@ describe("chain leader", () => {
 
   it("surviving as leader is worth nothing, however long", () => {
     const w = field({ a: 6 });
-    data(w, "a").chainIn = 1e9; // holds back the halving
     tick(w, {}, 120 * config.tickHz);
     expect([data(w, "a").lead, data(w, "a").deaths]).toEqual([true, 0]);
     for (const p of bodies<PlayerData>(w, "player")) expect(p.data.score).toBe(0);
@@ -1888,155 +1897,71 @@ describe("chain leader", () => {
   });
 });
 
-describe("chain decay", () => {
-  const H = config.chainHalveTicks;
+describe("longest chain of the round", () => {
   const data = (w: World, id: string) => pl(w, id).data;
-  const leaders = (w: World) => bodies<PlayerData>(w, "player").filter((p) => p.data.lead).map((p) => p.id);
-  const state = (w: World, id: string) => [data(w, id).chain, data(w, id).chainIn];
+  const state = (w: World, id: string) => [data(w, id).chain, data(w, id).chainCx, data(w, id).chainCy, data(w, id).chainSeq];
 
-  /** Players apart from each other without bombs to spill (a spilled bomb would extend a chain). */
   function field(): World {
-    const w = arena({ a: [3, 3], b: [11, 3], v: [11, 9] });
+    const w = arena({ a: [13, 11], b: [1, 11], g: [13, 1] });
     noSink(w);
-    data(w, "v").bombs = 0;
+    noGold(w);
     return w;
   }
 
-  /** a's own bomb at (3,3) goes off this tick; v stands next to it when `ko`. */
-  function blow(w: World, ko: boolean): void {
-    put(w, "a", 3, 3);
-    tick(w, { a: bomb });
-    put(w, "a", 3, 9);
-    if (ko) put(w, "v", 4, 3);
-    bombs(w)[0].data.fuse = 1;
-    const before = data(w, "a").ko;
+  /** A chain of a's that starts on (cx,1) and goes through n bombs, two cells apart, this tick. */
+  function blow(w: World, cx: number, n: number): void {
+    for (let i = 0; i < n; i++) {
+      const x = cx + 2 * i;
+      spawn<BombData>(w, { kind: "bomb", x: centre(x), y: centre(1), r: 1, data: { owner: "a", rootOwner: "a", fuse: i ? 40 : 1, fuseMax: config.fuseTicks, range: 2, type: "normal", cx: x, cy: 1 } });
+    }
     tick(w);
-    expect(data(w, "a").ko - before).toBe(ko ? 1 : 0);
+    expect(bombs(w)).toEqual([]);
+    tick(w, {}, config.blastTicks);
+    expect(blasts(w)).toEqual([]);
   }
 
-  it("halves exactly chainHalveTicks ticks after the knockout, not a tick earlier", () => {
+  it("stays the same until the round ends, for the living and for ghosts; a new round clears it", () => {
     const w = field();
-    blow(w, true);
-    expect(state(w, "a")).toEqual([1, H]);
-    data(w, "a").chain = 4;
-    tick(w, {}, H - 1);
-    expect(state(w, "a")).toEqual([4, 1]);
-    tick(w);
-    expect(state(w, "a")).toEqual([2, H]);
-  });
-
-  it("goes 5, 2, 1, 0, one countdown each; the origin stays until 0; chainSeq and score never change", () => {
-    const w = field();
-    blow(w, true);
-    const a = data(w, "a");
-    a.chain = 5;
-    const { chainSeq, score } = a;
-    for (const [chain, chainIn, cx, cy] of [[2, H, 3, 3], [1, H, 3, 3], [0, 0, -1, -1], [0, 0, -1, -1]]) {
-      tick(w, {}, H);
-      expect([a.chain, a.chainIn, a.chainCx, a.chainCy]).toEqual([chain, chainIn, cx, cy]);
-      expect([a.chainSeq, a.score]).toEqual([chainSeq, score]);
+    const start = { a: 5, b: 1, g: 3 };
+    for (const [id, n] of Object.entries(start)) Object.assign(data(w, id), { chain: n, chainCx: 3, chainCy: 5, chainSeq: 2 });
+    Object.assign(data(w, "g"), { dead: true, respawn: 1e9 });
+    let ticks = 0;
+    for (; rd(w).phase !== "results"; ticks++) {
+      tick(w);
+      for (const [id, n] of Object.entries(start)) expect([w.tick, id, ...state(w, id)]).toEqual([w.tick, id, n, 3, 5, 2]);
     }
+    expect(ticks).toBe(config.roundSeconds * config.tickHz);
+    expect([data(w, "a").dead, data(w, "b").dead, data(w, "g").dead]).toEqual([false, false, true]);
+    tick(w, {}, config.resultsSeconds * config.tickHz);
+    expect(rd(w).round).toBe(2);
+    for (const id of Object.keys(start)) expect(state(w, id).slice(0, 3)).toEqual([0, -1, -1]);
   });
 
-  it("a knockout restarts the countdown, whichever chain it comes with", () => {
+  it("a shorter chain leaves count, origin and chainSeq alone; an equal or a longer one is recorded", () => {
     const w = field();
-    blow(w, true);
-    tick(w, {}, 100);
-    expect(state(w, "a")).toEqual([1, H - 100]);
-    blow(w, true);
-    expect(state(w, "a")).toEqual([1, H]);
+    blow(w, 1, 2);
+    expect(state(w, "a")).toEqual([2, 1, 1, 1]);
+    blow(w, 5, 1);
+    expect(state(w, "a")).toEqual([2, 1, 1, 1]);
+    blow(w, 3, 2);
+    expect(state(w, "a")).toEqual([2, 3, 1, 2]);
+    blow(w, 5, 3);
+    expect(state(w, "a")).toEqual([3, 5, 1, 3]);
+    blow(w, 1, 2);
+    expect(state(w, "a")).toEqual([3, 5, 1, 3]);
   });
 
-  it("a knockout in the tick of the halving comes after it and starts a full countdown", () => {
-    const w = field();
-    Object.assign(data(w, "a"), { chain: 5, chainIn: 1 });
-    put(w, "v", 7, 7);
-    spawn<BlastData>(w, { kind: "blast", x: centre(7), y: centre(7), r: 1, data: { owner: "a", ticksLeft: 2, cx: 7, cy: 7, up: 0, down: 0, left: 0, right: 0 } });
-    tick(w);
-    expect(data(w, "a").ko).toBe(1);
-    expect(state(w, "a")).toEqual([2, H]);
-  });
-
-  it("knocking yourself out is no credit", () => {
-    const w = field();
-    Object.assign(data(w, "a"), { chain: 2, chainIn: 50, bombs: 0 });
-    Object.assign(data(w, "b"), { chain: 5, chainIn: 90 }); // the leader: a keeps the chain
-    put(w, "a", 7, 7);
-    spawn<BlastData>(w, { kind: "blast", x: centre(7), y: centre(7), r: 1, data: { owner: "a", ticksLeft: 2, cx: 7, cy: 7, up: 0, down: 0, left: 0, right: 0 } });
-    tick(w);
-    expect(data(w, "a").dead).toBe(true);
-    expect(state(w, "a")).toEqual([2, 49]);
-  });
-
-  it("a chain without a knockout starts a countdown when none runs, but never restarts one", () => {
-    const w = field();
-    blow(w, false);
-    expect(state(w, "a")).toEqual([1, H]);
-    tick(w, {}, 98);
-    blow(w, false); // two ticks
-    expect([data(w, "a").chainSeq, ...state(w, "a")]).toEqual([2, 1, H - 100]);
-  });
-
-  it("a chain without a countdown gets one instead of being halved; a countdown without a chain ends", () => {
-    const w = field();
-    data(w, "a").chain = 4;
-    data(w, "b").chainIn = 7;
-    tick(w);
-    expect([state(w, "a"), state(w, "b")]).toEqual([[4, H], [0, 0]]);
-  });
-
-  it("the lead passes in the tick the leader's chain falls below a rival's; at 0 nobody leads", () => {
-    const w = field();
-    Object.assign(data(w, "a"), { chain: 5, chainIn: 2 });
-    Object.assign(data(w, "b"), { chain: 3, chainIn: 100 });
-    tick(w);
-    expect(leaders(w)).toEqual(["a"]);
-    tick(w);
-    expect([data(w, "a").chain, ...leaders(w)]).toEqual([2, "b"]);
-    data(w, "a").chain = 0;
-    Object.assign(data(w, "b"), { chain: 1, chainIn: 2 });
-    tick(w);
-    expect(leaders(w)).toEqual(["b"]);
-    tick(w);
-    expect([data(w, "b").chain, ...leaders(w)]).toEqual([0]);
-  });
-
-  it("a drowning restarts it, although the chain grows after the knockout", () => {
-    const w = arena({ a: [5, 5], v: [8, 5] });
-    tick(w, { a: bomb });
-    put(w, "a", 9, 9);
+  it("a drowning extends the count, not the shorter chain that caused it", () => {
+    const w = arena({ a: [1, 1], v: [8, 5] });
     setTile(w, 9, 5, WATER);
-    Object.assign(data(w, "a"), { chain: 3, chainIn: 40 });
+    put(w, "a", 5, 5);
+    tick(w, { a: bomb });
+    put(w, "a", 1, 1);
+    Object.assign(data(w, "a"), { chain: 3, chainCx: 7, chainCy: 9, chainSeq: 4 });
     bombs(w)[0].data.fuse = 1;
     tick(w);
     expect(data(w, "v").drowned).toBe(true);
-    expect(state(w, "a")).toEqual([2, H]);
-  });
-
-  it("runs for ghosts, and stands still during the results", () => {
-    const w = field();
-    Object.assign(data(w, "a"), { chain: 4, chainIn: 1, dead: true, respawn: 1000 });
-    tick(w);
-    expect(state(w, "a")).toEqual([2, H]);
-    rd(w).ticksLeft = 1;
-    tick(w);
-    expect(rd(w).phase).toBe("results");
-    tick(w, {}, 10);
-    expect(state(w, "a")).toEqual([2, H - 1]);
-  });
-
-  it("the leader's knockout and a new round clear it", () => {
-    const w = field();
-    Object.assign(data(w, "v"), { chain: 3, chainIn: 90, lead: true });
-    Object.assign(data(w, "b"), { chain: 2, chainIn: 200 });
-    blow(w, true);
-    expect(state(w, "v")).toEqual([0, 0]);
-    rd(w).ticksLeft = 1;
-    tick(w);
-    expect(data(w, "b").chainIn).toBeGreaterThan(0);
-    tick(w, {}, config.resultsSeconds * config.tickHz);
-    expect(rd(w).round).toBe(2);
-    for (const id of ["a", "b", "v"]) expect(state(w, id)).toEqual([0, 0]);
+    expect(state(w, "a")).toEqual([4, 7, 9, 5]);
   });
 });
 
@@ -2831,14 +2756,14 @@ describe("golden tile", () => {
     });
 
     /** v at (11,9) is knocked out and spills one bomb that sets another one off; a has `gold` ticks when that happens. */
-    function spill(gold: number, fresh: boolean): number {
+    function spill(gold: number, fresh: boolean, chain = 5): number {
       const w = arena({ a: [1, 1], v: [11, 9] });
       layBomb(w, "a", 9, 9, 1);
       tick(w);
       expect(data(w, "a").chain).toBe(1);
       layBomb(w, "v", 11, 11, 40);
       if (fresh) layBomb(w, "a", 5, 5, config.spillFuseTicks); // a chain of one that starts in the same tick
-      data(w, "a").chain = 5;
+      data(w, "a").chain = chain;
       data(w, "a").gold = gold;
       tick(w, {}, config.spillFuseTicks);
       return data(w, "a").chain;
@@ -2846,7 +2771,8 @@ describe("golden tile", () => {
 
     it("doubles only the bombs that spilled bombs add, not the chain already there", () => {
       expect([spill(0, false), spill(100, false)]).toEqual([5 + 2, 5 + 4]);
-      expect([spill(0, true), spill(100, true)]).toEqual([1 + 2, 2 + 4]); // replaced, then extended: nothing twice
+      expect([spill(0, true), spill(100, true)]).toEqual([5 + 2, 5 + 4]); // the shorter chain adds nothing
+      expect([spill(0, true, 1), spill(100, true, 1)]).toEqual([1 + 2, 2 + 4]); // replaced, then extended: nothing twice
     });
 
     it("doubles the bomb that an old blast sets off next to a spilled one", () => {
@@ -2943,7 +2869,7 @@ describe("golden tile", () => {
 
     it("knocks out without a score for anybody, the chain leader too; shield and protection help as usual", () => {
       const w = due({ v: [5, 4], s: [4, 5], p: [6, 5], x: [13, 11] });
-      Object.assign(data(w, "v"), { chain: 5, chainIn: 100, lead: true });
+      Object.assign(data(w, "v"), { chain: 5, lead: true });
       data(w, "s").shield = true;
       data(w, "p").protect = 100;
       tick(w);
@@ -2978,12 +2904,12 @@ describe("golden tile", () => {
 
     it("a player's bomb in an arm goes off as its owner's own chain, with all that follows", () => {
       const w = due({ a: [1, 11], b: [13, 11], v: [9, 6], m: [6, 5], s: [7, 8] });
-      Object.assign(data(w, "a"), { chain: 7, chainIn: 100 });
+      Object.assign(data(w, "a"), { chain: 2, chainCx: 1, chainCy: 1 });
       layBomb(w, "a", 7, 5, 40);
       layBomb(w, "b", 9, 5, 40);
       tick(w);
       expect(blasts(w).map((b) => [b.data.cx, b.data.owner]).sort()).toEqual([[5, ""], [7, "a"], [9, "a"]]);
-      expect(data(w, "a")).toMatchObject({ chain: 2, chainSeq: 1, chainCx: 7, chainCy: 5, extraIn: 0 }); // the old chain is replaced
+      expect(data(w, "a")).toMatchObject({ chain: 2, chainSeq: 1, chainCx: 7, chainCy: 5, extraIn: 0 }); // as long as the old chain, which it replaces
       // m stood in the golden cross and in a's: a's knockout. s was shoved by a's bomb.
       expect([data(w, "v").killer, data(w, "m").killer]).toEqual(["a", "a"]);
       expect([cellOf(pl(w, "s").y), data(w, "s").dead]).toEqual([9, false]);
@@ -3199,18 +3125,30 @@ describe("bots and determinism", () => {
     expect(holders.size).toBeGreaterThan(1); // the lead changes hands
   });
 
-  it("a chain countdown runs exactly while there is a chain, at every tick", () => {
-    let halved = 0;
-    const last = new Map<string, [number, number]>();
-    botRun(9, 1500, (w) => {
+  it("within a round a chain never drops, except to 0 when its owner is knocked out as the leader", () => {
+    const wrong: unknown[] = [];
+    let lost = 0, kept = 0;
+    const last = new Map<string, { round: number; chain: number; lead: boolean; deaths: number }>();
+    botRun(9, (config.roundSeconds + config.resultsSeconds + 20) * config.tickHz, (w) => {
+      const round = rd(w).round;
       for (const { id, data: d } of bodies<PlayerData>(w, "player")) {
-        expect({ tick: w.tick, id, runs: d.chainIn > 0 }).toEqual({ tick: w.tick, id, runs: d.chain > 0 });
-        const [chain, seq] = last.get(id) ?? [0, 0];
-        if (d.chain > 0 && d.chain < chain && d.chainSeq === seq) halved++;
-        last.set(id, [d.chain, d.chainSeq]);
+        const was = last.get(id);
+        last.set(id, { round, chain: d.chain, lead: d.lead, deaths: d.deaths });
+        if (!Number.isInteger(d.chain)) wrong.push([w.tick, id, d.chain]);
+        if (!was || was.round !== round) continue;
+        const out = d.deaths > was.deaths;
+        if (out && was.lead) {
+          lost++;
+          if (d.chain !== 0) wrong.push([w.tick, id, was.chain, d.chain]);
+        } else {
+          if (out && was.chain > 0) kept++;
+          if (d.chain < was.chain) wrong.push([w.tick, id, was.chain, d.chain]);
+        }
       }
     });
-    expect(halved).toBeGreaterThan(0);
+    expect(wrong).toEqual([]);
+    expect(lost).toBeGreaterThan(0);
+    expect(kept).toBeGreaterThan(0);
   });
 
   it("over a whole round every score is 1 per knockout plus 5 per leader bounty, at every tick", () => {
