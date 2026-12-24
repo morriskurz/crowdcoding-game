@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, chainShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { bombPips, chainShare, closeUpFor, drawBackground, drawEntity, drawOverlay, goldShare, GOAL_TEXT, hudLayout, isNewGold, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
-import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
+import { crossCells, GOLD_ID, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -1158,13 +1158,13 @@ describe("no text on the field", () => {
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
     const blast = { ticksLeft: 5, up: 1, down: 1, left: 1, right: 1 };
     const states: Array<[string, Record<string, unknown>]> = [
-      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { koRange: 5, bombs: 2 },
+      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { koRange: 5, bombs: 2 }, { gold: 60 }, { gold: 5, lead: true, shield: true },
         { dead: true }, { dead: true, revenge: 30 }, { dead: true, revenge: 30, lead: true }, { dead: true, drowned: true, respawn: 40 }, { dead: true, drowned: true, respawn: 10, revenge: 5 },
       ].map((d): [string, Record<string, unknown>] => ["player", d]),
       ...["normal", REVENGE_BOMB, SPILL_BOMB].map((type): [string, Record<string, unknown>] => ["bomb", { type, owner: "a", fuse: 10, fuseMax: 45 }]),
       ...[2, 3, 4, 5, 6].map((range): [string, Record<string, unknown>] => ["bomb", { type: REACTOR_BOMB, range, grow: 50 }]),
       ...["blast+1", SPEED_PICKUP, SHIELD_PICKUP].map((type): [string, Record<string, unknown>] => ["pickup", { type }]),
-      ["blast", blast], ["blast", { ...blast, revenge: true }], ["blast", { ...blast, spill: "a" }],
+      ["blast", blast], ["blast", { ...blast, revenge: true }], ["blast", { ...blast, spill: "a" }], ["blast", { ...blast, gold: true }],
     ];
     const fx = Object.assign(mockFx(25000), { me: "a", names: { a: "Ada" } });
     const waiting = roundEnt();
@@ -2296,4 +2296,195 @@ describe("spilled bombs", () => {
     expect(own.pitch).toBeLessThan(pitch(boom({ spill: undefined })).pitch - 0.2);
   });
 
+});
+
+describe("golden tile", () => {
+  const { cols, rows, cell } = config;
+  const WARN = "#ff4a0a";
+  const EDGE = "#ffd08a";
+  const GOLD = "#ffc928";
+  type Img = { x: number; y: number; w: number; alpha: number };
+
+  /** Records what is drawn, with its style; lines as the length of the path that is stroked. */
+  function recCtx() {
+    const rects: { style: string; alpha: number; x: number; y: number }[] = [];
+    const frames: { style: string; x: number; y: number; w: number }[] = [];
+    const lines: { style: string; len: number }[] = [];
+    const fills: string[] = [], texts: string[] = [];
+    const images: Img[] = [];
+    let len = 0, px = 0, py = 0;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "beginPath") return () => { len = 0; };
+        if (prop === "moveTo") return (x: number, y: number) => { px = x; py = y; };
+        if (prop === "lineTo") return (x: number, y: number) => { len += Math.hypot(x - px, y - py); px = x; py = y; };
+        if (prop === "fillRect") return (x: number, y: number) => { rects.push({ style: String(t.fillStyle), alpha: Number(t.globalAlpha), x, y }); };
+        if (prop === "strokeRect") return (x: number, y: number, w: number) => { frames.push({ style: String(t.strokeStyle), x, y, w }); };
+        if (prop === "stroke") return () => { lines.push({ style: String(t.strokeStyle), len }); };
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); };
+        if (prop === "drawImage") return (_i: unknown, x: number, y: number, w: number) => { images.push({ x, y, w, alpha: Number(t.globalAlpha) }); };
+        if (prop === "fillText" || prop === "strokeText") return (s: string) => { texts.push(s); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, rects, frames, lines, fills, texts, images };
+  }
+  beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** The entity's x/y are deliberately off: only its cell counts. */
+  const gold = (cx: number, cy: number, ttl: number) => ent(GOLD_ID, "gold", { cx, cy, ttl }, 333, 222);
+  const world = (...list: Entity[]): Ents => Object.fromEntries([roundEnt(), ...list].map((e) => [e.id, e]));
+  /** The board at `time`, right after the snapshot. */
+  function board(next: Ents, time = 60000, prev: Ents | null = null) {
+    const fx = mockFx(time);
+    onSnapshot(prev, next, fx);
+    const c = recCtx();
+    drawBackground(c.ctx, fx);
+    return { ...c, fx };
+  }
+  /** Images centred on a cell that are as wide as it: its floor, then the plate. */
+  const plates = (images: Img[], cx: number, cy: number) => images.filter((i) => i.x === cx * cell && i.y === cy * cell && i.w === cell);
+
+  it("lies on its cell as part of the floor, under everything, wherever the entity glides", () => {
+    expect(plates(board(world()).images, 5, 4)).toHaveLength(0);
+    const { images, texts } = board(world(gold(5, 4, 200)));
+    expect(plates(images, 5, 4)).toHaveLength(1);
+    expect(images.some((i) => Math.abs(i.x + i.w / 2 - 333) < 1)).toBe(false);
+    expect(texts).toEqual([]);
+    const c = recCtx();
+    drawEntity(c.ctx, gold(5, 4, 200), mockFx(60000));
+    expect(c.images.length + c.rects.length + c.fills.length + c.lines.length).toBe(0);
+  });
+
+  it("pops when a tile appears, also in the same tick another one goes, but not for who joins later", () => {
+    const a = { cx: 5, cy: 4, ttl: 200 };
+    expect(isNewGold(null, a)).toBe(true);
+    expect(isNewGold(a, { ...a, ttl: 199 })).toBe(false);
+    expect(isNewGold(a, { ...a, ttl: 225 })).toBe(true);
+    expect(isNewGold(a, { cx: 7, cy: 4, ttl: 100 })).toBe(true);
+    const sparks = (b: ReturnType<typeof board>) => b.fx.particles.emit.mock.calls.map(([o]: any[]) => ({ x: o.x, y: o.y, color: o.color }));
+    const at = [{ x: 5.5 * cell, y: 4.5 * cell, color: GOLD }];
+    expect(sparks(board(world(gold(5, 4, 225)), 60100, world()))).toEqual(at);
+    expect(sparks(board(world(gold(5, 4, 225)), 60110, world(gold(9, 9, 1))))).toEqual(at);
+    expect(sparks(board(world(gold(5, 4, 224)), 60120, world(gold(5, 4, 225))))).toEqual([]);
+    expect(sparks(board(world(gold(5, 4, 200)), 60130))).toEqual([]);
+  });
+
+  it("fills a border wider than a player with the longest stand of the living, and drops it when they step off", () => {
+    const border = (...holds: Array<Record<string, unknown>>) => {
+      const b = board(world(gold(5, 4, 200), ...holds.map((d, i) => ent(`p${i}`, "player", d))));
+      return { len: b.lines.filter((l) => l.style === "#ffffff").map((l) => l.len)[0] ?? 0, track: b.frames.find((f) => f.style === "#4a2a00") };
+    };
+    const third = border({ goldHold: 5 }), most = border({ goldHold: 12 }, { goldHold: 5 });
+    expect(third.track!.w).toBeGreaterThan(cell);
+    expect(third.len).toBeCloseTo((4 * third.track!.w * 5) / config.goldCaptureTicks);
+    expect(most.len).toBeCloseTo((4 * third.track!.w * 12) / config.goldCaptureTicks);
+    expect(border({ goldHold: 0 })).toEqual({ len: 0, track: undefined });
+    expect(border({ goldHold: 9, dead: true })).toEqual({ len: 0, track: undefined });
+    expect(goldShare(world(ent("a", "player", { goldHold: 5 })), 0.5)).toBeCloseTo(5.5 / config.goldCaptureTicks);
+    expect(goldShare(world(ent("a", "player", { goldHold: 0 })), 0.5)).toBe(0);
+  });
+
+  it("warns on exactly the cells it will burn, for the last 45 ticks only", () => {
+    const next = (ttl: number) => {
+      const w = world(gold(5, 5, ttl));
+      const tiles = [...".".repeat(cols * rows)];
+      tiles[4 * cols + 5] = "#";
+      tiles[5 * cols + 6] = "b";
+      Object.assign(w.round.data as object, { tiles: tiles.join("") });
+      return w;
+    };
+    const washed = (ttl: number) => board(next(ttl)).rects.filter((r) => r.style === WARN).map((r) => (r.y / cell) * cols + r.x / cell).sort((a, b) => a - b);
+    expect(washed(config.goldWarnTicks + 1)).toEqual([]);
+    const want = crossCells(next(1).round.data as any, 5, 5, config.goldBlastRange).sort((a, b) => a - b);
+    expect(want).toHaveLength(6); // the wall and the brick stop two arms
+    for (const ttl of [config.goldWarnTicks, 20, 1]) expect(washed(ttl)).toEqual(want);
+    expect(board(next(20)).rects.some((r) => r.style === EDGE)).toBe(true);
+  });
+
+  it("pulses the warning faster toward the end, never three times a second", () => {
+    const alphas = Array.from({ length: 180 }, (_, i) => { // 60 frames a second, a snapshot every 4
+      const now = 60200 + i / 60, tick = Math.floor(i / 4);
+      onSnapshot(null, world(gold(5, 5, config.goldWarnTicks - tick)), mockFx(60200 + (tick * 4) / 60));
+      const c = recCtx();
+      drawBackground(c.ctx, mockFx(now));
+      return c.rects.find((r) => r.style === WARN)!.alpha;
+    });
+    const peaks = alphas.flatMap((v, i) => (i > 0 && i < 179 && v > alphas[i - 1] && v >= alphas[i + 1] ? [i] : []));
+    const inSecond = (from: number) => peaks.filter((i) => i >= from && i < from + 60).length;
+    for (let i = 0; i <= 120; i++) expect(inSecond(i)).toBeLessThan(3);
+    expect(peaks[peaks.length - 1] - peaks[peaks.length - 2]).toBeLessThan(peaks[1] - peaks[0]);
+    for (let i = 1; i < alphas.length; i++) expect(Math.abs(alphas[i] - alphas[i - 1])).toBeLessThan(0.06); // no jumps
+  });
+
+  it("bursts gold once from a claimer, with a sound and no text", () => {
+    const at = (seq: number) => world(ent("a", "player", { goldSeq: seq, gold: seq ? 150 : 0 }, 220, 180));
+    const run = (from: number, to: number, time: number) => {
+      const fx = mockFx(time);
+      onSnapshot(at(from), at(to), fx);
+      const c = recCtx();
+      drawEntity(c.ctx, at(to).a, mockFx(time + 0.1));
+      drawOverlay(c.ctx, fx);
+      return { sparks: fx.particles.emit.mock.calls.map(([o]: any[]) => o), sounds: fx.sfx.play.mock.calls, ring: c.lines.some((l) => l.style === GOLD), texts: c.texts };
+    };
+    const quiet = run(1, 1, 60300), claim = run(0, 1, 60310);
+    expect(quiet).toMatchObject({ sparks: [], sounds: [], ring: false });
+    expect(claim.sparks).toHaveLength(1);
+    expect(claim.sparks[0]).toMatchObject({ x: 220, y: 180, color: GOLD });
+    expect(claim.sounds.map((s: any[]) => s[0])).toEqual(["powerup"]);
+    expect(claim.ring).toBe(true);
+    expect(claim.texts).toEqual(quiet.texts);
+    const later = recCtx();
+    drawEntity(later.ctx, at(1).a, mockFx(60311));
+    expect(later.lines.some((l) => l.style === GOLD)).toBe(false);
+  });
+
+  it("puts rays and sparkles on a living player only while the bonus runs, and keeps their colour", () => {
+    const look = (data: Record<string, unknown>, time = 60400) => {
+      const c = recCtx();
+      drawEntity(c.ctx, ent("a", "player", data), mockFx(time));
+      return { sparkles: c.fills.filter((f) => f === "#fff1a6").length, body: c.fills.includes(playerColor("a")), rays: c.images.filter((i) => i.x < 0), texts: c.texts };
+    };
+    for (const data of [{}, { gold: 0 }, { gold: 60, dead: true }]) expect(look(data)).toMatchObject({ sparkles: 0, rays: [] });
+    for (const more of [{}, { boost: 60 }, { shield: true }, { lead: true }]) {
+      const on = look({ gold: 60, ...more });
+      expect(on).toMatchObject({ sparkles: 6, body: true, texts: [] });
+      expect(on.rays).toHaveLength(1);
+    }
+    expect(look({ gold: 60, lead: true }).rays[0].w).toBeGreaterThan(look({ gold: 60 }).rays[0].w);
+    const alphas = (g: number) => Array.from({ length: 30 }, (_, i) => look({ gold: g }, 60400 + i / 30).rays[0].alpha);
+    expect(Math.min(...alphas(60))).toBe(1);
+    expect(Math.min(...alphas(10))).toBeLessThan(0.3);
+    expect(Math.max(...alphas(10))).toBeGreaterThan(0.95);
+  });
+
+  it("detonates golden-white in nobody's colour, and credits nobody", () => {
+    const players = Array.from({ length: 6 }, (_, i) => ent(`p${i}`, "player", { deaths: 0 }));
+    const before = () => players.map((p) => playerColor(p.id));
+    onSnapshot(null, world(...players), mockFx(60500));
+    const colors = before();
+    const x = ent("x", "blast", { owner: "", ticksLeft: 8, up: 2, down: 2, left: 2, right: 2, gold: true });
+    const fx = mockFx(60501);
+    const hit = ent("p0", "player", { deaths: 1, killer: "", dead: true });
+    onSnapshot(world(...players), world(...players.slice(1), hit, x), fx);
+    expect(before()).toEqual(colors);
+    const c = recCtx();
+    drawEntity(c.ctx, x, fx);
+    expect(c.fills).toContain("#ffffff");
+    const sparks = fx.particles.emit.mock.calls.map(([o]: any[]) => o).filter((o: any) => o.count !== 40).map((o: any) => o.color); // 40: the victim's own burst
+    expect(sparks.length).toBeGreaterThan(4);
+    for (const color of [...c.fills, ...sparks]) {
+      expect(colors).not.toContain(color);
+      expect(["#ff4d1a", "#ffa62b"]).not.toContain(color); // nor like a normal blast
+    }
+    expect(fx.sfx.play.mock.calls.map((s: any[]) => s[0])).toContain("explode");
+    const o = recCtx();
+    drawOverlay(o.ctx, fx);
+    expect(o.texts).toContain("KO!");
+    expect(o.texts.join("|")).not.toMatch(/\+1 KO/);
+  });
 });

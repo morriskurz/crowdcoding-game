@@ -1,9 +1,9 @@
 {
-  "id": "56",
-  "spec": "Bomb kick and rolling bombs are removed; bombs stay on their tile with one fixed 3s fuse for all players.",
+  "id": "57",
+  "spec": "Every 15s a golden tile spawns at least 4 tiles away from all players. Standing on it for 1s captures it, granting +1 blast radius for 10s and double chain credit. If left uncaptured, it detonates at 15s in a 2-tile cross blast.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/56-bomber-20261101",
+  "branch": "f/57-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-24T16:40:08.144Z"
+  "updatedAt": "2026-12-24T17:20:56.941Z"
 }
