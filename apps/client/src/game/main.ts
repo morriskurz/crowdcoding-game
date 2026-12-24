@@ -166,6 +166,8 @@ export function startGame(rules: GameRules, assets: GameAssets<Entity>): void {
 
   let last = performance.now();
   function frame(now: number): void {
+    // Ask for the next frame first: an error in a game's drawing code costs one frame, not the whole picture.
+    requestAnimationFrame(frame);
     const ms = Math.min(250, now - last);
     last = now;
     fx.dt = ms / 1000;
@@ -176,6 +178,7 @@ export function startGame(rules: GameRules, assets: GameAssets<Entity>): void {
 
     const dpr = resize();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1; // a frame that stopped halfway may have left it lower
     ctx.fillStyle = scene.background ?? "#0b0e14";
     ctx.fillRect(0, 0, fx.camera.viewW, fx.camera.viewH);
 
@@ -240,11 +243,13 @@ export function startGame(rules: GameRules, assets: GameAssets<Entity>): void {
     if (draining || !lastSnap || (!spectator && !touch.enabled)) ctx.fillText(statusText, 10, 20);
     if (spectator && stats.focus && names[stats.focus]) drawWatching(ctx, names[stats.focus], fx.camera.viewW, touch.enabled);
     touch.draw(ctx, fx.camera.viewW, fx.camera.viewH, spectator);
-    requestAnimationFrame(frame);
   }
 
   requestAnimationFrame(frame);
   toHost({ t: "ready" });
+  // Heartbeat for the stream overlay (the top window): an endless loop in a game stops it, and the overlay
+  // then loads the game again. A timer, not the frame loop: a hidden game draws no frames but is fine.
+  if (top && top !== parent) setInterval(() => top!.postMessage({ t: "tcg-alive" }, "*"), 1000);
 }
 
 /** Who the spectator camera follows: a small tag in the top right corner (left on touch: the play button is right). */
