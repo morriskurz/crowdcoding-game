@@ -6,5 +6,40 @@
     "The red ring on the leader is plain, without a progress arc; no crosshair badge beside a player's head, no red crosshair on bombs, no 'KO x2' countdown in the HUD, no UNTOUCHED or CHAIN STOLEN text",
     "The leader knockout text shows the full number of points gained (+6), and every score in the state and on the scoreboard is a whole number (test over a simulated round)"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A knockout scores 1 point, knocking out the red-ringed leader scores 5 more, and nothing else ever changes a score: no doubled points after a leader knockout, no points for surviving as leader (rules tests)",
+          "met": true,
+          "evidence": "rules.ts knockOut: score++ plus leaderBountyPoints only if the victim leads; tickLeader pays nothing. Tests I ran green: 'knocking the leader out gives exactly 6 points', 'the next ordinary knockout right after gives exactly 1', 'surviving as leader is worth nothing', and the whole-round check score"
+        },
+        {
+          "text": "Knocking out the leader no longer adds chain length to the scorer; the leader still loses their chain and the ring moves on",
+          "met": true,
+          "evidence": "rules.ts knockOut: the steal/recordChain block is removed. Test 'knocking the leader out gives exactly 6 points and leaves the scorer's chain alone; the lead passes on' checks scorer chain 1 unchanged, victim chain 0 and lead false, lead moves to b."
+        },
+        {
+          "text": "The red ring on the leader is plain, without a progress arc; no crosshair badge beside a player's head, no red crosshair on bombs, no 'KO x2' countdown in the HUD, no UNTOUCHED or CHAIN STOLEN text",
+          "met": true,
+          "evidence": "after/shot-2 and shot-3: bot4 wears a plain red ring and its bomb is a normal bomb; before/shot-2 and shot-3 show the arc on the ring and a red crosshair on that bomb. Not on screen in either clip: head badge, 'KO x2', UNTOUCHED, CHAIN STOLEN; the diff deletes drawHuntBadge, the statusLine hunt entr"
+        },
+        {
+          "text": "The leader knockout text shows the full number of points gained (+6), and every score in the state and on the scoreboard is a whole number (test over a simulated round)",
+          "met": true,
+          "evidence": "assets.ts onSnapshot offers `+${1 + leaderBountyPoints} LEADER KO!`; test expects '+6 LEADER KO!' (no leader knockout occurs in the clip). Whole numbers: the full-round rules test asserts Number.isInteger(score) at every tick, and the board prints String(score) of it."
+        }
+      ],
+      "findings": [
+        "older: name tags overlap when players stand close: 'bot7' and 'bot8' are drawn over each other beside the reactor in shot-3, and 'bot3' lies over bot0's body in shot-1 (same in the before shots). Placement is in nameStyle/placeName in assets.ts.",
+        "minor, not blocking: the comment above drawBubbleRim in assets.ts still mentions 'the x2 on the left', which this feature removed."
+      ],
+      "packagesTree": "95ead841b26f48e6c205c68a6a042fb9790f3b11+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T13:22:07.163Z"
+    }
+  ]
 }
