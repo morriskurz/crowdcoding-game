@@ -1,9 +1,9 @@
 {
-  "id": "57",
-  "spec": "Every 15s a golden tile spawns at least 4 tiles away from all players. Standing on it for 1s captures it, granting +1 blast radius for 10s and double chain credit. If left uncaptured, it detonates at 15s in a 2-tile cross blast.",
+  "id": "58",
+  "spec": "Remove the hidden 15s chain-halving and 6s chain torch drop timers; chains last the round and are shown as whole numbers on the 32px badge.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/57-bomber-20261101",
+  "branch": "f/58-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-24T17:20:56.941Z"
+  "updatedAt": "2026-12-24T18:00:26.243Z"
 }

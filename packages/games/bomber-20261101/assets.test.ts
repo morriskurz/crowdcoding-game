@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, chainShare, closeUpFor, drawBackground, drawEntity, drawOverlay, goldShare, GOAL_TEXT, hudLayout, isNewGold, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { bombPips, closeUpFor, drawBackground, drawEntity, drawOverlay, goldShare, GOAL_TEXT, hudLayout, isNewGold, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { crossCells, GOLD_ID, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -704,14 +704,18 @@ describe("HUD layout", () => {
       for (const [k, o] of Object.entries(others)) expect(hit(c, o), `${where} ${k}`).toBe(false);
       if (l.mode === "stack" && W < 500) expect(hit(l.arena, others.joystick), `${where} arena under the joystick`).toBe(false);
 
-      const at = { chain: 12, chainIn: 225 };
+      const at = { chain: 12 };
       const off = frame(W, H), on = frame(W, H, {}, "p1", at);
       expect(on.boxes.slice(0, 2), where).toEqual(off.boxes);
       expect(on.arena, where).toEqual(off.arena);
       expect(on.boxes, where).toHaveLength(3);
       const b = on.boxes[2];
       expect(b.x >= c.x && b.y >= c.y && b.x + b.w <= c.x + c.w && b.y + b.h <= c.y + c.h, where).toBe(true);
-      const text = on.texts.find((t) => t.s === "12 → 6 in 15s")!;
+      const count = on.texts.find((t) => t.s === "12")!;
+      expect(count.px, where).toBeGreaterThanOrEqual(11);
+      expect(count.box.w, where).toBeLessThanOrEqual(config.chainBadgePx - 8); // inside the rim
+      const text = on.texts.find((t) => t.s === "Your chain")!;
+      expect(text.y, where).toBeCloseTo(c.y + c.h / 2);
       expect(text.px, where).toBeGreaterThanOrEqual(11);
       expect(text.box.x + text.box.w, where).toBeLessThanOrEqual(c.x + c.w);
       expect(text.x, where).toBeGreaterThan(c.x + config.chainBadgePx);
@@ -1518,63 +1522,31 @@ describe("chain leader", () => {
     expect(marks(false)).toBe(0);
   });
 
-  const FULL = config.chainHalveTicks;
-  const TOP = Math.PI * 1.5;
+  const CIRCLE = 2 * Math.PI;
 
-  it("measures the time until a chain is halved", () => {
-    expect(chainShare({ chainIn: FULL })).toBe(1);
-    expect(chainShare({ chainIn: FULL / 2 })).toBeCloseTo(0.5);
-    expect(chainShare({ chainIn: 0 })).toBe(0);
-    expect(chainShare({})).toBe(1);
-    expect(chainShare({ chainIn: FULL * 2 })).toBe(1);
-  });
-
-  it("empties the leader's ring clockwise from the top, over a full track, without text", () => {
-    const c = draw({ lead: true, chain: 3, chainIn: FULL / 2 });
-    const red = c.arcs.filter((a) => a.style === RED);
-    expect(red.length).toBeGreaterThan(0);
-    for (const a of red) { // the glow too: it must not fill the gap
-      expect(a.to).toBeCloseTo(TOP);
-      expect(a.to - a.from).toBeCloseTo(Math.PI);
+  it("keeps the leader's ring a full, steady circle, without text", () => {
+    for (let i = 0; i < 100; i++) {
+      const c = draw({ lead: true, chain: 3 }, 5 + i / 100);
+      expect(c.arcs.filter((a) => a.style === RED)).toHaveLength(2); // the glow and the ring
+      for (const a of c.arcs) if (a.r > 14 + 5) expect(a.to - a.from).toBeCloseTo(CIRCLE);
+      expect(c.arcs.filter((a) => a.style === RED).at(-1)!.alpha).toBe(1);
+      expect(c.texts).toHaveLength(0);
     }
-    const bright = red.find((a) => a.alpha === 1)!;
-    expect(c.arcs.some((a) => a.style !== RED && a.alpha === 1 && a.r === bright.r && Math.abs(a.to - a.from - 2 * Math.PI) < 1e-6)).toBe(true);
-    expect(c.texts).toHaveLength(0);
-    for (const data of [{}, { chainIn: FULL }]) {
-      const ring = draw({ lead: true, ...data }).arcs.find((a) => a.style === RED && a.alpha === 1)!;
-      expect(ring.to - ring.from).toBeCloseTo(2 * Math.PI);
-    }
-    expect(draw({ lead: true, chainIn: 0 }).arcs.filter((a) => a.style === RED)).toHaveLength(0);
   });
 
-  it("blinks what is left of the ring in the last 3 seconds only, at most 3 times a second", () => {
-    const alphas = (chainIn: number) => Array.from({ length: 100 }, (_, i) =>
-      draw({ lead: true, chain: 3, chainIn }, 5 + i / 100).arcs.filter((a) => a.style === RED).at(-1)!.alpha);
-    expect(new Set(alphas(FULL * 0.21))).toEqual(new Set([1]));
-    const late = alphas(FULL * 0.19);
-    expect(Math.min(...late)).toBeGreaterThan(0.2);
-    expect(Math.min(...late)).toBeLessThan(0.5);
-    const rises = late.filter((a, i) => i > 0 && late[i - 1] < 0.7 && a >= 0.7).length;
-    expect(rises).toBeGreaterThanOrEqual(1);
-    expect(rises).toBeLessThanOrEqual(3);
-  });
-
-  it("rings every scoreboard dot whose player has a chain, with what is left of it", () => {
+  it("rings every scoreboard dot whose player has a chain with one full circle", () => {
     const rings = (data: Record<string, unknown>) => {
       onSnapshot(null, { round: roundEnt(), a: player(data) }, mockFx(3045));
       const c = recCtx();
       drawOverlay(c.ctx, mockFx(3045));
       return c.arcs.filter((a) => a.r === 7.5);
     };
-    expect(rings({ lead: false, chain: 0, chainIn: 0 })).toHaveLength(0);
+    expect(rings({ lead: false, chain: 0 })).toHaveLength(0);
     for (const lead of [false, true]) {
-      const [track, left, ...more] = rings({ lead, chain: 2, chainIn: FULL / 4 });
+      const [ring, ...more] = rings({ lead, chain: 2 });
       expect(more).toHaveLength(0);
-      expect(track.to - track.from).toBeCloseTo(2 * Math.PI);
-      expect(left.to).toBeCloseTo(TOP);
-      expect(left.to - left.from).toBeCloseTo(Math.PI / 2);
-      expect(left.style === RED).toBe(lead);
-      expect(track.style).not.toBe(left.style);
+      expect(ring.to - ring.from).toBeCloseTo(CIRCLE);
+      expect(ring.style === RED).toBe(lead);
     }
   });
 
@@ -1612,41 +1584,38 @@ describe("chain leader", () => {
       drawOverlay(ctx, fx);
       return { texts, said: texts.map((t) => t.s), discs, rings };
     }
-    const drains = (said: string[]) => said.filter((s) => s.includes("→"));
+    /** What the badge writes: every text the HUD does not have without it. */
+    const added = (on: string[], off: string[]) => { const rest = [...off]; return on.filter((s) => { const i = rest.indexOf(s); if (i >= 0) rest.splice(i, 1); return i < 0; }); };
+    const COUNTDOWN = /→|in \d+s/;
 
-    it("is a dark disc 32 px across whose rim drains, red for the leader and white for others", () => {
+    it("is a dark disc 32 px across in one full ring, red for the leader and white for others", () => {
       for (const lead of [false, true]) {
-        const { discs, rings } = badge({ chain: 4, chainIn: FULL / 4, lead });
+        const { discs, rings } = badge({ chain: 4, lead });
         const { chain: box } = hudLayout(800, 1000);
         expect(discs).toHaveLength(1);
         expect(discs[0].r * 2).toBe(32);
         expect([discs[0].x - 16 >= box.x, discs[0].x + 16 <= box.x + box.w, discs[0].y - 16 >= box.y, discs[0].y + 16 <= box.y + box.h]).toEqual([true, true, true, true]);
-        const [track, left] = rings;
-        for (const r of rings) expect((r.r + r.w / 2) * 2).toBe(32);
-        expect(track.span).toBeCloseTo(2 * Math.PI);
-        expect(left.span).toBeCloseTo(Math.PI / 2);
-        expect(left.style).toBe(lead ? RED : "#ffffff");
+        expect(rings).toHaveLength(1);
+        expect((rings[0].r + rings[0].w / 2) * 2).toBe(32);
+        expect([rings[0].x, rings[0].y]).toEqual([discs[0].x, discs[0].y]);
+        expect(rings[0].span).toBeCloseTo(CIRCLE);
+        expect(rings[0].style).toBe(lead ? RED : "#ffffff");
       }
     });
 
-    it("says the local player's count and what is left of it when, rounded down", () => {
-      const { said } = badge({ chain: 4, chainIn: 9 * config.tickHz });
-      expect(said).toContain("4");
-      expect(said).toContain("Your chain");
-      expect(said).toContain("4 → 2 in 9s");
-      expect(drains(badge({ chain: 5, chainIn: 8 * config.tickHz + 1 }).said)).toEqual(["5 → 2 in 9s"]);
-      expect(drains(badge({ chain: 1, chainIn: 1 }).said)).toEqual(["1 → 0 in 1s"]);
-    });
-
-    it("turns to the urgent colour for the last 3 s", () => {
-      const color = (secs: number) => badge({ chain: 4, chainIn: secs * config.tickHz }).texts.find((t) => t.s.includes("→"))!.style;
-      expect(color(4)).toBe(color(15));
-      expect(color(3)).not.toBe(color(4));
+    it("says the local player's whole count and one label, nothing else", () => {
+      const off = badge({ chain: 0 }).said;
+      for (const chain of [1, 4, 5, 12]) {
+        const { said } = badge({ chain });
+        expect(added(said, off)).toEqual([String(chain), "Your chain"]);
+        expect(said.join("|")).not.toMatch(COUNTDOWN);
+      }
     });
 
     it("shows spectators the leader's chain, with the name in their colour", () => {
-      const { texts, said } = badge({ chain: 2, chainIn: 30 }, { me: "", b: { chain: 6, chainIn: 150, lead: true } });
-      expect(drains(said)).toEqual(["6 → 3 in 10s"]);
+      const { texts, said } = badge({ chain: 2 }, { me: "", b: { chain: 6, lead: true } });
+      expect(said).toContain("6");
+      expect(said.join("|")).not.toMatch(COUNTDOWN);
       expect(said).not.toContain("Your chain");
       const i = said.lastIndexOf("Bob");
       expect(texts[i].style).toBe(playerColor("b"));
@@ -1654,39 +1623,31 @@ describe("chain leader", () => {
     });
 
     it("is not there without a chain, nor in the results", () => {
-      const b = { chain: 6, chainIn: 150, lead: true };
+      const b = { chain: 6, lead: true };
       for (const r of [
-        badge({ chain: 0, chainIn: 0 }, { b }), // a player sees only their own
+        badge({ chain: 0 }, { b }), // a player sees only their own
         badge({ chain: 0 }, { me: "" }),
-        badge({ chain: 4, chainIn: 90, lead: true }, { phase: "results" }),
+        badge({ chain: 4, lead: true }, { phase: "results" }),
         badge({}, { me: "", b, phase: "results" }),
       ]) {
-        expect(drains(r.said)).toEqual([]);
+        expect(r.said.filter((s) => s.endsWith(" chain"))).toEqual([]);
         expect(r.discs).toHaveLength(0);
       }
     });
 
-    it("pulses for 0.4 s when the chain is halved, never larger than at rest, with a sound for its player only", () => {
-      const go = (from: Record<string, unknown>, to: Record<string, unknown>, time: number, me = "a") => {
-        const fx = mockFx(time);
+    it("just shows the new count when a chain drops between snapshots: no sound, no pulse", () => {
+      for (const me of ["a", ""]) {
+        const fx = mockFx(3100);
         fx.me = me;
-        onSnapshot({ round: roundEnt(), a: player(from) }, { round: roundEnt(), a: player({ lead: true, ...to }) }, fx);
-        const scale = (after: number) => { fx.time = time + after; return overlay(fx).discs.map((d) => d.scale); };
-        return { scales: [scale(0), scale(0.2), scale(0.41)].map((s) => Math.min(...s)), max: Math.max(...scale(0.1)), blips: fx.sfx.play.mock.calls.filter(([n]: any[]) => n === "blip").length };
-      };
-      const halved = go({ chain: 4, chainSeq: 1, chainIn: 1 }, { chain: 2, chainSeq: 1, chainIn: FULL }, 3100);
-      expect(halved.scales[0]).toBeLessThan(0.8);
-      expect(halved.scales[1]).toBeGreaterThan(halved.scales[0]);
-      expect(halved.scales[2]).toBe(1);
-      expect(halved.max).toBeLessThanOrEqual(1);
-      expect(halved.blips).toBe(1);
-      const watched = go({ chain: 4, chainSeq: 1 }, { chain: 2, chainSeq: 1 }, 3110, "");
-      expect(watched.scales[0]).toBeLessThan(0.8);
-      expect(watched.blips).toBe(0);
-      // A new, shorter chain is no halving, and neither is a death.
-      for (const to of [{ chain: 2, chainSeq: 2 }, { chain: 2, chainSeq: 1, deaths: 1, dead: true }]) {
-        const r = go({ chain: 4, chainSeq: 1, deaths: 0 }, to, 3120);
-        expect([r.scales[0], r.blips]).toEqual([1, 0]);
+        onSnapshot({ round: roundEnt(), a: player({ chain: 4, chainSeq: 1, lead: true }) }, { round: roundEnt(), a: player({ chain: 2, chainSeq: 1, lead: true }) }, fx);
+        expect(fx.sfx.play).not.toHaveBeenCalled();
+        for (const after of [0, 0.1, 0.2, 0.5]) {
+          fx.time = 3100 + after;
+          const { discs, rings, said } = overlay(fx);
+          expect(discs.map((d) => [d.r, d.scale])).toEqual([[16, 1]]);
+          expect(rings.map((r) => r.scale)).toEqual([1]);
+          expect(said).toContain("2");
+        }
       }
     });
   });

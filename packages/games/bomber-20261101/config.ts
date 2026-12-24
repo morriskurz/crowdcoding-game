@@ -70,7 +70,6 @@ export const config = {
   reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
 
   // Knockout chains and the chain leader (red ring)
-  chainHalveTicks: 225, // 15 s after a player's last knockout their chain is halved (odd counts round down), and again every further 15 s; a knockout restarts the countdown
   chainBadgePx: 32, // diameter in screen px of the HUD's chain badge
   leaderBountyPoints: 5, // the only leader bonus, paid on top of the knockout's 1 point for knocking out the chain leader (red ring)
 

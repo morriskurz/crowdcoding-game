@@ -1,76 +1,57 @@
 [
   {
     "id": "t1",
-    "title": "config: golden tile timing, distance, blast and buff numbers",
+    "title": "rules: chains last the round, no halving countdown + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 3,
-    "actualMin": 0.9,
+    "estMin": 15,
+    "actualMin": 2.8,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 0.9
+        "minutes": 2.8
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: golden tile appears, is captured in 1 s, buffs range and chain for 10 s + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 3.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 3.7
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "rules: unclaimed golden tile detonates in a 2-tile cross, bots race for the tile + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 7.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 7.4
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: golden tile, capture ring, blast warning, golden player and golden blast + tests",
+    "title": "assets: plain whole number on the chain badge, full rings, no countdown",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 6,
+    "estMin": 15,
+    "actualMin": 2.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 6
+        "minutes": 2.1
+      }
+    ]
+  },
+  {
+    "id": "t3",
+    "title": "config: remove the chain halving timer",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 3,
+    "actualMin": 1,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 1
       }
     ]
   }
