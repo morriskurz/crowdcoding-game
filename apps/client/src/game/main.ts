@@ -105,13 +105,13 @@ export function startGame(rules: GameRules, assets: GameAssets<Entity>): void {
     return e ? { ...e } : null;
   }
 
-  /** The game's name style, clamped: a game cannot hide names (offset, size and alpha are bounded). */
+  /** The game's name style, clamped. A game cannot hide names from a player; for spectators it may drop one that has no room. */
   function nameStyleFor(e: Entity, name: string): { color: string; alpha: number; dy: number; size: number } {
     let st: ReturnType<NonNullable<typeof assets.nameStyle>> = null;
     try { st = assets.nameStyle?.(e as any, name, fx); } catch { st = null; }
     const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
     const color = typeof st?.color === "string" && st.color.length <= 40 ? st.color : "rgba(255,255,255,0.85)";
-    return { color, alpha: num(st?.alpha, 0.3, 1, 1), dy: num(st?.dy, -60, 20, 0), size: num(st?.size, 8, 32, 12) };
+    return { color, alpha: num(st?.alpha, spectator ? 0 : 0.3, 1, 1), dy: num(st?.dy, -60, 20, 0), size: num(st?.size, 8, 32, 12) };
   }
 
   function onSnap(snap: SnapMessage): void {
@@ -220,6 +220,7 @@ export function startGame(rules: GameRules, assets: GameAssets<Entity>): void {
       const name = names[e.id];
       if (!name || !fx.camera.visible(e.x, e.y, 40)) continue;
       const st = nameStyleFor(e, name);
+      if (st.alpha <= 0) continue;
       // Never below NAME_MIN_PX on screen, however far the camera is zoomed out; outlined for any ground.
       const size = Math.max(st.size, NAME_MIN_PX / fx.camera.zoom);
       ctx.font = font(size, 650);
