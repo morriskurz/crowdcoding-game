@@ -1201,7 +1201,7 @@ describe("names", () => {
     for (const e of list) {
       if (!NAMES[e.id]) continue;
       const st = nameStyle(e, NAMES[e.id], fx), size = Math.max(st.size!, 12 / zoom), w = (NAMES[e.id].length * 8 * size) / 13;
-      expect(st.alpha).toBeGreaterThanOrEqual(0.3);
+      expect(st.alpha).toBeGreaterThanOrEqual(0);
       expect(st.dy).toBeGreaterThanOrEqual(-60);
       expect(st.dy).toBeLessThanOrEqual(20);
       out[e.id] = { dy: st.dy!, alpha: st.alpha!, box: { x: e.x - w / 2, y: e.y - e.r - 6 + st.dy! - size * 0.8, w, h: size } };
@@ -1231,13 +1231,13 @@ describe("names", () => {
     }
   });
 
-  it("stays at the usual place, see-through, when everything is taken, and fades there and back", () => {
+  it("stays at the usual place, invisible, when everything is taken, and fades there and back", () => {
     const usual = USUAL(), a = at("a", 300, 300);
-    expect(frame([a, ...wall], 100).a).toMatchObject({ dy: usual, alpha: 0.3 });
+    expect(frame([a, ...wall], 100).a).toMatchObject({ dy: usual, alpha: 0 });
     const alphas = [frame([a], 100).a, ...Array.from({ length: 8 }, () => frame([a, ...wall]).a)].map((s) => s.alpha);
     expect(alphas[0]).toBe(1);
     expect(alphas[1]).toBeGreaterThan(0.6);
-    expect(alphas.at(-1)).toBeCloseTo(0.3);
+    expect(alphas.at(-1)).toBeCloseTo(0);
     for (let i = 1; i < alphas.length; i++) expect(alphas[i]).toBeLessThanOrEqual(alphas[i - 1]);
     const back = frame([a]).a;
     expect(back.dy).toBe(usual);
@@ -1270,7 +1270,7 @@ describe("names", () => {
   it("does not rise out of the arena into the HUD", () => {
     const top = frame([at("a", 300, 60), at("b", 310, 60), at("c", 320, 60)], 100);
     for (const { box } of Object.values(top)) expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(top.c.alpha).toBe(0.3);
+    expect(top.c.alpha).toBe(0);
   });
 });
 
