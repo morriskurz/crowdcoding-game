@@ -54,5 +54,27 @@
         "minutes": 2.9
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "rules: mark blasts of spilled bombs with the victim's id + test",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 10,
+    "done": false
+  },
+  {
+    "id": "t5",
+    "title": "assets: spill blast in the victim's colour over the fire, SPILL +N popup, readable warning ring + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 20,
+    "done": false
   }
 ]
