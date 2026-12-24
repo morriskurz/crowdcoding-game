@@ -1,10 +1,11 @@
 {
-  "intent": "Bombs are predictable again: a dropped bomb lies still on the tile where it was placed, nobody can push or kick it, and every bomb a living player drops goes off exactly 3 seconds later, from the first to the last second of the round. Kicks, rolling and the late-round fuse shortening are gone with all their visuals; the late-round longer blasts stay as they were.",
+  "intent": "Every 15 seconds a glowing golden floor tile appears away from everyone, and players race to stand on it for a second: whoever claims it gets longer blasts and doubled chains for 10 seconds. A tile nobody claims blows up.",
   "accept": [
-    "A bomb dropped by a living player never leaves its tile: neither the placer's facing nor a player walking into it moves it, and it blocks the way like a wall (tests in rules.test.ts, still bombs in the after clip)",
-    "Every bomb dropped by a living player blasts exactly 3 s (45 ticks) after it was placed, whoever drops it and however late in the round; walking into it does not change the fuse (test)",
-    "Nothing of the removed rules is left on screen or in the code: no kick star or thump, no speed streaks or chevron on bombs, no slide guide on the floor, no short-fuse announcement or countdown, no kick, slide or fuse-shortening config",
-    "Bots still play well with resting bombs: they drop them, walk to safety, break bricks and knock out rivals more often than themselves (test and after clip)"
+    "A golden tile appears every 15 s, at least 4 tiles (counted in grid steps) from every living player, and stands out on the board",
+    "Standing on it for 1 s without leaving captures it, with visible progress; stepping off starts over",
+    "For 10 s after a capture the player's bombs reach 1 cell further and every bomb added to their chain counts twice; a golden look on the player shows it",
+    "An unclaimed tile detonates 15 s after it appeared in a cross reaching 2 tiles per arm that knocks players out, with a visible warning before it, and nobody scores for it",
+    "Bots go for the tile, so captures happen in normal play"
   ],
   "rounds": [
     {
@@ -14,33 +15,36 @@
       "visible": true,
       "criteria": [
         {
-          "text": "A bomb dropped by a living player never leaves its tile: neither the placer's facing nor a player walking into it moves it, and it blocks the way like a wall (tests in rules.test.ts, still bombs in the after clip)",
+          "text": "A golden tile appears every 15 s, at least 4 tiles (counted in grid steps) from every living player, and stands out on the board",
           "met": true,
-          "evidence": "after/video.mp4 sampled at 5 fps from 1.6 to 4.4 s: the bombs of bot11, bot7 and bot6 stay on one tile while players walk off; the before clip shows sliding and kicked bombs. rules.ts: slideBombs, kickBomb and dx/dy/slide are gone. Tests 'bombs lie still' cover all four facings, a one-second push by"
+          "evidence": "after/shot-2: bright glowing gold plate at the upper left, absent in before/shot-2. rules.ts tickGoldSpawn/goldCells; tests 'after 4 s, then every 15 s' and 'on a safe, empty floor cell, far from every living player' (30 seeds) pass. It waits when no cell is far enough."
         },
         {
-          "text": "Every bomb dropped by a living player blasts exactly 3 s (45 ticks) after it was placed, whoever drops it and however late in the round; walking into it does not change the fuse (test)",
+          "text": "Standing on it for 1 s without leaving captures it, with visible progress; stepping off starts over",
           "met": true,
-          "evidence": "rules.ts dropBomb always uses type.fuse (config.fuseTicks 45), and tickBlastGrowth changes range only. Test 'dropped early, at 95 s or at 170 s into the round, it blasts exactly fuseTicks later' passes; the push test checks the fuse on every tick. A bomb caught in another blast still goes off early,"
+          "evidence": "after/video.mp4 at 10-11 s: bot9 steps on the tile, a white border fills around it, then the claim ring bursts. rules.ts claimGold; tests 'takes 15 ticks in a row' and 'starts over after stepping off' pass."
         },
         {
-          "text": "Nothing of the removed rules is left on screen or in the code: no kick star or thump, no speed streaks or chevron on bombs, no slide guide on the floor, no short-fuse announcement or countdown, no kick, slide or fuse-shortening config",
+          "text": "For 10 s after a capture the player's bombs reach 1 cell further and every bomb added to their chain counts twice; a golden look on the player shows it",
           "met": true,
-          "evidence": "after/shot-1..3 and the after video show none of them, and the facing notch is gone too; before/shot-3 has streaks, chevron and kick marks. A search of rules.ts, assets.ts and config.ts finds no kick, bomb-slide or fuse-pressure code (the remaining slide() is player walking). The late-round texts no"
+          "evidence": "after/shot-3 and video at 11-12 s: bot9 wears a golden sun with sparkles. Tests 'lasts exactly 150 ticks of longer bombs' (+1 cell) and 'doubles each bomb of a new chain' pass."
         },
         {
-          "text": "Bots still play well with resting bombs: they drop them, walk to safety, break bricks and knock out rivals more often than themselves (test and after clip)",
+          "text": "An unclaimed tile detonates 15 s after it appeared in a cross reaching 2 tiles per arm that knocks players out, with a visible warning before it, and nobody scores for it",
           "met": true,
-          "evidence": "Own runs, 20 seeds, 8 bots, 90 s, per run: 111 bombs, 48 bricks, 21.6 rival against 5.8 self knockouts (before: 118, 50, 47.4, 10.5). Self knockouts per bomb fell from 0.088 to 0.052. The test 'bots bomb, break bricks and hit rivals more often than themselves' passes; in the after clip bot11 bombs, "
+          "evidence": "Not in the 12 s clip. Tests 'comes exactly goldLifeTicks after the tile appeared, two cells each way, for nobody' and 'knocks out without a score for anybody' pass; drawGoldWarning paints the cross for the last 3 s, seen in the builder's staged m4.png (warning) and m3.png (golden blast)."
+        },
+        {
+          "text": "Bots go for the tile, so captures happen in normal play",
+          "met": true,
+          "evidence": "after/video.mp4: bot9 walks to the tile and claims it. Own simulation of 6 full rounds each: 4 bots claimed 62 of 72 tiles, 12 bots 59 of 70; 8 detonations each."
         }
       ],
       "findings": [
-        "not blocking: a bot can stand on a rival's bomb until it kills it because fleeing may not cross its own spawn cell for 3 s (bot10 at 2:58-2:56 in the after clip is consistent with this). In rules.ts botInput the flee search uses passable -> walkable, which excludes `away`; ignore `away` while the bot is in danger. About 1 death per 90 s run with 12 bots, 0.2 with 8.",
-        "older: about 15% of players join in a closed pocket where no resting bomb can be survived. The spawn code (rules.ts freeCells, `open < 1`) and that share are the same on main; prefer cells with a safe spot to retreat to.",
-        "older: names of players who share a tile stack up, and a shield pickup covers their faces (bot7/bot8 in after/shot-3, bot3/bot0 in every shot; before/shot-2 and shot-3 have the same kind of overlap): name placement and pickup drawing in assets.ts."
+        "older: name labels of players standing close together stack or fade into each other and sit over bricks (bot3/bot0, bot7/bot8, same in the before shots); drawn by the name code in assets.ts"
       ],
-      "packagesTree": "56fd77536264debd588f1280461541ac276111a3+e646035b3e373c36182511726df86abfc3453bf1",
-      "at": "2026-12-24T16:39:26.642Z"
+      "packagesTree": "25e4bfa783dc4a42c1fdd34e03dab334a38c3f59+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T17:20:22.301Z"
     }
   ]
 }
