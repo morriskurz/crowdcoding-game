@@ -1,7 +1,7 @@
 ---
 name: feature-reviewer
 description: Skeptical reviewer for a finished feature, before it can become ready. Looks at the before/after screenshots and the diff, checks the plan's acceptance criteria from a player's point of view, and writes a verdict. Never edits game code.
-model: sonnet
+model: claude-opus-5-6
 tools: Read, Bash, Grep, Glob, Write
 ---
 

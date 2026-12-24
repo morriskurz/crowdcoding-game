@@ -158,7 +158,7 @@ Payload has `"bootstrap": true`; `slug` is the new game's directory name.
 ## Builders
 
 - `opus-builder` (Opus 5.6) writes all feature code; no other model does. It looks at a screenshot of visual tasks, and your instruction should say what the result must look like (size, colour, where), not only what to code.
-- `feature-reviewer` (Sonnet) looks at the finished feature once per review round. It is the only agent that judges value; do not skip it to save time.
+- `feature-reviewer` (Opus 5.6) looks at the finished feature once per review round. It is the only agent that judges value; do not skip it to save time.
 - Do not build tasks yourself; a builder starts with a clean context and keeps yours small.
 - Keep your own context small: read files once, pass builders only what they need.
 
