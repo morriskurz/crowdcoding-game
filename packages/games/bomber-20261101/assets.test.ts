@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureTimer, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale } from "./assets.js";
+import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, hudLayout, nameStyle, onSnapshot, playerColor, pressureTimer, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -19,7 +20,7 @@ function mockFx(time: number) {
     time,
     me: "",
     names: {},
-    camera: { shake() {}, viewW: 800, viewH: 600, zoom: 1, worldToScreen: (x: number, y: number) => ({ x, y }) },
+    camera: { shake() {}, viewW: 800, viewH: 1000, zoom: 1, worldToScreen: (x: number, y: number) => ({ x, y }) },
     particles: { emit: vi.fn() },
     sfx: { play: vi.fn() },
   } as any;
@@ -50,7 +51,7 @@ function scenario(n: number, chain: number): { prev: Ents; next: Ents } {
   return { prev, next };
 }
 
-const fullFlash = (fills: number[][]) => fills.some((a) => a[0] === 0 && a[1] === 0 && a[2] === 800 && a[3] === 600);
+const fullFlash = (fills: number[][]) => fills.some((a) => a[0] === 0 && a[1] === 0 && a[2] === 800 && a[3] === 1000);
 
 /** Records every text with its place, font, fill and alpha. */
 function badgeCtx() {
@@ -607,6 +608,92 @@ describe("popups where a lot happens at once", () => {
   });
 });
 
+describe("HUD layout", () => {
+  const SCREENS = [[390, 844], [360, 640], [800, 600], [1024, 768], [1280, 720], [1920, 1080], [844, 390], [853, 480], [688, 387], [768, 1024], [600, 600]];
+  type Box = { x: number; y: number; w: number; h: number };
+
+  /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
+  function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1") {
+    const boxes: Box[] = [], texts: { s: string; x: number }[] = [];
+    let pts: number[][] = [];
+    const t: Record<string, unknown> = {};
+    const ctx: any = new Proxy(t, {
+      get(_t, prop) {
+        if (prop === "beginPath") return () => { pts = []; };
+        if (prop === "moveTo") return (x: number, y: number) => { pts.push([x, y]); };
+        if (prop === "arcTo") return (x: number, y: number, x2: number, y2: number) => { pts.push([x, y], [x2, y2]); };
+        if (prop === "fill") return () => {
+          if (!String(t.fillStyle).startsWith("rgba(13,14,18,")) return; // the kit's panel colour
+          const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+          boxes.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+        };
+        if (prop === "fillText") return (s: string, x: number) => { texts.push({ s, x }); };
+        if (prop === "measureText") return (s: string) => ({ width: s.length * Number(/(\d+)px/.exec(String(t.font))?.[1]) * 0.6 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
+    const fx = mockFx(100);
+    const camera = new Camera().resize(W, H);
+    Object.assign(fx, { camera, me, names: Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [`p${i}`, `Player number ${i}`])) });
+    const round = roundEnt();
+    Object.assign(round.data as object, { ticksLeft: 900, sunk: 0, sinkIn: 300, ...over });
+    const players = [1, 2, 3, 4, 5, 6, 7].map((i) => [`p${i}`, ent(`p${i}`, "player", { score: 100 - i })]);
+    onSnapshot(null, { round, ...Object.fromEntries(players) }, fx);
+    drawBackground(ctx, fx); // sets the zoom and bounds the camera uses from the next frame on
+    camera.follow(60, 60, true).update(0.016);
+    boxes.length = texts.length = 0;
+    drawOverlay(ctx, fx);
+    vi.unstubAllGlobals();
+    const a = camera.worldToScreen(0, 0), b = camera.worldToScreen(config.cols * config.cell, config.rows * config.cell);
+    return { arena: { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }, boxes, texts };
+  }
+  const hit = (a: Box, b: Box) => a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01 && a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01;
+
+  it("keeps the whole arena on screen and the timer, scoreboard and sink line off it and off each other", () => {
+    for (const [W, H] of SCREENS) for (const sinkIn of [300, 45]) {
+      const { arena, boxes, texts } = frame(W, H, { sinkIn });
+      const where = `${W}x${H}`;
+      const l = hudLayout(W, H);
+      expect(texts.map((t) => t.s), where).toContain("SCORE");
+      for (const k of ["x", "y", "w", "h"] as const) expect(arena[k], where).toBeCloseTo(l.arena[k], 3);
+      expect(boxes.length, where).toBeGreaterThanOrEqual(3);
+      expect(boxes[0].h, where).toBeCloseTo(53, 0); // the timer
+      for (const b of [arena, ...boxes]) {
+        expect(b.x, where).toBeGreaterThanOrEqual(0);
+        expect(b.y, where).toBeGreaterThanOrEqual(0);
+        expect(b.x + b.w, where).toBeLessThanOrEqual(W);
+        expect(b.y + b.h, where).toBeLessThanOrEqual(H);
+      }
+      boxes.forEach((b, i) => {
+        expect(hit(b, arena), `${where} panel ${i} over the arena`).toBe(false);
+        for (const o of boxes.slice(i + 1)) expect(hit(b, o), `${where} panel ${i} over another`).toBe(false);
+      });
+    }
+  });
+
+  it("uses the mode with the larger arena and stays clear of the host's status line and Watch button", () => {
+    const mode = (W: number, H: number) => hudLayout(W, H).mode;
+    expect([mode(390, 844), mode(360, 640), mode(768, 1024)]).toEqual(["stack", "stack", "stack"]);
+    expect([mode(800, 600), mode(1024, 768), mode(1280, 720), mode(844, 390)]).toEqual(["column", "column", "column", "column"]);
+    expect(hudLayout(390, 844).timer.y).toBe(62);
+    expect(hudLayout(800, 600).timer.y).toBe(30); // the status line's text ends at y 24
+    expect(hudLayout(2560, 1080).timer.y).toBe(8); // the column is far right of it
+  });
+
+  it("always shows the local player's own row, with the rank when it is further down", () => {
+    const rows = (W: number, H: number, me: string) => frame(W, H, {}, me).texts.map((t) => /^(?:\d\. )?Pla/.exec(t.s) && t.s).filter(Boolean) as string[];
+    expect(rows(1280, 720, "p7")).toHaveLength(5);
+    expect(rows(1280, 720, "p7")[4]).toMatch(/^7\. Pla/);
+    expect(rows(1280, 720, "p5").join()).not.toMatch(/\d\. /);
+    expect(rows(390, 844, "p4")).toHaveLength(3);
+    expect(rows(390, 844, "p4")[2]).toMatch(/^4\. Pla/);
+    expect(rows(390, 844, "p3").join()).not.toMatch(/\d\. /);
+    expect(rows(390, 844, "").join()).not.toMatch(/\d\. /); // spectators
+  });
+});
+
 describe("wide screens", () => {
   const wideFx = (time: number) => {
     const fx = mockFx(time);
@@ -775,12 +862,13 @@ describe("sinking rings", () => {
           set(_t, prop, v) { if (prop === "font") font = Number(/(\d+)px/.exec(v)?.[1]); return true; },
         });
         drawOverlay(ctx, fx);
-        expect(pill.size).toBeGreaterThanOrEqual(viewH === 844 ? 22 : 16);
+        expect(pill.size).toBeGreaterThanOrEqual(16);
         expect(pill.x - pill.w / 2).toBeGreaterThan(0);
         expect(pill.x + pill.w / 2).toBeLessThan(390);
-        // Board: x 8..188 at most, y 128..219. Timer: y 62..116.
-        expect(pill.y - pill.size / 2).toBeGreaterThan(120);
-        expect(pill.y - pill.size / 2 > 219 || pill.x - pill.w / 2 > 188).toBe(true);
+        const { board, timer, arena } = hudLayout(390, viewH);
+        expect(pill.y - pill.size / 2).toBeGreaterThan(timer.y + 54);
+        expect(pill.x - pill.w / 2).toBeGreaterThan(board.x + board.w);
+        expect(pill.y + pill.size / 2).toBeLessThan(arena.y);
       }
     }
   });
@@ -1477,11 +1565,11 @@ describe("fuse pressure timer", () => {
     Object.assign(r.data as object, { ticksLeft: LEFT, level: 0, fuse: 45, nextIn: 1080, ...more });
     return r;
   };
-  /** Texts in the middle of the 800 x 600 screen. */
+  /** Texts in the middle of the 800 x 1000 screen. */
   function centreTexts(time: number) {
     const c = badgeCtx();
     drawOverlay(c.ctx, mockFx(time));
-    return c.texts.filter((t) => t.x === 400 && Math.abs(t.y - 300) < 80);
+    return c.texts.filter((t) => t.x === 400 && Math.abs(t.y - 500) < 80);
   }
   const at = (more: Record<string, unknown>, time: number) => {
     onSnapshot(null, { round: round(more) }, mockFx(time));
@@ -1508,7 +1596,7 @@ describe("fuse pressure timer", () => {
 
   it("draws big see-through digits in the centre during play, not in the results or without the data", () => {
     const [digits, caption] = at({}, 8100);
-    expect(digits).toMatchObject({ s: "1:12", x: 400, y: 300, style: "#ffffff", alpha: config.pressureTimerAlpha });
+    expect(digits).toMatchObject({ s: "1:12", x: 400, y: 500, style: "#ffffff", alpha: config.pressureTimerAlpha });
     expect(digits.font).toContain(`${config.pressureTimerPx}px`);
     expect(caption.s).toBe("SHORT FUSES IN");
     expect(at({ phase: "results", nextIn: 0 }, 8110).map((t) => t.s).join("|")).not.toMatch(/FUSE|\d:\d\d/);
@@ -1533,7 +1621,7 @@ describe("fuse pressure timer", () => {
     const news = (time: number) => {
       const c = badgeCtx();
       drawOverlay(c.ctx, mockFx(time));
-      return c.texts.filter((t) => t.x === 400 && t.y > 66 && t.y < 200); // under the timer panel, in the upper third
+      return c.texts.filter((t) => t.x === 400 && t.y > 121 && t.y < 333); // under the HUD band, in the upper third
     };
     expect(rise({ nextIn: 1 }, one, 8300).map((t) => t.s)).toEqual(["20", "FUSE 2.0s", "NEXT STEP"]);
     const first = news(8300);
@@ -1558,7 +1646,7 @@ describe("fuse pressure timer", () => {
   it("keeps the announcement off the centre and off the rest of the HUD on every screen", () => {
     type Box = { s: string; x: number; y: number; left: number; right: number; top: number; bottom: number; alpha: number };
     const shown: string[] = [];
-    for (const [W, H] of [[390, 844], [390, 664], [844, 390], [800, 600], [1280, 720]]) {
+    for (const [W, H] of [[390, 844], [390, 664], [844, 390], [768, 1024], [1280, 720]]) {
       for (const sinkIn of [0, 300, 45]) for (const dead of [false, true]) {
         const zoom = Math.min(W / (config.cols * config.cell + 24), (H - 90) / (config.rows * config.cell + 24));
         const fx = mockFx(8400);
@@ -1607,10 +1695,10 @@ describe("fuse pressure timer", () => {
     onSnapshot({ round: round({ nextIn: 1 }) }, { round: round({ level: 1, fuse: 30, nextIn: 300 }) }, mockFx(8500));
     const c = badgeCtx();
     drawOverlay(c.ctx, mockFx(8500));
-    const near = c.texts.filter((t) => Math.hypot(t.x - 400, t.y - 300) < 80);
+    const near = c.texts.filter((t) => Math.hypot(t.x - 400, t.y - 500) < 80);
     expect(near.length).toBeGreaterThan(0);
     for (const t of near) expect(t.alpha).toBeLessThanOrEqual(0.6);
-    expect(c.texts.find((t) => t.s === "SHORT FUSES!")!.y).toBeLessThan(200);
+    expect(c.texts.find((t) => t.s === "SHORT FUSES!")!.y).toBeLessThan(333);
   });
 });
 

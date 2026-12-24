@@ -1,4 +1,4 @@
-import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, isNarrow, fitText, makeSprite, outlined, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, fitText, makeSprite, outlined, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
@@ -201,9 +201,56 @@ function tileArt(): NonNullable<typeof art> {
   return art;
 }
 
-/** Wide screens put the HUD in a column left of the arena, so the arena can use the full height. */
-const HUD_COL = 208;
-const wideLayout = (W: number, H: number): boolean => !isNarrow(W, H) && W >= (H - 16) * (scene.width / scene.height) + HUD_COL;
+const HUD_COL = 208; // px, the HUD column left of the arena
+const HUD_ROW = 91; // px, a compact scoreboard of three rows; the timer (54) and the sink line (32) beside it fit too
+const HUD_STATUS_W = 400; // px, the host's status line for keyboard players at the top left ends before this
+const TOUCH_H = 170; // px, the touch controls at the bottom of a phone
+
+export interface HudLayout {
+  mode: "column" | "stack";
+  zoom: number;
+  bounds: { x: number; y: number; w: number; h: number }; // for the camera: puts the arena at `arena`
+  arena: { x: number; y: number; w: number; h: number }; // on screen, without shake
+  board: { x: number; y: number; w: number; rows: number };
+  timer: { x: number; y: number; w: number }; // the room it has; the panel is centred in it
+}
+
+/**
+ * Where the arena and the HUD go on a W x H screen, never over each other: the HUD in a column left of the
+ * arena, or in a band above it (scoreboard left, timer right). Whichever leaves the arena larger.
+ */
+export function hudLayout(W: number, H: number): HudLayout {
+  const top = W < 700 ? 62 : 30; // below the host's status line, on phones also below its Watch button
+  const band = top + HUD_ROW + 6;
+  const column = Math.min((H - 16) / scene.height, (W - HUD_COL - 8) / scene.width);
+  const stack = Math.min((W - 8) / scene.width, (H - band - 8) / scene.height);
+  const zoom = clamp(Math.max(column, stack), 0.4, 3);
+  const w = scene.width * zoom, h = scene.height * zoom;
+  if (column >= stack) {
+    const x = HUD_COL + Math.max(0, (W - HUD_COL - w) / 2);
+    const left = x - HUD_COL + 4; // the column sits right against the arena's left wall
+    const y = left < HUD_STATUS_W ? 30 : 8;
+    return {
+      mode: "column", zoom,
+      bounds: { x: -HUD_COL / zoom, y: 0, w: scene.width + HUD_COL / zoom, h: scene.height },
+      arena: { x, y: (H - h) / 2, w, h },
+      board: { x: left, y: y + 64, w: HUD_COL - 14, rows: 5 },
+      timer: { x: left, y, w: HUD_COL - 14 },
+    };
+  }
+  // Close under the band where the touch controls need the room at the bottom.
+  const y = band + clamp((H - band - h - TOUCH_H) / 2, 0, Infinity);
+  const group = Math.min(W - 16, 396);
+  const x = (W - group) / 2, bw = Math.floor((group - 8) * 0.47);
+  return {
+    mode: "stack", zoom,
+    bounds: { x: 0, y: -y / zoom, w: scene.width, h: H / zoom },
+    arena: { x: (W - w) / 2, y, w, h },
+    board: { x, y: top, w: bw, rows: 3 },
+    timer: { x: x + bw + 8, y: top, w: group - bw - 8 },
+  };
+}
+const wideLayout = (W: number, H: number): boolean => hudLayout(W, H).mode === "column";
 
 /** The sea: one flat colour, a slow swell per cell and two drifting wave strokes per cell. */
 function drawWater(ctx: CanvasRenderingContext2D, cells: ReadonlyArray<readonly [number, number]>, time: number): void {
@@ -317,16 +364,10 @@ function drawSinkWarning(ctx: CanvasRenderingContext2D, time: number): void {
 }
 
 export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  // Fit the whole arena on screen, leaving room for the HUD at the top (or left, on wide screens).
-  const W = fx.camera.viewW, H = fx.camera.viewH;
-  if (wideLayout(W, H)) {
-    const z = clamp((H - 16) / scene.height, 0.4, 3);
-    fx.camera.zoom = z;
-    fx.camera.bounds = { x: -HUD_COL / z, y: 0, w: scene.width + HUD_COL / z, h: scene.height };
-  } else {
-    fx.camera.zoom = clamp(Math.min(W / (scene.width + 24), (H - 90) / (scene.height + 24)), 0.4, 3);
-    fx.camera.bounds = { x: 0, y: 0, w: scene.width, h: scene.height };
-  }
+  // Fit the whole arena on screen, clear of the HUD.
+  const layout = hudLayout(fx.camera.viewW, fx.camera.viewH);
+  fx.camera.zoom = layout.zoom;
+  fx.camera.bounds = layout.bounds;
   // A soft light behind the arena.
   drawGlow(ctx, scene.width / 2, scene.height / 2, scene.width, "#4a3fb0", 0.3, 1);
   const a = tileArt();
@@ -2084,9 +2125,6 @@ function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
 }
 
-/** Top edge of the timer panel (58 px high): below the host's status line on narrow screens. */
-const timerTop = (fx: Fx) => (isNarrow(fx.camera.viewW, fx.camera.viewH) ? 62 : 8);
-
 /** The rest of the HUD column on wide screens: the fuse countdown, then what just happened, newest first. */
 function drawColumn(ctx: CanvasRenderingContext2D, rd: RoundData, fx: Fx, x: number, y: number, w: number, name: (id: string) => string): void {
   ctx.save();
@@ -2131,7 +2169,7 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void 
     if (layer === "spill") {
       // Never under the timer and the sink countdown nor cut off at the side: it names what just happened.
       const wide = wideLayout(fx.camera.viewW, fx.camera.viewH); // there the HUD is left of the arena
-      const free = wide ? 0 : Math.max(timerTop(fx) + 98, fx.camera.worldToScreen(0, C).y) + 16;
+      const free = wide ? 0 : fx.camera.worldToScreen(0, C).y + 16;
       const lift = p.lift ?? 0;
       if (s.y - lift < free + 28) py = fx.camera.worldToScreen(p.x, p.y + 48).y + 74 + (lift - SPILL_TEXT_LIFT) - age * 14; // top rows: under the bomb instead
       const minX = (wide ? fx.camera.worldToScreen(0, 0).x : 0) + 72;
@@ -2342,31 +2380,34 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   drawPopups(ctx, fx, "spill");
   ctx.globalAlpha = 1;
 
-  // Timer + own knockouts: top centre (below the host's status line on narrow screens).
-  const narrow = isNarrow(W, H);
-  const wide = wideLayout(W, H);
-  const py = timerTop(fx);
+  // Timer and scoreboard: beside or above the arena, never on it.
+  const layout = hudLayout(W, H);
+  const wide = layout.mode === "column";
+  const py = layout.timer.y;
   const play = rd.phase !== "results";
   const secs = Math.max(0, Math.ceil(num(rd.ticksLeft, 0) / config.tickHz));
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "RESULTS";
   const myRank = me ? ranked.findIndex((p) => p.id === me.id) + 1 : 0;
-  const sub = me ? `Your score: ${fmt(score(me))}  ·  #${myRank} of ${ranked.length}` : `Round ${num(rd.round, 1)}  ·  ${players.length} bombers`;
-  // Wide: the HUD column sits right against the arena's left wall.
-  const colX = wide ? Math.max(8, fx.camera.worldToScreen(0, 0).x - fx.camera.shakeX - HUD_COL + 4) : 8;
-  const colW = HUD_COL - 14;
+  const sub = me ? `Score ${fmt(score(me))} · #${myRank} of ${ranked.length}` : `Round ${num(rd.round, 1)} · ${players.length} bombers`;
   // What the local player holds right now takes the place of the score line.
   const boost = me && play && dataOf(me).dead !== true ? num(dataOf(me).boost, 0) : 0;
-  const timerH = hudTimer(ctx, wide ? colX + colW / 2 : W / 2, py, timer, boost > 0 ? `SPEED ${(boost / config.tickHz).toFixed(1)}s` : sub, {
+  ctx.font = "600 13px Geist, system-ui, sans-serif"; // hudTimer's, whose panel grows with this line
+  const line = fitText(ctx, boost > 0 ? `SPEED ${(boost / config.tickHz).toFixed(1)}s` : sub, layout.timer.w - 28);
+  // The local player always sees their own row: when they are further down it takes the last place.
+  const top = ranked.slice(0, layout.board.rows);
+  const meBelow = me !== undefined && myRank > top.length;
+  if (me && meBelow) top[top.length - 1] = me;
+  const hasBoard = top.length > 0 && play;
+  const timerX = wide || hasBoard ? layout.timer.x + layout.timer.w / 2 : W / 2;
+  const timerH = hudTimer(ctx, timerX, py, timer, line, {
     urgent: play && secs <= 10, subColor: boost > 0 ? SPEED_COLOR : undefined,
   });
 
-  // Top scoreboard: top left (five rows where there is a column for it).
-  let boardRight = 0, boardBottom = 0;
-  const top = ranked.slice(0, wide ? 5 : 3);
-  if (top.length && play) {
-    const by = narrow ? py + 66 : wide ? 72 : 44, bw = narrow ? Math.min(180, W * 0.46) : colW;
-    const bh = hudBoard(ctx, colX, by, bw, "SCORE", top.map((p, i) => ({
-      name: name(p.id), value: fmt(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
+  let boardBottom = 0;
+  if (hasBoard) {
+    const { x: bx, y: by, w: bw } = layout.board;
+    const bh = hudBoard(ctx, bx, by, bw, "SCORE", top.map((p, i) => ({
+      name: meBelow && p === me ? `${myRank}. ${name(p.id)}` : name(p.id), value: fmt(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
       // The chain leader (the bounty target) wears the same red ring as in the arena.
       icon: dataOf(p).lead === true ? (g, x, y, r) => {
         g.fillStyle = playerColor(p.id);
@@ -2379,16 +2420,14 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
         g.arc(x, y, r + 0.5, 0, Math.PI * 2);
         g.stroke();
       } : undefined,
-    })), narrow);
-    boardRight = colX + bw;
+    })), !wide);
     boardBottom = by + bh;
   }
 
-  let besideTop = py + timerH + 4; // first free y to the right of a narrow screen's scoreboard
-  // On wide screens the arena has no HUD above it: whatever is centered over it starts at the top.
+  // Whatever is centred over the arena starts at its top beside a column, else under the band.
   const midX = wide ? fx.camera.worldToScreen(scene.width / 2, 0).x : W / 2;
-  let hudBottom = wide ? py : Math.max(py + timerH, narrow ? boardBottom : 0);
-  // When the next ring sinks: under the timer, on narrow and wide screens under the scoreboard.
+  const hudBottom = wide ? 8 : Math.max(py + HUD_ROW, boardBottom);
+  // When the next ring sinks: under the scoreboard in a column, else under the timer beside it.
   const live = playing();
   let columnY = Math.max(boardBottom, py + timerH) + 8; // wide: next free y of the HUD column
   if (live && live.sunk < config.sinkMaxRings && live.sinkIn > 0) {
@@ -2396,37 +2435,17 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const left = Math.ceil(live.sinkIn / config.tickHz);
     const text = warn ? `RING SINKS ${left}` : `Ring sinks in ${left}s`;
     ctx.textAlign = "center";
-    let size = narrow ? (warn ? 26 : 22) : warn ? (wide ? 23 : 26) : 18;
-    const font = () => { ctx.font = `bold ${size}px Geist, system-ui, sans-serif`; };
-    font();
-    let w = ctx.measureText(text).width + 24;
-    let x = W / 2, y = py + 62 + (size + 10) / 2;
-    if (wide) {
-      x = colX + colW / 2;
-      y = columnY + (size + 10) / 2;
-    } else if (narrow && boardBottom > 0) {
-      // It may cover the border row but no playable one; without that much room it goes beside the scoreboard.
-      const under = boardBottom + 4 + (size + 10) / 2;
-      if (under + (size + 10) / 2 <= fx.camera.worldToScreen(0, C).y) y = under;
-      else {
-        const room = W - 4 - (boardRight + 6);
-        if (w > room) {
-          size = Math.max(12, Math.floor((size * (room - 24)) / (w - 24)));
-          font();
-          w = ctx.measureText(text).width + 24;
-        }
-        x = Math.min(Math.max(x, boardRight + 6 + w / 2), W - 4 - w / 2);
-        besideTop = y + (size + 10) / 2 + 4;
-      }
-    }
-    const h = size + 10;
+    const px = warn && wide ? 23 : wide ? 18 : 22;
+    const size = fitPx(ctx, text, px, layout.timer.w - 24);
+    ctx.font = `bold ${size}px Geist, system-ui, sans-serif`;
+    const w = ctx.measureText(text).width + 24, h = size + 10;
+    const x = timerX, y = (wide ? columnY : py + timerH + 4) + h / 2;
     panel(ctx, x - w / 2, y - h / 2, w, h, 0.75);
     ctx.fillStyle = warn ? "#ff5a47" : "#ffffff";
     ctx.fillText(text, x, y + 1);
     if (wide) columnY = y + h / 2 + 6;
-    else hudBottom = Math.max(hudBottom, y + h / 2);
   }
-  if (wide && live) drawColumn(ctx, live, fx, colX, columnY, colW, name);
+  if (wide && live) drawColumn(ctx, live, fx, layout.board.x, columnY, layout.board.w, name);
 
   // Knocked out: a slim banner under the rest of the HUD, so the ghost stays in view while its player steers it.
   ctx.textAlign = "center";
@@ -2453,16 +2472,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
 
   if (live && !wide) {
-    if (narrow && boardBottom > 0) {
-      // Under the scoreboard is the arena already; to its right is room.
-      const left = boardRight + 8, right = W - 8;
-      const bottom = knockedOut ? hudBottom + 4 : H * 0.4;
-      drawPressureNews(ctx, live, fx, { x: (left + right) / 2, maxW: right - left, top: besideTop, bottom, y: (besideTop + boardBottom) / 2 - 8 });
-    } else {
-      const top = hudBottom + (knockedOut ? 54 : 4);
-      const maxW = boardBottom > 0 ? W - 2 * (boardRight + 8) : W - 32; // clear of the scoreboard at the left
-      drawPressureNews(ctx, live, fx, { x: W / 2, maxW, top, bottom: H * 0.4, y: H * 0.22 });
-    }
+    const top = hudBottom + (knockedOut ? 54 : 4);
+    drawPressureNews(ctx, live, fx, { x: W / 2, maxW: W - 32, top, bottom: H * 0.4, y: H * 0.22 });
   }
 
   // Results: the round's table.
