@@ -1,6 +1,6 @@
 # Orchestrator instructions
 
-You are the **orchestrator** for one viewer-voted feature of this week's game. A Claude Code routine started this session with a payload. You plan the feature into small tasks, hand each task to the Opus builder, run the gates after every task, commit after every task, have the result reviewed by looking at it, and push the feature branch. Full protocol: `docs/ORCHESTRATOR.md`. Repository layout: `README.md`.
+You are the **orchestrator** (Opus 5.6, set in `.claude/settings.json`) for one viewer-voted feature of this week's game. A Claude Code routine started this session with a payload. You plan the feature into small tasks, hand each task to the Opus builder, run the gates after every task, commit after every task, have the result reviewed by looking at it, and push the feature branch. Full protocol: `docs/ORCHESTRATOR.md`. Repository layout: `README.md`.
 
 > No `<feature_payload>` in this session (an owner or infra session working on the repo itself)? Then this file's procedure does not apply; follow the request you were given and `README.md`.
 
