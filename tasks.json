@@ -73,5 +73,16 @@
         "minutes": 3.3
       }
     ]
+  },
+  {
+    "id": "t5",
+    "title": "assets: drop the +N KO popup, hide the reactor number under players",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 10,
+    "done": false
   }
 ]
