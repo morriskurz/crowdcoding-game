@@ -8,8 +8,10 @@ const COLS = config.cols;
 const ROWS = config.rows;
 const SPEED_COLOR = "#35e0ff";
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
-const PIP_R = 4.2; // bomb pips above the head
-const PIP_GAP = 12.5;
+const ICON_R = 6.5; // the bomb icon above the head: its body, and the middle of its recharge ring
+const ICON_RING_W = 2.8;
+const ICON_REACH = ICON_R + ICON_RING_W / 2 + 0.6; // px from its middle to the dark edge around the ring, which sets it off from orange bricks
+const ICON_SPARK = { dx: 5, dy: 4.5, r: 3.5 }; // the lit fuse on its upper right; no higher than the ring, which names need
 const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player; also the pot of pending knockouts
 const POT_TRACK = "#5a4310"; // under the pot's ring, where its time is used up
 const POT_PULSE = 1.2; // the badge's size at the peak of a beat, against its smallest
@@ -98,7 +100,7 @@ const spillBombMarks: Entity[] = []; // spilled bombs of this frame; the overlay
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
 const chargeMarks: Array<{ x: number; y: number; share: number }> = []; // charging players of this frame; the overlay draws their rings over the bombs, which may lie on top of them
-const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
+const bombsOut = new Set<string>(); // ids of the players whose own bomb lies on the field, rebuilt every snapshot
 let leader: string | null = null; // the player the spectator camera is on when no bomb lies: the most knockouts, pot included
 let potHolder: string | null = null; // whose badge spectators see while nobody leads: the biggest pot
 let flashStart = -Infinity;
@@ -739,11 +741,10 @@ function drawBoost(ctx: CanvasRenderingContext2D, e: Entity, boost: number, fx: 
   ctx.restore();
 }
 
-/** Bomb slots of a player: ready to drop, out on the field, and how far the next bomb is earned (0..1, null = none coming). */
-export function bombPips(bombs: number, live: number, extraIn: number): { ready: number; out: number; charge: number | null } {
-  const ready = clamp(bombs - live, 0, bombs);
-  const charge = bombs < config.maxBombsHeld && extraIn > 0 ? clamp(1 - extraIn / config.extraBombTicks, 0, 1) : null;
-  return { ready, out: bombs - ready, charge };
+/** The one bomb slot of a player: ready to drop, out on the field, or empty and recharging. `share` (0..1) of the recharge is done. */
+export function bombSlot(bombs: number, out: boolean, extraIn: number): { state: "ready" | "out" | "charging"; share: number } {
+  if (bombs <= 0) return { state: "charging", share: clamp(1 - extraIn / config.extraBombTicks, 0, 1) };
+  return { state: out ? "out" : "ready", share: 1 };
 }
 
 /** Which way a player faces; before the first input: down, as in the rules. */
@@ -758,7 +759,7 @@ export function chargeShare(d: Record<string, unknown>): number {
   return d.dead === true || charge < CHARGE_SHOW_TICKS ? 0 : clamp(charge / config.heavyChargeTicks, 0, 1);
 }
 
-/** Space kept free above the head for whatever sits there now (rings); pips and name stack on top of it. */
+/** Space kept free above the head for whatever sits there now (rings); the bomb icon and the name stack on top of it. */
 function headroom(d: Record<string, unknown>): number {
   if (d.shield === true) return shieldGap(d) + 3;
   if (d.lead === true) return 12;
@@ -767,49 +768,45 @@ function headroom(d: Record<string, unknown>): number {
   return num(d.protect, 0) > 0 ? 6 : 3;
 }
 
-function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
-  const { ready, out, charge } = bombPips(num(d.bombs, config.bombsPerPlayer), liveBombs.get(e.id) ?? 0, num(d.extraIn, 0));
-  const slots = ready + out + (charge === null ? 0 : 1);
-  const y = e.y - e.r - headroom(d) - PIP_R - 1;
-  ctx.save();
-  for (let i = 0; i < slots; i++) {
-    const x = e.x + (i - (slots - 1) / 2) * PIP_GAP;
+/** The one bomb icon above a living player's head, at the same place in every state. */
+function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
+  // From the last snapshot, like bombsOut: the drawn entity lags behind it and would show a ready bomb right after the blast.
+  const now = latest[e.id] ? dataOf(latest[e.id]) : d;
+  const slot = bombSlot(num(now.bombs, config.bombsPerPlayer), bombsOut.has(e.id), num(now.extraIn, 0));
+  const x = e.x, y = e.y - e.r - headroom(d) - ICON_REACH;
+  const disc = (px: number, py: number, r: number, color: string) => {
+    ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.arc(x, y, PIP_R, 0, Math.PI * 2);
-    if (i < ready) {
-      // Ready: a tiny bomb with a burning fuse.
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = "#0b0e14";
-      ctx.fill();
-      ctx.strokeStyle = "#f4f7ff";
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-      ctx.fillStyle = "#ff9a1f";
-      ctx.beginPath();
-      ctx.arc(x + 3, y - 3.6, 2.7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#fff3b0";
-      ctx.beginPath();
-      ctx.arc(x + 3, y - 3.6, 1.2, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (i < ready + out) {
-      ctx.globalAlpha = 0.5;
-      ctx.strokeStyle = "#f4f7ff";
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-    } else {
-      // Being earned: an orange arc fills the ring clockwise from the top.
-      ctx.globalAlpha = 0.3;
-      ctx.strokeStyle = "#f4f7ff";
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = "#ff9a1f";
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(x, y, PIP_R, -Math.PI / 2, -Math.PI / 2 + (charge ?? 0) * Math.PI * 2);
-      ctx.stroke();
-    }
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  const ring = (color: string, width: number, share = 1) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(x, y, ICON_R, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.globalAlpha = 1;
+  if (slot.state === "ready") {
+    disc(x, y, ICON_R, "#0b0e14");
+    ring("#f4f7ff", 2);
+    disc(x + ICON_SPARK.dx, y - ICON_SPARK.dy, ICON_SPARK.r, "#ff9a1f");
+    disc(x + ICON_SPARK.dx, y - ICON_SPARK.dy, ICON_SPARK.r * 0.45, "#fff3b0");
+  } else if (slot.state === "out") {
+    ctx.globalAlpha = 0.5;
+    ring("#f4f7ff", 2);
+  } else {
+    // Coming back: a dim bomb without a spark, and an orange arc that fills the ring clockwise from the top.
+    ctx.globalAlpha = 0.8;
+    disc(x, y, ICON_REACH, "#0b0e14");
+    ctx.globalAlpha = 0.3;
+    ring("#f4f7ff", ICON_RING_W);
+    ctx.globalAlpha = 0.6;
+    disc(x, y, ICON_R * 0.5, "#8b94a8");
+    ctx.globalAlpha = 1;
+    if (slot.share > 0) ring("#ff9a1f", ICON_RING_W, slot.share);
   }
   ctx.restore();
 }
@@ -1176,7 +1173,7 @@ function drawBubble(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, 
 }
 
 /** The bubble's rim, over the leader's red glow so it stays mint, with a small shield on its upper right: clear of the
- *  pips above and below and of the x2 on the left. */
+ *  bomb icon above, the streak pips below and the x2 on the left. */
 function drawBubbleRim(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
   const r = e.r + shieldGap(d);
   ctx.save();
@@ -1345,8 +1342,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.fill();
   }
   if (d.shield === true) drawBubbleRim(ctx, e, d);
-  ctx.globalAlpha = 1; // pips stay solid while the body blinks
-  drawPips(ctx, e, d);
+  ctx.globalAlpha = 1; // the icon stays solid while the body blinks
+  drawBombIcon(ctx, e, d);
   markStreak(e, d);
   const share = chargeShare(d);
   if (share > 0) chargeMarks.push({ x: e.x, y: e.y, share });
@@ -1753,7 +1750,7 @@ function crossPath(ctx: CanvasRenderingContext2D, b: SpillBlast): void {
 /**
  * Blasts of spilled bombs, each at its time `t` (0..1): a white-hot cross with a thick outline in the victim's colour and
  * a shockwave in that colour. The white goes first, so the players under it show again. Layer by layer, not blast by
- * blast: the bombs of one victim go off side by side, and no cross may hide the outline of the next.
+ * blast: the bombs of several victims may go off side by side, and no cross may hide the outline of the next.
  */
 function drawSpillBlasts(ctx: CanvasRenderingContext2D, list: ReadonlyArray<{ blast: SpillBlast; t: number }>): void {
   ctx.save();
@@ -1995,7 +1992,7 @@ const NAME_ASCENT = 0.95; // of its size, over and under the baseline, with the 
 const NAME_DESCENT = 0.35;
 const NAME_DY_MIN = -60; // the renderer's limits
 const NAME_ALPHA_MIN = 0; // a name without room; a player still sees it at the renderer's 0.3, the stream does not
-const NAME_AIR = 2; // px between the pips and a name at its usual place
+const NAME_AIR = 2; // px between the bomb icon and a name at its usual place
 const NAME_STEP = 2; // px between two candidate places
 const NAME_SETTLE_SECS = 0.3; // a better place must have been free this long before a name goes there
 const NAME_FADE_SECS = 0.15;
@@ -2007,9 +2004,9 @@ const namePx = () => Math.max(NAME_WORLD_MIN_PX, NAME_PX / closeUp);
 interface NameState { up: number; blocked: boolean; dim: number; since: number | null; t: number }
 const nameStates = new Map<string, NameState>(); // by player id
 
-/** Top of everything drawn over a player's middle: pips and rings, or the bomb an armed ghost holds. */
+/** Top of everything drawn over a player's middle: bomb icon and rings, or the bomb an armed ghost holds. */
 function headTop(d: Record<string, unknown>, r: number): number {
-  if (d.dead !== true) return r + headroom(d) + 12;
+  if (d.dead !== true) return r + headroom(d) + 2 * ICON_REACH;
   if (num(d.revenge, 0) > 0) return r + (d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP) + 2 * REVENGE_ICON_R + REVENGE_FUSE_H + 8;
   return d.lead === true ? r + 17 : r + 9;
 }
@@ -2031,7 +2028,7 @@ function placeName(e: Entity, name: string, fx: Fx): { dy: number; dim: number }
   const w = (nameWidths.get(name) ?? name.length * 0.65) * px + px * 0.28;
   const base = e.y - e.r - 6; // the renderer's baseline without dy
   const boxAt = (dy: number): Box => ({ x: e.x - w / 2, y: base + dy - px * NAME_ASCENT, w, h: px * (NAME_ASCENT + NAME_DESCENT) });
-  // Resting on the own pips; no candidate is lower, so a name never covers its own player.
+  // Resting on the own bomb icon; no candidate is lower, so a name never covers its own player.
   const lowest = Math.max(NAME_DY_MIN, e.r + 6 - headTop(dataOf(e), e.r) - px * NAME_DESCENT);
   const usual = Math.max(NAME_DY_MIN, lowest - NAME_AIR);
   const near: Box[] = [];
@@ -2178,7 +2175,8 @@ function recordBody(e: Entity, fx: Fx): void {
     return;
   }
   const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0, chargeShare(d) > 0 ? HEAVY_ROOM : 0);
-  add(side, headTop(d, r), side, side);
+  add(side, side, side, side);
+  add(ICON_REACH, headTop(d, r), ICON_REACH, 0); // the bomb icon: narrower than the rings
   const streak = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
   if (streak > 0) {
     const half = ((streak - 1) * STREAK_PIP_GAP) / 2 + STREAK_PIP_R + 2, y = r + streakDrop(d);
@@ -2308,13 +2306,12 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
   for (const m of [shoveDirs, splashStart, shatters]) for (const id of m.keys()) if (!next[id]) m.delete(id);
-  liveBombs.clear();
+  bombsOut.clear();
   for (const e of Object.values(next)) {
-    // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
+    // Revenge and spilled bombs are not out of the owner's slot, and the reactor has no owner.
     const type = dataOf(e).type;
     if (e.kind !== "bomb" || type === REVENGE_BOMB || type === REACTOR_BOMB || type === SPILL_BOMB) continue;
-    const owner = str(dataOf(e).owner, "");
-    liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
+    bombsOut.add(str(dataOf(e).owner, ""));
   }
   if (!prev) return;
   const pr = dataOf(prev["round"]), nr = dataOf(next["round"]);
@@ -2360,7 +2357,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     fx.sfx.play("hit", { volume: 0.8 * nearMe(next, centre(marked % COLS), centre(Math.floor(marked / COLS)), fx), pitch: 0.6 }); // it cracks
   }
 
-  const spilled = new Map<string, Entity[]>(); // bombs that fell just now, by the player who held them
   for (const e of Object.values(next)) {
     const was = prev[e.id];
     if (was) {
@@ -2374,7 +2370,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (e.kind === "bomb" && dataOf(e).type === SPILL_BOMB) {
       const owner = str(dataOf(e).owner, "");
       fx.particles.emit({ x: e.x, y: e.y, count: 12, color: owner ? playerColor(owner) : DUST_COLOR, speed: 190, life: 0.3, lifeJitter: 0.3, size: 4, drag: 3 });
-      spilled.set(owner, [...(spilled.get(owner) ?? []), e]);
+      const at = next[owner] ?? e;
+      offerText(fx, RANK.spill, "SPILL!", spillColor(owner), at.x, at.y, isMe(owner) || isMe(str(dataOf(e).rootOwner, "")));
       continue; // it fell: nobody placed it, so no click
     }
     if (e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
@@ -2407,11 +2404,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         }
       }
     }
-  }
-
-  for (const [owner, bombs] of spilled) {
-    const at = next[owner] ?? bombs[0];
-    offerText(fx, RANK.spill, `SPILL +${bombs.length}`, spillColor(owner), at.x, at.y, isMe(owner) || isMe(str(dataOf(bombs[0]).rootOwner, "")));
   }
 
   for (const e of Object.values(prev)) {
@@ -2477,9 +2469,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       }
     }
     const scored = pr.round === nr.round && knockoutsScored(a, b) > 0;
-    // A knockout hands over a bomb too, but has its own text.
+    // Recharged. A knockout fills the slot too, but has its own text.
     if (mine && !scored && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity)) {
-      offerText(fx, RANK.bomb, "+1 BOMB", "#ffb02e", p.x, p.y, true);
+      offerText(fx, RANK.bomb, "BOMB READY", "#ffb02e", p.x, p.y, true);
     }
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
