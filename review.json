@@ -6,5 +6,41 @@
     "More than 25 s into the round the before shot shows the outer ring under water while the after shot still shows it as land",
     "The flashing warning still starts 3 s before each ring sinks, and no new text or marker is added"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "In a 180 s round exactly 3 rings sink, at 47 s, 94 s and 141 s (a test plays the round and checks the times), leaving 39 s on the smallest island",
+          "met": true,
+          "evidence": "config.ts sinkEveryTicks 705; new rules.test.ts test plays the full round and expects sinks [47, 94, 141] and 39 s left; I ran the game's suite: 278 of 278 pass"
+        },
+        {
+          "text": "The next-ring countdown on screen still works and now counts from 47 s: at the same moment of the round the after shots show 22 s more than the before shots until the first ring sinks",
+          "met": false,
+          "evidence": "Holds at first: shot-1 (2:54) before 'Ring sinks in 19s', after 'Ring sinks in 41s', and video frames from 3:00 to 2:48 are all +22 s. Fails in shot-2 (2:45): before 'Ring sinks in 10s', after 'Reactor in 25s' with no ring countdown. In the after video the reactor line replaces it from 2:46 to the e"
+        },
+        {
+          "text": "More than 25 s into the round the before shot shows the outer ring under water while the after shot still shows it as land",
+          "met": true,
+          "evidence": "shot-3 (2:33): before has waves over the two outer cell rows, after has wall tiles, bricks and players (bot2, bot6, bot7) there"
+        },
+        {
+          "text": "The flashing warning still starts 3 s before each ring sinks, and no new text or marker is added",
+          "met": true,
+          "evidence": "the same test expects warnings at [44, 91, 138] s; assets.ts is not in the diff, so no text or marker is new. The after clip ends before the first warning, so this rests on the test"
+        }
+      ],
+      "findings": [
+        "The ring countdown disappears for much of the now longer wait: statusLine() in assets.ts shows only the nearest of ring, fuses and reactor, so 'Reactor in 25s' hides 'Ring sinks in 32s' (after/shot-2). Let the ring countdown win over the calm reactor line there (the reactor's return already has its own dial on the field, drawReactorRespawn), and update the 'Reactor in 10s' expectation for sinkIn 3",
+        "older: names overlap or fade into each other when players crowd (after/shot-3 bot6/bot9 and bot4/bot8; before/shot-3 bot6/bot9 and bot4/bot7), drawn in assets.ts",
+        "older: the ring that sinks next is washed blue for its whole countdown (drawDoomedRing in assets.ts), so land that is still safe looks a lot like water; with 47 s per ring this now lasts longer"
+      ],
+      "packagesTree": "30aa8eafa4a279e02ac7323ab9f94690f074b890+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T12:47:29.793Z"
+    }
+  ]
 }
