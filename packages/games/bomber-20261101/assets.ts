@@ -516,15 +516,26 @@ function drawCraterWarning(ctx: CanvasRenderingContext2D, time: number): void {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.strokeStyle = CRATER_CRACK;
-  ctx.lineWidth = 2 + 2 * t;
+  ctx.lineWidth = 1.5 + 1.5 * t;
   ctx.beginPath();
-  const grown = 0.25 + 0.75 * Math.min(1, t * 1.15); // at the edges just before it opens
-  for (const line of crackLines((i % CRATER_ARTS) + 0.5)) {
+  // Long and forked from the first frame (short bare ones look like a stick figure), at the edges just before it opens.
+  const grown = 0.6 + 0.4 * Math.min(1, t * 1.15);
+  for (const [c, line] of crackLines((i % CRATER_ARTS) + 0.5).entries()) {
     const n = grown * (line.length - 1);
     ctx.moveTo(x, y);
     for (let j = 1; j < line.length && j - 1 < n; j++) {
       const k = Math.min(1, n - j + 1), [ax, ay] = line[j - 1], [bx, by] = line[j];
       ctx.lineTo(x + ax + (bx - ax) * k, y + ay + (by - ay) * k);
+    }
+    // Two thin side branches, one to each side.
+    for (const [from, side] of [[1 + (c % 2), 1], [2 + (c % 2), -1]]) {
+      const [px, py] = line[from], a = Math.atan2(py, px) + side * 0.95;
+      const len = C * 0.24 * clamp((n - from + 0.6) / 2, 0, 1);
+      const to = (d: number, turn: number) => ctx.lineTo(
+        x + clamp(px + Math.cos(a + turn) * d, -half, half), y + clamp(py + Math.sin(a + turn) * d, -half, half));
+      ctx.moveTo(x + px, y + py);
+      to(len * 0.5, side * 0.35);
+      to(len, 0);
     }
   }
   ctx.stroke();
