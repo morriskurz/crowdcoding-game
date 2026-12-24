@@ -51,6 +51,7 @@ Read the game first: `packages/games/<game>/rules.ts`, `config.ts`, `assets.ts`,
 
 - Read the spec as a viewer watching *this* game. In an agar game, "large moving circles" are the players; a spec that names things generically almost always means things the game already has. Map it onto existing entities and mechanics before you invent new entity kinds.
 - The feature must change what a player sees, does or decides. A new entity kind must interact with players (eat them, be eaten, push, help, hurt). An effect only between non-players is a background animation, not a feature.
+- When the spec asks to simplify, merge or remove, the feature is what disappears: delete the rule together with its config, popups, markers, sounds and tests, and add nothing in its place.
 - If the game already does what the spec says, build the closest thing that is new for players and say so in the intent.
 
 Write `.orchestrator/accept.json`, in your own words (never the raw spec):
