@@ -28,6 +28,9 @@ export const config = {
 
   // Pickups dropped by broken bricks
   pickupChance: 0.12,
+  shieldChance: 0.2, // share of broken bricks that drop a shield (separate from pickupChance; a brick drops at most one item)
+  shieldTicks: 150, // an uncollected shield disappears after 10 s
+  shieldGraceTicks: 10, // protection after a shield absorbed a blast: just longer than blastTicks, so the rest of that same blast does not hurt
 
   // Speed pickup (appears on a timer, not from bricks)
   speedPickupEveryTicks: 300, // a new one appears every 20 s

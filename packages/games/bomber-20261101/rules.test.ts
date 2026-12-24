@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
-  rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SPEED_PICKUP,
+  rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
   REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, SHOVE_TICKS, SPILL_BOMB, WATER, bombPath, crossCells, dangerCells, ringOf, warnedRing, pressureAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
@@ -1195,7 +1195,7 @@ describe("speed pickup", () => {
       tick(w);
       for (const k of bodies<PickupData>(w, "pickup")) names.add(k.data.type);
     }
-    expect([...names].sort()).toEqual(PICKUP_TYPES.map((t) => t.name).sort());
+    expect([...names].sort()).toEqual([...PICKUP_TYPES.map((t) => t.name), SHIELD_PICKUP].sort());
     expect(names.has(SPEED_PICKUP)).toBe(false);
   });
 
@@ -1253,6 +1253,158 @@ describe("speed pickup", () => {
         expect(Math.abs(x - centre(3))).toBeLessThanOrEqual(fast / 2);
         for (let k = 0; k < 6; k++) { botTick(w2); expect(pl(w2, "bot").x).toBe(x); }
       }
+    }
+  });
+});
+
+describe("shield", () => {
+  const data = (w: World, id: string) => pl(w, id).data;
+  const pickups = (w: World) => bodies<PickupData>(w, "pickup");
+  const shields = (w: World) => pickups(w).filter((k) => k.data.type === SHIELD_PICKUP);
+  const shieldAt = (w: World, cx: number, cy: number, ttl: number = config.shieldTicks) =>
+    spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: 12, data: { type: SHIELD_PICKUP, cx, cy, ttl } });
+  const lay = (w: World, owner: string, cx: number, cy: number, extra: Partial<BombData> = {}) =>
+    spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner, rootOwner: owner, fuse: 1, fuseMax: config.fuseTicks, range: 2, type: "normal", cx, cy, dx: 0, dy: 0, slide: 0, ...extra } });
+
+  /** A bomb at (3,3) breaks the four bricks around it this tick. */
+  function breakFour(seed: number): World {
+    const w = arena({ a: [13, 11] }, seed);
+    for (const [x, y] of [[2, 3], [4, 3], [3, 2], [3, 4]]) setTile(w, x, y, "b");
+    lay(w, "a", 3, 3);
+    tick(w);
+    return w;
+  }
+
+  it("20% of the bricks drop one, blast+1 keeps its 12%, and no brick drops two items", () => {
+    const worlds = 1500;
+    const count: Record<string, number> = {};
+    for (let seed = 1; seed <= worlds; seed++) {
+      const w = breakFour(seed);
+      const all = pickups(w);
+      expect(new Set(all.map((k) => idx(k.data.cx, k.data.cy))).size).toBe(all.length);
+      for (const k of all) {
+        count[k.data.type] = (count[k.data.type] ?? 0) + 1;
+        expect(k.data.ttl).toBe(k.data.type === SHIELD_PICKUP ? config.shieldTicks : undefined);
+      }
+    }
+    const share = (type: string) => count[type] / (worlds * 4);
+    expect(Math.abs(share(SHIELD_PICKUP) - 0.2)).toBeLessThan(0.02);
+    expect(Math.abs(share("blast+1") - 0.12)).toBeLessThan(0.02);
+    expect(PICKUP_TYPES.some((t) => t.name === SHIELD_PICKUP)).toBe(false);
+  });
+
+  it("disappears exactly shieldTicks after it dropped; blast+1 stays", () => {
+    let seed = 1;
+    while (shields(breakFour(seed)).length === 0) seed++;
+    const w = breakFour(seed);
+    noSink(w);
+    const id = shields(w)[0].id;
+    const other = spawn<PickupData>(w, { kind: "pickup", x: centre(7), y: centre(3), r: 12, data: { type: "blast+1", cx: 7, cy: 3 } });
+    tick(w, {}, config.shieldTicks - 1);
+    expect(get<PickupData>(w, id)?.data.ttl).toBe(1);
+    tick(w);
+    expect(get(w, id)).toBeUndefined();
+    tick(w, {}, config.shieldTicks);
+    expect(get(w, other.id)).toBeDefined();
+  });
+
+  it("a player takes one; a second stays on the floor for others", () => {
+    const w = arena({ a: [5, 5], b: [9, 9] });
+    expect([data(w, "a").shield, data(w, "a").shieldSeq]).toEqual([false, 0]);
+    shieldAt(w, 5, 5);
+    tick(w);
+    expect([data(w, "a").shield, shields(w).length]).toEqual([true, 0]);
+    shieldAt(w, 5, 5);
+    tick(w, {}, 3);
+    expect([data(w, "a").shield, shields(w).length]).toEqual([true, 1]);
+    put(w, "b", 5, 5);
+    tick(w);
+    expect([data(w, "b").shield, shields(w).length]).toEqual([true, 0]);
+  });
+
+  it("absorbs one whole blast without any knockout effect; a separate later blast knocks out", () => {
+    const w = arena({ a: [1, 11], v: [5, 1], c: [13, 11] });
+    noSink(w);
+    Object.assign(data(w, "v"), { shield: true, range: 4, koRange: 1, chain: 3, lead: true });
+    lay(w, "a", 3, 1);
+    tick(w);
+    expect(data(w, "v").protect).toBe(config.shieldGraceTicks);
+    for (let t = 0; t < config.blastTicks + 4; t++) {
+      expect([data(w, "v").dead, data(w, "v").shield, data(w, "v").shieldSeq]).toEqual([false, false, 1]);
+      expect(blasts(w).length).toBe(t < config.blastTicks ? 1 : 0);
+      tick(w);
+    }
+    const v = data(w, "v"), a = data(w, "a");
+    expect([v.deaths, v.range, v.koRange, v.chain, v.lead, v.protect]).toEqual([0, 4, 1, 3, true, 0]);
+    expect([a.score, a.ko, a.bombs, a.range]).toEqual([0, 0, config.bombsPerPlayer, config.blastRange]);
+    expect(bombs(w)).toEqual([]); // nothing spilled
+    lay(w, "a", 3, 1);
+    tick(w);
+    expect([v.dead, v.deaths, v.shieldSeq, a.ko]).toEqual([true, 1, 1, 1]);
+  });
+
+  it("works against the own bomb, a revenge bomb, a spilled bomb and the reactor", () => {
+    const kinds: Record<string, (w: World) => void> = {
+      own: (w) => lay(w, "v", 5, 5),
+      revenge: (w) => lay(w, "a", 5, 5, { type: REVENGE_BOMB, range: 0 }),
+      spilled: (w) => lay(w, "a", 5, 5, { type: SPILL_BOMB }),
+      reactor: (w) => { put(w, "v", REACTOR_CX + 2, REACTOR_CY); lay(w, "a", REACTOR_CX - 1, REACTOR_CY); },
+    };
+    for (const [kind, set] of Object.entries(kinds)) {
+      for (const shield of [true, false]) {
+        const w = arena({ a: [1, 11], v: [5, 5] });
+        data(w, "v").shield = shield;
+        set(w);
+        tick(w);
+        expect({ kind, shield, dead: data(w, "v").dead, seq: data(w, "v").shieldSeq }).toEqual({ kind, shield, dead: !shield, seq: shield ? 1 : 0 });
+      }
+    }
+  });
+
+  it("does not help against the sea, which takes it along: sinking ring and shove", () => {
+    const w = arena({ v: [1, 1] });
+    data(w, "v").shield = true;
+    rd(w).sinkIn = 1;
+    tick(w);
+    expect([data(w, "v").dead, data(w, "v").drowned, data(w, "v").shield, data(w, "v").shieldSeq]).toEqual([true, true, false, 0]);
+
+    const w2 = arena({ a: [1, 11], v: [8, 5] });
+    data(w2, "v").shield = true;
+    setTile(w2, 9, 5, WATER);
+    lay(w2, "a", 5, 5); // its arm ends at (7,5): the shockwave pushes v from (8,5) into (9,5)
+    tick(w2);
+    expect([data(w2, "v").dead, data(w2, "v").drowned, data(w2, "v").shield, data(w2, "v").shieldSeq]).toEqual([true, true, false, 0]);
+    expect(data(w2, "a").ko).toBe(1);
+    tick(w2, {}, config.respawnTicks);
+    expect([data(w2, "v").dead, data(w2, "v").shield]).toEqual([false, false]);
+  });
+
+  it("a new round takes it away, and those on the floor", () => {
+    const w = arena({ a: [5, 5] });
+    data(w, "a").shield = true;
+    shieldAt(w, 9, 9);
+    rd(w).ticksLeft = 1;
+    tick(w);
+    expect(data(w, "a").shield).toBe(true);
+    tick(w, {}, config.resultsSeconds * config.tickHz);
+    expect(rd(w).round).toBe(2);
+    expect([data(w, "a").shield, shields(w).length]).toEqual([false, 0]);
+  });
+
+  it("a bot fetches one nearby, and ignores it while it carries one", () => {
+    for (const carries of [false, true]) {
+      const w = arena({ bot: [1, 1] });
+      setTile(w, 1, 2, "b"); // a bomb spot right where it stands
+      shieldAt(w, 6, 3); // 7 steps away
+      data(w, "bot").shield = carries;
+      let bombed = false;
+      for (let t = 0; t < 7 * 8 + 4 && shields(w).length; t++) {
+        rd(w).speedIn = 999;
+        tick(w, { bot: rules.bot!(w, "bot", 1) });
+        if (bombs(w).length) bombed = true;
+      }
+      expect({ carries, left: shields(w).length, bombed }).toEqual({ carries, left: carries ? 1 : 0, bombed: carries });
+      expect(data(w, "bot").shield).toBe(true);
     }
   });
 });

@@ -1,7 +1,7 @@
 import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, isNarrow, fitText, makeSprite, outlined, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -58,6 +58,18 @@ const REACTOR_NUMBER_PX = 21; // its range, in arena px
 const REACTOR_PULSE_SECS = 1.6; // slow and steady: it has no fuse
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
+const SHIELD_COLOR = "#7dffc4"; // shield: mint, for the pickup's accent, the carrier's bubble and its shards
+const SHIELD_STEEL = "#f2f8fb";
+const SHIELD_SHADE = "#b4c7d2"; // its right half
+const SHIELD_DARK = "#0b0e14";
+const SHIELD_H = 26; // px, the pickup's height
+const SHIELD_BLINK_TICKS = 45; // the pickup blinks for its last 3 s
+const SHIELD_BLINK_HZ = 2;
+const SHIELD_GAP = 8; // px between a carrier's body and its bubble; more when it also wears the leader's ring
+const SHIELD_GAP_LEAD = 14;
+const SHATTER_SECS = 0.55; // a broken bubble's ring and shards
+const SHATTER_SHARDS = 9;
+
 export const scene: Scene = {
   width: COLS * C,
   height: ROWS * C,
@@ -91,6 +103,8 @@ const chainBadges = new Map<string, { x: number; y: number; n: number; t0: numbe
 let latestAt = 0; // fx.time of the last snapshot
 const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
+interface Shatter { x: number; y: number; r: number; seq: number; t0: number; shown: boolean }
+const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -506,6 +520,7 @@ function drawSlideGuide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
 
 /** Space kept free above the head for whatever sits there now (rings); pips and name stack on top of it. */
 function headroom(d: Record<string, unknown>): number {
+  if (d.shield === true) return shieldGap(d) + 3;
   if (d.lead === true) return 12;
   if (num(d.boost, 0) > 0) return 9;
   return num(d.protect, 0) > 0 ? 6 : 3;
@@ -560,6 +575,7 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
 
 /** Distance from the body's edge to the streak pips: clear of the facing notch and the leader's ring. */
 function streakDrop(d: Record<string, unknown>): number {
+  if (d.shield === true) return shieldGap(d) + 11;
   if (d.lead === true) return 21;
   return 13;
 }
@@ -631,7 +647,8 @@ function drawHuntBadge(ctx: CanvasRenderingContext2D, e: Entity, hunt: number, f
   ctx.lineJoin = "round";
   ctx.lineWidth = 5;
   ctx.strokeStyle = "#0b0e14";
-  const x = e.x - e.r - 22, y = e.y - e.r + 7;
+  const d = dataOf(e);
+  const x = e.x - e.r - (d.shield === true && d.lead === true ? 29 : 22), y = e.y - e.r + 7; // clear of the wider bubble
   ctx.strokeText(`x${config.leaderHuntFactor}`, x, y);
   ctx.fillStyle = LEADER_COLOR;
   ctx.fillText(`x${config.leaderHuntFactor}`, x, y);
@@ -859,6 +876,122 @@ function drawShove(ctx: CanvasRenderingContext2D, e: Entity, shoved: number): vo
   ctx.restore();
 }
 
+const shieldGap = (d: Record<string, unknown>): number => (d.lead === true ? SHIELD_GAP_LEAD : SHIELD_GAP);
+
+/** Outline of a heater shield `h` px tall, centred on (x, y): flat top with a small peak, sides running into a point. */
+function shieldPath(ctx: CanvasRenderingContext2D, x: number, y: number, h: number): void {
+  const w = h * 0.43, top = y - h * 0.42;
+  ctx.beginPath();
+  ctx.moveTo(x, y - h / 2);
+  ctx.quadraticCurveTo(x + w * 0.5, top, x + w, top);
+  ctx.lineTo(x + w, y);
+  ctx.quadraticCurveTo(x + w * 0.9, y + h * 0.3, x, y + h / 2);
+  ctx.quadraticCurveTo(x - w * 0.9, y + h * 0.3, x - w, y);
+  ctx.lineTo(x - w, top);
+  ctx.quadraticCurveTo(x - w * 0.5, top, x, y - h / 2);
+  ctx.closePath();
+}
+
+/** The glass of a carrier's bubble, drawn under the body so it never tints the face or the leader's ring. */
+function drawBubble(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const r = e.r + shieldGap(d);
+  ctx.save();
+  ctx.globalAlpha = 0.3 + 0.08 * pulse(fx.time, 2);
+  ctx.fillStyle = SHIELD_COLOR;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** The bubble's rim, over the leader's red glow so it stays mint, with a small shield on its upper right: clear of the
+ *  pips above and below and of the x2 on the left. */
+function drawBubbleRim(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
+  const r = e.r + shieldGap(d);
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+  ctx.globalAlpha = 0.75;
+  ctx.strokeStyle = SHIELD_DARK; // keeps the rim apart from grass and light bricks
+  ctx.lineWidth = 5;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = SHIELD_COLOR;
+  ctx.lineWidth = 2.8;
+  ctx.stroke();
+  // Two shines on the glass.
+  ctx.strokeStyle = "#ffffff";
+  for (const [from, to] of [[Math.PI * 1.02, Math.PI * 1.3], [Math.PI * 0.1, Math.PI * 0.24]]) {
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, r, from, to);
+    ctx.stroke();
+  }
+  shieldPath(ctx, e.x + r * 0.87, e.y - r * 0.5, 14);
+  ctx.strokeStyle = SHIELD_DARK;
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.fillStyle = SHIELD_STEEL;
+  ctx.fill();
+  shieldPath(ctx, e.x + r * 0.87, e.y - r * 0.5, 7);
+  ctx.fillStyle = "#12b877";
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Starts a broken bubble's shatter where the player is drawn, in the first frame that shows them after the hit. */
+function startShatter(e: Entity, d: Record<string, unknown>, fx: Fx): void {
+  const s = shatters.get(e.id);
+  if (!s || s.shown || num(d.shieldSeq, 0) < s.seq) return;
+  Object.assign(s, { x: e.x, y: e.y, r: e.r + shieldGap(d), t0: fx.time, shown: true });
+}
+
+/** Broken bubbles, in arena coordinates over the fire: a ring that widens and glass shards that spin outward. */
+function drawShatters(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  if (!shatters.size) return;
+  const origin = fx.camera.worldToScreen(0, 0);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(fx.camera.zoom, fx.camera.zoom);
+  ctx.lineJoin = "round";
+  for (const [id, s] of shatters) {
+    const t = Math.max(0, (fx.time - s.t0) / SHATTER_SECS);
+    if (t >= (s.shown ? 1 : 2)) { shatters.delete(id); continue; } // never drawn: the player is off screen
+    if (!s.shown) continue;
+    const out = 1 - (1 - t) ** 2; // fast at first
+    const fade = Math.min(1, (1 - t) * 2);
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r + 24 * out, 0, Math.PI * 2);
+    ctx.globalAlpha = 0.6 * fade;
+    ctx.strokeStyle = SHIELD_DARK;
+    ctx.lineWidth = 3 + 7 * (1 - t);
+    ctx.stroke();
+    ctx.globalAlpha = fade;
+    ctx.strokeStyle = SHIELD_COLOR;
+    ctx.lineWidth = 1 + 5 * (1 - t);
+    ctx.stroke();
+    for (let i = 0; i < SHATTER_SHARDS; i++) {
+      const a = ((i + 0.3 * Math.sin(i * 7)) / SHATTER_SHARDS) * Math.PI * 2;
+      const dist = s.r + (30 + (i % 3) * 9) * out;
+      const x = s.x + Math.cos(a) * dist, y = s.y + Math.sin(a) * dist;
+      const turn = a + (i % 2 ? 5 : -5) * t;
+      const size = (9 + (i % 3) * 2) * (1 - 0.4 * t);
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(turn) * size, y + Math.sin(turn) * size);
+      ctx.lineTo(x + Math.cos(turn + 2.2) * size * 0.8, y + Math.sin(turn + 2.2) * size * 0.8);
+      ctx.lineTo(x + Math.cos(turn + 3.7) * size * 0.6, y + Math.sin(turn + 3.7) * size * 0.6);
+      ctx.closePath();
+      ctx.strokeStyle = SHIELD_DARK;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = i % 2 ? SHIELD_COLOR : "#ffffff";
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const color = playerColor(e.id);
@@ -880,10 +1013,12 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     return;
   }
   if (e.id === fx.me) drawSlideGuide(ctx, e, d);
+  startShatter(e, d, fx);
   const boost = num(d.boost, 0);
   if (boost > 0) drawBoost(ctx, e, boost, fx);
   const shoved = num(d.shoved, 0);
   if (shoved > 0) drawShove(ctx, e, shoved);
+  if (d.shield === true) drawBubble(ctx, e, d, fx);
   if (protect > 0) {
     ctx.globalAlpha = Math.sin(fx.time * 28) > 0 ? 1 : 0.35;
     drawGlow(ctx, e.x, e.y, r * 2.2, "#9be7ff", 0.5);
@@ -953,6 +1088,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   }
   const hunt = num(d.hunt, 0);
   if (hunt > 0) drawHuntBadge(ctx, e, hunt, fx);
+  if (d.shield === true) drawBubbleRim(ctx, e, d);
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
   drawPips(ctx, e, d);
   markStreak(e, d);
@@ -1503,6 +1639,43 @@ function drawSpeedPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void
   ctx.restore();
 }
 
+/** Shield pickup: a steel heater shield with a mint chevron. It blinks (slow and smooth) before it disappears. */
+function drawShieldPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const ttl = num(dataOf(e).ttl, config.shieldTicks);
+  const y = e.y + Math.sin(fx.time * 3 + e.x) * 2;
+  // The blink deepens over its first half second, so it starts without a jump.
+  const depth = 0.75 * clamp((SHIELD_BLINK_TICKS - ttl) / 8, 0, 1);
+  ctx.save();
+  ctx.globalAlpha = 1 - depth * (0.5 - 0.5 * Math.cos(fx.time * Math.PI * 2 * SHIELD_BLINK_HZ));
+  drawGlow(ctx, e.x, y, C * 0.75, SHIELD_COLOR, 0.4 + 0.15 * pulse(fx.time, 1));
+  ctx.lineJoin = "round";
+  shieldPath(ctx, e.x, y, SHIELD_H);
+  ctx.strokeStyle = SHIELD_DARK;
+  ctx.lineWidth = 5;
+  ctx.stroke();
+  ctx.fillStyle = SHIELD_STEEL;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = SHIELD_SHADE;
+  ctx.fillRect(e.x, y - SHIELD_H / 2, SHIELD_H, SHIELD_H);
+  // Chevron across the field
+  ctx.beginPath();
+  ctx.moveTo(e.x - SHIELD_H / 2, y + 5);
+  ctx.lineTo(e.x, y - 4);
+  ctx.lineTo(e.x + SHIELD_H / 2, y + 5);
+  ctx.lineJoin = "miter";
+  ctx.strokeStyle = "#12b877";
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  ctx.restore();
+  shieldPath(ctx, e.x, y, SHIELD_H - 2);
+  ctx.strokeStyle = SHIELD_COLOR;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (e.kind === "player") drawPlayer(ctx, e, fx);
   else if (e.kind === "bomb") {
@@ -1517,6 +1690,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   }
   else if (e.kind === "pickup") {
     if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
+    else if (dataOf(e).type === SHIELD_PICKUP) drawShieldPickup(ctx, e, fx);
     else drawPickup(ctx, e, fx);
   }
 }
@@ -1600,11 +1774,24 @@ function scoreFountain(p: Entity, gain: number, fx: Fx): void {
   fx.particles.emit({ ...jet, count: gold, color: "#ffd54a", speed: config.scoreBurstSpeed * 1.15, size: config.scoreBurstSize * 0.7 });
 }
 
+/** A shield left the field. Whoever stands there and carries one only now took it; else it ran out, or sank. */
+function shieldGone(e: Entity, prev: Readonly<Ents>, next: Readonly<Ents>, fx: Fx): void {
+  const taker = Object.values(next).find((p) =>
+    p.kind === "player" && Math.abs(p.x - e.x) <= C / 2 && Math.abs(p.y - e.y) <= C / 2 &&
+    dataOf(p).shield === true && prev[p.id] !== undefined && dataOf(prev[p.id]).shield !== true);
+  if (taker) {
+    fx.particles.emit({ x: e.x, y: e.y, count: 22, color: SHIELD_COLOR, speed: 170, life: 0.55, size: 4, drag: 3 });
+    if (taker.id === fx.me) fx.sfx.play("pickup");
+  } else if (num(dataOf(e).ttl, Infinity) <= 5) {
+    fx.particles.emit({ x: e.x, y: e.y, count: 5, color: SHIELD_SHADE, speed: 35, life: 0.35, size: 2.5, drag: 2, additive: false });
+  }
+}
+
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart, shatters]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   chainLeadId = null;
   for (const e of Object.values(next)) {
@@ -1623,7 +1810,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (wEnt) fx.particles.emit({ x: wEnt.x, y: wEnt.y, count: 70, color: "#ffd54a", speed: 240, life: 1.3, size: 3, drag: 2 });
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; news.length = 0; chainBadges.clear(); spillGlows.clear(); flashStart = -Infinity; pressureStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; news.length = 0; chainBadges.clear(); spillGlows.clear(); shatters.clear(); flashStart = -Infinity; pressureStart = -Infinity; chainHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) pressureStart = fx.time;
 
   // Broken bricks: debris where a block turned into floor.
@@ -1696,6 +1883,10 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 
   for (const e of Object.values(prev)) {
     if (e.kind !== "pickup" || next[e.id]) continue;
+    if (dataOf(e).type === SHIELD_PICKUP) {
+      if (pr.round === nr.round) shieldGone(e, prev, next, fx);
+      continue;
+    }
     const speed = dataOf(e).type === SPEED_PICKUP;
     // Collected (not burnt): somebody stands on it now.
     for (const p of Object.values(next)) {
@@ -1726,6 +1917,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       if (dx === 0 && dy === 0) shoveDirs.delete(p.id);
       else if (Math.abs(dx) >= Math.abs(dy)) shoveDirs.set(p.id, { dx: Math.sign(dx), dy: 0 });
       else shoveDirs.set(p.id, { dx: 0, dy: Math.sign(dy) });
+    }
+    if (pr.round === nr.round && num(b.shieldSeq, 0) > num(a.shieldSeq, 0)) {
+      shatters.set(p.id, { x: p.x, y: p.y, r: p.r + SHIELD_GAP, seq: num(b.shieldSeq, 0), t0: fx.time, shown: false });
+      fx.sfx.play("hit", { volume: mine ? 1 : 0.45 * nearMe(next, p.x, p.y, fx), pitch: 1.6 });
+      if (mine) fx.camera.shake(5, 0.25);
     }
     if (num(b.deaths, 0) > num(a.deaths, 0)) {
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: playerColor(p.id), speed: 220, life: 0.9, size: 3, drag: 2 });
@@ -2121,6 +2317,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
 
   for (let i = popups.length - 1; i >= 0; i--) if (fx.time - popups[i].t0 > (popups[i].life ?? 1.4)) popups.splice(i, 1);
   declutterPopups(ctx, fx);
+  drawShatters(ctx, fx);
   ctx.globalAlpha = 1;
   for (const m of streakMarks) {
     const s = fx.camera.worldToScreen(m.x, m.y);
