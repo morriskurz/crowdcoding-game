@@ -12,6 +12,13 @@ const ICON_R = 6.5; // the bomb icon above the head: its body, and the middle of
 const ICON_RING_W = 2.8;
 const ICON_REACH = ICON_R + ICON_RING_W / 2 + 0.6; // px from its middle to the dark edge around the ring, which sets it off from orange bricks
 const ICON_SPARK = { dx: 5, dy: 4.5, r: 3.5 }; // the lit fuse on its upper right; no higher than the ring, which names need
+const CRATE_COLOR = "#ff9a4d"; // a brick's top face: crate debris, the pips over the bomb icon, the pop of a refunded bomb
+const CRATE_PIP = 5; // px, one square pip per crate broken since the last refund, in a row on top of the bomb icon
+const CRATE_PIP_GAP = 1.5;
+const CRATE_PIP_EDGE = 1.5; // px of dark backing around the row
+const CRATE_ROW_W = config.cratesPerRefund * (CRATE_PIP + CRATE_PIP_GAP) - CRATE_PIP_GAP + 2 * CRATE_PIP_EDGE;
+const CRATE_ROW_H = CRATE_PIP + 2 * CRATE_PIP_EDGE;
+const REFUND_POP_SECS = 0.4;
 const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player; also the pot of pending knockouts
 const POT_TRACK = "#5a4310"; // under the pot's ring, where its time is used up
 const POT_PULSE = 1.2; // the badge's size at the peak of a beat, against its smallest
@@ -110,6 +117,8 @@ const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit directi
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
 interface Shatter { x: number; y: number; r: number; seq: number; t0: number; shown: boolean }
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
+const refundPops = new Map<string, number>(); // when (fx.time) a player's bomb came back for their 5th crate
+const popMarks: Array<Point & { t: number }> = []; // those pops at their icons in this frame, t = 0..1; the overlay draws them over fire and particles
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -768,12 +777,56 @@ function headroom(d: Record<string, unknown>): number {
   return num(d.protect, 0) > 0 ? 6 : 3;
 }
 
-/** The one bomb icon above a living player's head, at the same place in every state. */
-function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
+/** The middle of a living player's bomb icon in the arena. */
+function bombIconAt(e: Entity): Point {
+  return { x: e.x, y: e.y - e.r - headroom(dataOf(e)) - ICON_REACH };
+}
+
+/** Lit crate pips of a player: crates since the last refund. From the last snapshot, like the icon. */
+function cratePips(e: Entity): number {
+  return Math.max(0, num(dataOf(latest[e.id] ?? e).crates, 0)) % config.cratesPerRefund;
+}
+
+/** The row of crate pips, standing on the bomb icon at `icon`; nothing while none is lit. */
+function drawCratePips(ctx: CanvasRenderingContext2D, icon: Point, lit: number): void {
+  if (lit <= 0) return;
+  const x = icon.x - CRATE_ROW_W / 2, y = icon.y - ICON_REACH - CRATE_ROW_H;
+  ctx.fillStyle = "rgba(11,14,20,0.85)";
+  ctx.fillRect(x, y, CRATE_ROW_W, CRATE_ROW_H);
+  for (let i = 0; i < config.cratesPerRefund; i++) {
+    ctx.fillStyle = i < lit ? CRATE_COLOR : "rgba(150,84,48,0.4)";
+    ctx.fillRect(x + CRATE_PIP_EDGE + i * (CRATE_PIP + CRATE_PIP_GAP), y + CRATE_PIP_EDGE, CRATE_PIP, CRATE_PIP);
+  }
+}
+
+/** A bomb refunded by crates, around (0, 0) at t = 0..1: a white flash on the icon and a ring that widens. */
+function drawRefundPop(ctx: CanvasRenderingContext2D, t: number): void {
+  const out = 1 - (1 - t) ** 2; // fast at first
+  const circle = (r: number) => {
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+  };
+  if (t < 0.5) {
+    ctx.globalAlpha = 0.9 * (1 - t * 2);
+    ctx.fillStyle = "#ffffff";
+    circle(ICON_REACH + 4 * out);
+    ctx.fill();
+  }
+  ctx.globalAlpha = Math.min(1, (1 - t) * 2);
+  circle(ICON_REACH + 20 * out);
+  for (const [color, w] of [[CRATE_COLOR, 8 - 4 * t], ["#ffffff", 3 - 1.5 * t]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.stroke();
+  }
+}
+
+/** The one bomb icon above a living player's head, at the same place in every state, with the crate pips on top. */
+function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, time: number): void {
   // From the last snapshot, like bombsOut: the drawn entity lags behind it and would show a ready bomb right after the blast.
   const now = latest[e.id] ? dataOf(latest[e.id]) : d;
   const slot = bombSlot(num(now.bombs, config.bombsPerPlayer), bombsOut.has(e.id), num(now.extraIn, 0));
-  const x = e.x, y = e.y - e.r - headroom(d) - ICON_REACH;
+  const { x, y } = bombIconAt(e);
   const disc = (px: number, py: number, r: number, color: string) => {
     ctx.fillStyle = color;
     ctx.beginPath();
@@ -808,6 +861,10 @@ function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string
     ctx.globalAlpha = 1;
     if (slot.share > 0) ring("#ff9a1f", ICON_RING_W, slot.share);
   }
+  ctx.globalAlpha = 1;
+  drawCratePips(ctx, { x, y }, cratePips(e));
+  const t = (time - (refundPops.get(e.id) ?? -Infinity)) / REFUND_POP_SECS;
+  if (t >= 0 && t < 1) popMarks.push({ x, y, t });
   ctx.restore();
 }
 
@@ -1343,7 +1400,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   }
   if (d.shield === true) drawBubbleRim(ctx, e, d);
   ctx.globalAlpha = 1; // the icon stays solid while the body blinks
-  drawBombIcon(ctx, e, d);
+  drawBombIcon(ctx, e, d, fx.time);
   markStreak(e, d);
   const share = chargeShare(d);
   if (share > 0) chargeMarks.push({ x: e.x, y: e.y, share });
@@ -2004,9 +2061,10 @@ const namePx = () => Math.max(NAME_WORLD_MIN_PX, NAME_PX / closeUp);
 interface NameState { up: number; blocked: boolean; dim: number; since: number | null; t: number }
 const nameStates = new Map<string, NameState>(); // by player id
 
-/** Top of everything drawn over a player's middle: bomb icon and rings, or the bomb an armed ghost holds. */
-function headTop(d: Record<string, unknown>, r: number): number {
-  if (d.dead !== true) return r + headroom(d) + 2 * ICON_REACH;
+/** Top of everything drawn over a player's middle: rings, bomb icon and crate pips, or the bomb an armed ghost holds. */
+function headTop(e: Entity): number {
+  const d = dataOf(e), r = e.r;
+  if (d.dead !== true) return r + headroom(d) + 2 * ICON_REACH + (cratePips(e) > 0 ? CRATE_ROW_H : 0);
   if (num(d.revenge, 0) > 0) return r + (d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP) + 2 * REVENGE_ICON_R + REVENGE_FUSE_H + 8;
   return d.lead === true ? r + 17 : r + 9;
 }
@@ -2029,7 +2087,7 @@ function placeName(e: Entity, name: string, fx: Fx): { dy: number; dim: number }
   const base = e.y - e.r - 6; // the renderer's baseline without dy
   const boxAt = (dy: number): Box => ({ x: e.x - w / 2, y: base + dy - px * NAME_ASCENT, w, h: px * (NAME_ASCENT + NAME_DESCENT) });
   // Resting on the own bomb icon; no candidate is lower, so a name never covers its own player.
-  const lowest = Math.max(NAME_DY_MIN, e.r + 6 - headTop(dataOf(e), e.r) - px * NAME_DESCENT);
+  const lowest = Math.max(NAME_DY_MIN, e.r + 6 - headTop(e) - px * NAME_DESCENT);
   const usual = Math.max(NAME_DY_MIN, lowest - NAME_AIR);
   const near: Box[] = [];
   const x0 = e.x - w / 2, x1 = e.x + w / 2;
@@ -2136,6 +2194,7 @@ function forgetFrame(): void {
   bodies.length = 0;
   discs.length = 0;
   chargeMarks.length = 0;
+  popMarks.length = 0;
   nameTags.clear();
   nameWidths.clear();
   self = null;
@@ -2171,12 +2230,14 @@ function recordBody(e: Entity, fx: Fx): void {
     const armed = num(d.revenge, 0) > 0;
     const ring = r + (d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP);
     const side = Math.max(r + 9, lead, armed ? ring + 6 : 0);
-    add(side, armed ? headTop(d, r) : side, side, side);
+    add(side, armed ? headTop(e) : side, side, side);
     return;
   }
   const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0, chargeShare(d) > 0 ? HEAVY_ROOM : 0);
   add(side, side, side, side);
-  add(ICON_REACH, headTop(d, r), ICON_REACH, 0); // the bomb icon: narrower than the rings
+  const top = headTop(e);
+  add(ICON_REACH, top, ICON_REACH, 0); // the bomb icon: narrower than the rings
+  if (cratePips(e) > 0) add(CRATE_ROW_W / 2, top, CRATE_ROW_W / 2, CRATE_ROW_H - top);
   const streak = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
   if (streak > 0) {
     const half = ((streak - 1) * STREAK_PIP_GAP) / 2 + STREAK_PIP_R + 2, y = r + streakDrop(d);
@@ -2301,11 +2362,23 @@ function knockoutsScored(a: Record<string, unknown>, b: Record<string, unknown>)
   return num(b.pend, 0) + num(b.ko, 0) - num(a.ko, 0) - kept;
 }
 
+/** Whether a crate filled this player's empty slot between two snapshots of a round: every cratesPerRefund-th does. The blast
+ *  that emptied the slot may fall into the same step, so `bombs` need not rise. A bomb still on the field was not refunded. */
+function crateRefund(id: string, prev: Readonly<Ents>, next: Readonly<Ents>): boolean {
+  const a = dataOf(prev[id]), b = dataOf(next[id]);
+  const refunds = (d: Record<string, unknown>) => Math.floor(num(d.crates, 0) / config.cratesPerRefund);
+  if (refunds(b) <= refunds(a) || num(b.bombs, 0) <= 0) return false;
+  return num(a.bombs, config.bombsPerPlayer) <= 0 || Object.values(prev).some((e) => {
+    const { type, owner } = dataOf(e);
+    return e.kind === "bomb" && owner === id && type !== REVENGE_BOMB && type !== SPILL_BOMB && !next[e.id]; // it went off
+  });
+}
+
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart, shatters]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart, shatters, refundPops]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   bombsOut.clear();
   for (const e of Object.values(next)) {
     // Revenge and spilled bombs are not out of the owner's slot, and the reactor has no owner.
@@ -2329,7 +2402,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); flashStart = -Infinity; koHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); refundPops.clear(); flashStart = -Infinity; koHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) {
     offerText(fx, RANK.blastGrow, `BLAST +${num(nr.level, 0) * config.blastGrowCells}`, BLAST_GROW_COLOR, scene.width / 2, C);
   }
@@ -2348,7 +2421,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         fx.camera.shake(2 + 4 * vol, 0.3);
       }
       if (t1[i] !== ".") continue;
-      fx.particles.emit({ x, y, count: 14, color: "#ff9a4d", speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
+      fx.particles.emit({ x, y, count: 14, color: CRATE_COLOR, speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
     }
   }
 
@@ -2469,16 +2542,21 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       }
     }
     const scored = pr.round === nr.round && knockoutsScored(a, b) > 0;
-    // Recharged. A knockout fills the slot too, but has its own text.
-    if (mine && !scored && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity)) {
-      offerText(fx, RANK.bomb, "BOMB READY", "#ffb02e", p.x, p.y, true);
+    const refunded = pr.round === nr.round && crateRefund(p.id, prev, next);
+    if (refunded && b.dead !== true) { // a ghost has no bomb icon
+      refundPops.set(p.id, fx.time);
+      fx.particles.emit({ ...bombIconAt(p), count: 14, color: CRATE_COLOR, speed: 130, life: 0.45, size: 3.5, drag: 3, additive: false });
+    }
+    // Recharged, by crates or by time. A knockout fills the slot too, but has its own text.
+    if (mine && !scored && pr.round === nr.round && (refunded || num(b.bombs, 0) > num(a.bombs, Infinity))) {
+      offerText(fx, RANK.bomb, refunded ? `${config.cratesPerRefund} CRATES: BOMB!` : "BOMB READY", refunded ? CRATE_COLOR : "#ffb02e", p.x, p.y, true);
     }
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
     if (gain > 0) scoreFountain(p, gain, fx);
     if (scored && mine) fx.sfx.play("coin");
-    // Their pot is banked. At the end of a round its own sound plays instead.
-    if (mine && nr.phase !== "results" && num(b.ko, 0) > num(a.ko, 0)) fx.sfx.play("powerup");
+    // Their pot is banked, or crates gave their bomb back. At the end of a round its own sound plays instead.
+    if (mine && nr.phase !== "results" && (refunded || num(b.ko, 0) > num(a.ko, 0))) fx.sfx.play("powerup");
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
       // The points paid at once; the knockout itself waits in the pot.
@@ -2704,6 +2782,15 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   chargeMarks.length = 0;
+  for (const m of popMarks) {
+    const s = fx.camera.worldToScreen(m.x, m.y);
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.scale(fx.camera.zoom, fx.camera.zoom);
+    drawRefundPop(ctx, m.t);
+    ctx.restore();
+  }
+  popMarks.length = 0;
   drawSpills(ctx, fx);
   const layout = hudLayout(W, H);
   drawEventText(ctx, fx, layout.arena);

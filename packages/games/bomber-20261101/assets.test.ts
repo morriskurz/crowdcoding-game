@@ -527,6 +527,148 @@ describe("bomb icon", () => {
 
 });
 
+describe("crates", () => {
+  const LIT = "#ff9a4d";
+  type Rect = Box & { style: string };
+  /** Records rectangles, texts and stroked circles. */
+  function recCtx() {
+    const rects: Rect[] = [], texts: string[] = [], rings: { x: number; y: number; r: number; style: string }[] = [], bodies: Box[] = [];
+    let at = { x: 0, y: 0 }, arc = { x: 0, y: 0, r: 0 };
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "translate") return (x: number, y: number) => { at = { x, y }; };
+        if (prop === "restore") return () => { at = { x: 0, y: 0 }; };
+        if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { rects.push({ x, y, w, h, style: String(t.fillStyle) }); };
+        if (prop === "beginPath") return () => { arc = { x: 0, y: 0, r: 0 }; };
+        if (prop === "arc") return (x: number, y: number, r: number) => { arc = { x: at.x + x, y: at.y + y, r }; };
+        const mark = (o: number) => { if (arc.r) bodies.push({ x: arc.x - arc.r - o, y: arc.y - arc.r - o, w: 2 * (arc.r + o), h: 2 * (arc.r + o) }); };
+        if (prop === "fill") return () => mark(0);
+        if (prop === "stroke") return () => { mark(Number(t.lineWidth) / 2); if (arc.r) rings.push({ ...arc, style: String(t.strokeStyle) }); };
+        if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, rects, texts, rings, bodies };
+  }
+  beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const player = (data: Record<string, unknown>) => ent("a", "player", { bombs: 1, extraIn: 0, ...data });
+  const bomb = (id = "b1") => ent(id, "bomb", { owner: "a", type: "normal", fuse: 20, fuseMax: 45 }, 380, 380);
+  function draw(data: Record<string, unknown>, time = 50000) {
+    const a = player(data);
+    onSnapshot(null, { round: roundEnt(), a }, mockFx(time));
+    const c = recCtx();
+    drawEntity(c.ctx, a, mockFx(time));
+    return c;
+  }
+
+  it("lights one pip of five per crate since the last refund, and draws none at 0 or on a ghost", () => {
+    const pips = (data: Record<string, unknown>) => {
+      const squares = draw(data).rects.filter((r) => r.w === r.h);
+      return [squares.filter((r) => r.style === LIT).length, squares.length];
+    };
+    expect([0, 3, 5, 6, 9].map((crates) => pips({ crates }))).toEqual([[0, 0], [3, 5], [0, 0], [1, 5], [4, 5]]);
+    expect(pips({})).toEqual([0, 0]);
+    expect(pips({ crates: 3, dead: true })).toEqual([0, 0]);
+    // From the last snapshot, as the icon: the drawn player lags behind.
+    const late = recCtx();
+    onSnapshot(null, { round: roundEnt(), a: player({ crates: 2 }) }, mockFx(50000));
+    drawEntity(late.ctx, player({ crates: 1 }), mockFx(50000));
+    expect(late.rects.filter((r) => r.style === LIT)).toHaveLength(2);
+  });
+
+  it("stacks the row on the icon, clear of every ring, and the name on the row", () => {
+    for (const more of [{}, { shield: true }, { lead: true }, { lead: true, shield: true }, { boost: 60 }, { charge: 9 }, { protect: 20 }, { bombs: 0, extraIn: 30 }]) {
+      const where = JSON.stringify(more), { rects, bodies } = draw({ crates: 3, ...more });
+      const row = rects.find((r) => r.w > r.h)!;
+      expect(row.x + row.w / 2, where).toBeCloseTo(100);
+      expect(row.w, where).toBeLessThan(config.cell);
+      expect(bodies.filter((b) => overlap(b, row)), where).toEqual([]);
+      for (const p of rects.filter((r) => r.w === r.h)) {
+        expect(p.w, where).toBeGreaterThanOrEqual(4);
+        expect([p.x >= row.x, p.y >= row.y, p.x + p.w <= row.x + row.w, p.y + p.h <= row.y + row.h], where).toEqual([true, true, true, true]);
+      }
+      const { dy, size } = nameStyle(player({ crates: 3, ...more }), "a", mockFx(50000));
+      expect(100 - 14 - 6 + dy! + size! * 0.35, where).toBeLessThanOrEqual(row.y);
+    }
+  });
+
+  let now = 51000;
+  /** Player "a" goes from one state to the next. */
+  function step(from: Record<string, unknown>, to: Record<string, unknown>, o: { me?: string; prev?: Ents; next?: Ents; round?: number } = {}) {
+    now += 10;
+    onSnapshot({ round: ent("round", "round", { phase: "results", round: 0 }) }, { round: roundEnt() }, mockFx(now)); // clears the text
+    const fx = Object.assign(mockFx(now), { me: o.me ?? "a" });
+    const round = roundEnt(), a = player(to);
+    Object.assign(round.data as object, { round: o.round ?? 1 });
+    onSnapshot({ round: roundEnt(), a: player(from), ...o.prev }, { round, a, ...o.next }, fx);
+    const rings = (after: number) => {
+      const f = Object.assign(mockFx(now + after), { me: fx.me });
+      drawEntity(recCtx().ctx, a, f);
+      const c = recCtx();
+      drawOverlay(c.ctx, f);
+      return { rings: c.rings.filter((r) => r.style === LIT), texts: c.texts.filter((s) => /BOMB|CRATES/.test(s)) };
+    };
+    const first = rings(0.05), late = rings(0.3), over = rings(0.45);
+    return {
+      texts: first.texts, pop: first.rings, late: late.rings, over: over.rings,
+      bursts: fx.particles.emit.mock.calls.map(([p]: any[]) => p).filter((p: any) => p.color === LIT),
+      sounds: fx.sfx.play.mock.calls.map(([n]: any[]) => n),
+    };
+  }
+  const EMPTY = { bombs: 0, extraIn: 50 };
+
+  it("says 5 CRATES: BOMB! in place of BOMB READY, with one sound and a short pop at the icon", () => {
+    const cases: Array<[string, ReturnType<typeof step>]> = [
+      ["recharging", step({ ...EMPTY, crates: 4 }, { crates: 5 })],
+      ["its own blast in the same snapshot: the slot looks full throughout", step({ crates: 3 }, { crates: 6 }, { prev: { b1: bomb() } })],
+    ];
+    for (const [name, r] of cases) {
+      expect(r.texts, name).toEqual(["5 CRATES: BOMB!"]);
+      expect(r.sounds, name).toEqual(["powerup"]);
+      expect(r.bursts, name).toHaveLength(1);
+      expect(r.pop, name).toHaveLength(1);
+      expect(r.pop[0].x, name).toBe(100);
+      expect(r.pop[0].y, name).toBeCloseTo(r.bursts[0].y);
+      expect(r.pop[0].y, name).toBeLessThan(100 - 14 - 3);
+      expect(r.late[0].r, name).toBeGreaterThan(r.pop[0].r + 5);
+      expect(r.over, name).toEqual([]);
+    }
+    expect(step({ ...EMPTY, crates: 3 }, { crates: 4 }).texts).toEqual(["BOMB READY"]); // recharged in the usual way
+  });
+
+  it("shows the pop to every viewer, the text and the sound to the player only", () => {
+    const r = step({ ...EMPTY, crates: 4 }, { crates: 5 }, { me: "" });
+    expect(r.pop).toHaveLength(1);
+    expect(r.bursts).toHaveLength(1);
+    expect(r.texts).toEqual([]);
+    expect(r.sounds).toEqual([]);
+  });
+
+  it("leaves the text to a knockout in the same snapshot", () => {
+    const r = step({ ...EMPTY, crates: 4 }, { crates: 5, ko: 1 }); // banked at once
+    expect(r.texts).toEqual([]);
+    expect(r.pop).toHaveLength(1);
+  });
+
+  it("does nothing where nothing was refunded: a full slot, a bomb still on the field, a new round", () => {
+    const b1 = bomb();
+    for (const [name, r] of [
+      ["full", step({ crates: 4 }, { crates: 5 })],
+      ["on the field", step({ crates: 4 }, { crates: 5 }, { prev: { b1 }, next: { b1 } })],
+      ["not the 5th", step({ ...EMPTY, crates: 1 }, { ...EMPTY, crates: 3 })],
+      ["reset", step({ ...EMPTY, crates: 7 }, { crates: 0 }, { round: 2 })],
+      ["another round", step({ ...EMPTY, crates: 0 }, { crates: 5 }, { round: 2 })],
+    ] as const) {
+      expect([r.texts, r.pop, r.bursts, r.sounds], name).toEqual([[], [], [], []]);
+    }
+  });
+});
+
 describe("HUD layout", () => {
   /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
   function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}, time = 100, others: Record<string, Record<string, unknown>> = {}) {
@@ -1151,7 +1293,7 @@ describe("the event text in a crowd", () => {
         names[id] = "Longest name there is".slice(0, 3 + ((i * 5) % 17));
         ents[id] = {
           ...ent(id, "player", {
-            dead, revenge: dead && i % 2 ? 40 : 0, respawn: 40, lead: i === 1 || i === 9, shield: i % 6 === 1, koRange: dead ? 0 : i % 5, bombs: i % 2, extraIn: i % 2 ? 0 : 100,
+            dead, revenge: dead && i % 2 ? 40 : 0, respawn: 40, lead: i === 1 || i === 9, shield: i % 6 === 1, koRange: dead ? 0 : i % 5, crates: i % 7, bombs: i % 2, extraIn: i % 2 ? 0 : 100,
             boost: i % 6 === 3 ? 60 : 0, protect: i % 6 === 5 ? 20 : 0, charge: !dead && i % 4 === 2 ? 9 : 0,
           }, cell(config.cols), cell(config.rows)),
           r: 15, vx: i % 2 ? r(-5, 5) : 0, vy: i % 2 ? 0 : r(-5, 5),
@@ -1244,7 +1386,7 @@ describe("no text on the field", () => {
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
     const blast = { ticksLeft: 5, up: 1, down: 1, left: 1, right: 1 };
     const states: Array<[string, Record<string, unknown>]> = [
-      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { charge: 9 }, { charge: 9, lead: true }, { koRange: 5 }, { bombs: 0, extraIn: 100 },
+      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { charge: 9 }, { charge: 9, lead: true }, { koRange: 5 }, { crates: 3 }, { bombs: 0, extraIn: 100 },
         { dead: true }, { dead: true, revenge: 30 }, { dead: true, revenge: 30, lead: true }, { dead: true, drowned: true, respawn: 40 }, { dead: true, drowned: true, respawn: 10, revenge: 5 },
       ].map((d): [string, Record<string, unknown>] => ["player", d]),
       ...["normal", HEAVY_BOMB, REVENGE_BOMB, SPILL_BOMB].map((type): [string, Record<string, unknown>] => ["bomb", { type, owner: "a", fuse: 10, fuseMax: 45 }]),
