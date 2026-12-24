@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { bombPips, bombTrail, chainShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -1475,6 +1475,66 @@ describe("chain leader", () => {
     };
     expect(marks(true)).toBe(1);
     expect(marks(false)).toBe(0);
+  });
+
+  const FULL = config.chainHalveTicks;
+  const TOP = Math.PI * 1.5;
+
+  it("measures the time until a chain is halved", () => {
+    expect(chainShare({ chainIn: FULL })).toBe(1);
+    expect(chainShare({ chainIn: FULL / 2 })).toBeCloseTo(0.5);
+    expect(chainShare({ chainIn: 0 })).toBe(0);
+    expect(chainShare({})).toBe(1);
+    expect(chainShare({ chainIn: FULL * 2 })).toBe(1);
+  });
+
+  it("empties the leader's ring clockwise from the top, over a full track, without text", () => {
+    const c = draw({ lead: true, chain: 3, chainIn: FULL / 2 });
+    const red = c.arcs.filter((a) => a.style === RED);
+    expect(red.length).toBeGreaterThan(0);
+    for (const a of red) { // the glow too: it must not fill the gap
+      expect(a.to).toBeCloseTo(TOP);
+      expect(a.to - a.from).toBeCloseTo(Math.PI);
+    }
+    const bright = red.find((a) => a.alpha === 1)!;
+    expect(c.arcs.some((a) => a.style !== RED && a.alpha === 1 && a.r === bright.r && Math.abs(a.to - a.from - 2 * Math.PI) < 1e-6)).toBe(true);
+    expect(c.texts).toHaveLength(0);
+    for (const data of [{}, { chainIn: FULL }]) {
+      const ring = draw({ lead: true, ...data }).arcs.find((a) => a.style === RED && a.alpha === 1)!;
+      expect(ring.to - ring.from).toBeCloseTo(2 * Math.PI);
+    }
+    expect(draw({ lead: true, chainIn: 0 }).arcs.filter((a) => a.style === RED)).toHaveLength(0);
+  });
+
+  it("blinks what is left of the ring in the last 3 seconds only, at most 3 times a second", () => {
+    const alphas = (chainIn: number) => Array.from({ length: 100 }, (_, i) =>
+      draw({ lead: true, chain: 3, chainIn }, 5 + i / 100).arcs.filter((a) => a.style === RED).at(-1)!.alpha);
+    expect(new Set(alphas(FULL * 0.21))).toEqual(new Set([1]));
+    const late = alphas(FULL * 0.19);
+    expect(Math.min(...late)).toBeGreaterThan(0.2);
+    expect(Math.min(...late)).toBeLessThan(0.5);
+    const rises = late.filter((a, i) => i > 0 && late[i - 1] < 0.7 && a >= 0.7).length;
+    expect(rises).toBeGreaterThanOrEqual(1);
+    expect(rises).toBeLessThanOrEqual(3);
+  });
+
+  it("rings every scoreboard dot whose player has a chain, with what is left of it", () => {
+    const rings = (data: Record<string, unknown>) => {
+      onSnapshot(null, { round: roundEnt(), a: player(data) }, mockFx(3045));
+      const c = recCtx();
+      drawOverlay(c.ctx, mockFx(3045));
+      return c.arcs.filter((a) => a.r === 7.5);
+    };
+    expect(rings({ lead: false, chain: 0, chainIn: 0 })).toHaveLength(0);
+    for (const lead of [false, true]) {
+      const [track, left, ...more] = rings({ lead, chain: 2, chainIn: FULL / 4 });
+      expect(more).toHaveLength(0);
+      expect(track.to - track.from).toBeCloseTo(2 * Math.PI);
+      expect(left.to).toBeCloseTo(TOP);
+      expect(left.to - left.from).toBeCloseTo(Math.PI / 2);
+      expect(left.style === RED).toBe(lead);
+      expect(track.style).not.toBe(left.style);
+    }
   });
 
   it("draws nothing red around the leader's bombs", () => {

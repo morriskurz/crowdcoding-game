@@ -20,6 +20,10 @@ const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's
 const DOOMED_FOAM = "#ffffff";
 const FOAM_W = 4; // px
 const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring and event text
+const LEADER_TRACK = "#5c1a20"; // the spent part of the leader's ring
+const CHAIN_COLOR = "#d5d9e3"; // scoreboard ring of everyone else with a chain
+const CHAIN_TRACK = "#3b404c";
+const CHAIN_BLINK_SHARE = (3 * config.tickHz) / config.chainHalveTicks; // the leader's ring blinks for the last 3 s
 const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
 const REVENGE_DARK = "#2a0a4a";
 const REVENGE_TEXT = "#d9a6ff"; // its text: lighter, to read over a dark outline
@@ -711,29 +715,62 @@ function drawStreakPips(ctx: CanvasRenderingContext2D, x: number, y: number, n: 
   }
 }
 
-/** Red target ring around the chain leader. */
+/** What is left (0..1) of the time until a player's chain is halved; full when the data has no countdown. */
+export function chainShare(d: Record<string, unknown>): number {
+  return clamp(num(d.chainIn, config.chainHalveTicks) / config.chainHalveTicks, 0, 1);
+}
+
+/** Path of a countdown ring's remaining arc: the gap opens at the top and grows clockwise, as on the ghost's timer. */
+function shareArc(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, share: number): void {
+  ctx.beginPath();
+  ctx.arc(x, y, r, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
+}
+
+/** Red target ring around the chain leader. It empties until their chain is halved; the spent part stays as a dark red track. */
 function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
   const alpha = d.dead === true ? 0.35 : 1;
   const beat = 0.5 + 0.5 * Math.sin(fx.time * Math.PI * 3); // 1.5 Hz
   const r = e.r + 6 + 1.5 * beat;
-  const ring = (radius: number, color: string, width: number) => {
+  const share = chainShare(d);
+  const blink = share <= CHAIN_BLINK_SHARE ? 0.35 + 0.65 * pulse(fx.time, 0.5) : 1; // 2 Hz, never quite off
+  const ring = (radius: number, part: number, color: string, width: number) => {
+    if (part <= 0) return;
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.arc(e.x, e.y, radius, 0, Math.PI * 2);
+    shareArc(ctx, e.x, e.y, radius, part);
     ctx.stroke();
   };
   ctx.save();
   ctx.setLineDash([]);
   ctx.lineCap = "butt";
-  // The glow is a wide faint band outside the ring, so it never tints the face.
-  ctx.globalAlpha = alpha * (0.2 + 0.2 * beat);
-  ring(r + 5, LEADER_COLOR, 9);
+  // The glow is a wide faint band outside the ring, so it never tints the face. Only the time left glows.
+  ctx.globalAlpha = alpha * (0.2 + 0.2 * beat) * blink;
+  ring(r + 5, share, LEADER_COLOR, 9);
   ctx.globalAlpha = alpha * 0.7;
-  ring(r, "#0b0e14", 7); // dark edge: keeps the red apart from bricks and fire
+  ring(r, 1, "#0b0e14", 7); // dark edge: keeps the red apart from bricks and fire
   ctx.globalAlpha = alpha;
-  ring(r, LEADER_COLOR, 4.5);
+  if (share < 1) ring(r, 1, LEADER_TRACK, 4.5);
+  ctx.globalAlpha = alpha * blink;
+  ring(r, share, LEADER_COLOR, 4.5);
   ctx.restore();
+}
+
+/** A scoreboard dot in a small ring that empties like the one in the arena: red for the leader, pale for other chains. */
+function drawChainDot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string, d: Record<string, unknown>): void {
+  const lead = d.lead === true;
+  const share = chainShare(d);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y, r - 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineCap = "butt";
+  ctx.lineWidth = lead ? 2.5 : 2;
+  for (const [part, style] of [[share < 1 ? 1 : 0, lead ? LEADER_TRACK : CHAIN_TRACK], [share, lead ? LEADER_COLOR : CHAIN_COLOR]] as const) {
+    if (part <= 0) continue;
+    ctx.strokeStyle = style;
+    shareArc(ctx, x, y, r + 0.5, part);
+    ctx.stroke();
+  }
 }
 
 /** A player in the sea: a splash for the first second, then bubbles until the respawn. Both stay where the player went
@@ -2498,18 +2535,10 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const { x: bx, y: by, w: bw } = layout.board;
     hudBoard(ctx, bx, by, bw, "", top.map((p, i) => ({
       name: meBelow && p === me ? `${myRank}. ${name(p.id)}` : name(p.id), value: String(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
-      // The chain leader (the bounty target) wears the same red ring as in the arena.
-      icon: dataOf(p).lead === true ? (g, x, y, r) => {
-        g.fillStyle = playerColor(p.id);
-        g.beginPath();
-        g.arc(x, y, r - 2.5, 0, Math.PI * 2);
-        g.fill();
-        g.strokeStyle = LEADER_COLOR;
-        g.lineWidth = 2.5;
-        g.beginPath();
-        g.arc(x, y, r + 0.5, 0, Math.PI * 2);
-        g.stroke();
-      } : undefined,
+      // Everyone with a chain wears its countdown; the leader's (the bounty target) is red, as in the arena.
+      icon: dataOf(p).lead === true || num(dataOf(p).chain, 0) >= 1
+        ? (g, x, y, r) => drawChainDot(g, x, y, r, playerColor(p.id), dataOf(p))
+        : undefined,
     })), !wide);
   }
   ctx.restore();
