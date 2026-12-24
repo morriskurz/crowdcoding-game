@@ -1555,11 +1555,12 @@ function spillPopup(victim: Entity | undefined, bombs: readonly Entity[], color:
   popups[popups.length - 1].lift = lift;
 }
 
-/** The bomb count of a finished chain, on the cell of its first bomb. */
+/** The bomb count of a finished chain, on the cell of its first bomb. A lone bomb is no chain: its cell shows none. */
 function chainBadge(cx: number, cy: number, n: number, fx: Fx): void {
   if (cx < 0 || cy < 0) return; // no origin
   const key = `${cx},${cy}`;
   chainBadges.delete(key); // so the replacement is the newest again
+  if (n < 2) return;
   chainBadges.set(key, { x: centre(cx), y: centre(cy), n, t0: fx.time });
   if (chainBadges.size > 40) for (const oldest of chainBadges.keys()) { chainBadges.delete(oldest); break; }
 }

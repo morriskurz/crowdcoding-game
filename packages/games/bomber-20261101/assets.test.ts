@@ -100,6 +100,15 @@ describe("chain badge", () => {
     expect(badges(7105.1)).toHaveLength(0);
   });
 
+  it("shows no number for a lone bomb, only for a chain of 2 or more", () => {
+    finish(7150, 1, 6, 3);
+    expect(badges(7150)).toHaveLength(0);
+    finish(7151, 2, 6, 3, 2);
+    expect(badges(7151).map((t) => t.s)).toEqual(["2"]);
+    finish(7152, 1, 6, 3, 3); // a lone bomb on that cell leaves no old number behind
+    expect(badges(7152)).toHaveLength(0);
+  });
+
   it("shows none without an origin, across a round reset, or when no chain finished", () => {
     finish(7200, 4, -1, -1);
     finish(7200, 4, 6, 3, 1, later());
