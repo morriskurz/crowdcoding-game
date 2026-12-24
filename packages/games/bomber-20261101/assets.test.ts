@@ -591,7 +591,7 @@ describe("HUD layout", () => {
   it("writes nothing over the arena and exactly one status line, in the timer panel, on every screen", () => {
     const pressure = { level: 0, fuse: 45, nextIn: 400, ticksLeft: 1500, reactorIn: 200 };
     const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
-      ["Reactor in 14s", pressure, {}],
+      ["Reactor in 14s", { ...pressure, sunk: config.sinkMaxRings }, {}],
       ["RING SINKS 3", { ...pressure, sinkIn: 45 }, {}],
       ["SHORT FUSES IN 9", { ...pressure, nextIn: 135 }, {}],
       ["REVENGE BOMB · 3", { ...pressure, sinkIn: 45 }, { dead: true, respawn: 45, revenge: 45, killer: "p2" }],
@@ -677,12 +677,16 @@ describe("status line", () => {
     for (const [want, r, m] of steps) expect(text(Object.assign(rd, r), Object.assign(me, m))).toBe(want);
   });
 
-  it("shows the sooner of the calm countdowns, and none that would only end after the round", () => {
+  it("shows the sooner of ring and fuses, the reactor only once no ring is due, and none that would only end after the round", () => {
     expect(text({ sinkIn: 300, nextIn: 400, reactorIn: 350 }, {})).toBe("Ring sinks in 20s");
     expect(text({ sinkIn: 300, nextIn: 200, reactorIn: 350 }, {})).toBe("Short fuses in 14s");
     expect(text({ sinkIn: 300, nextIn: 200, level: 2 }, {})).toBe("Shorter fuses in 14s");
     expect(text({ nextIn: 60, level: 1 }, {})).toBe("SHORTER FUSES IN 4");
-    expect(text({ sinkIn: 300, reactorIn: 150 }, {})).toBe("Reactor in 10s");
+    expect(text({ sinkIn: 300, reactorIn: 150 }, {})).toBe("Ring sinks in 20s");
+    expect(text({ sinkIn: 300, nextIn: 200, reactorIn: 150 }, {})).toBe("Short fuses in 14s");
+    expect(text({ sunk: config.sinkMaxRings, reactorIn: 150 }, {})).toBe("Reactor in 10s");
+    expect(text({ sunk: config.sinkMaxRings, nextIn: 200, reactorIn: 150 }, {})).toBe("Reactor in 10s");
+    expect(text({ sunk: config.sinkMaxRings, nextIn: 200, reactorIn: 250 }, {})).toBe("Short fuses in 14s");
     expect(text({ sinkIn: 300, reactorIn: 150 }, {}, true)).toBe("Ring sinks in 20s");
     expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("");
     expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("");
