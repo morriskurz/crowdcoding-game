@@ -17,13 +17,11 @@
 // leader out gets 5 flat points and doubled knockout points for 10 s. Any knockout costs the leader their chain,
 // and so the lead; a rival who scores it adds half of that chain (at least 1) to their own.
 // Every 45 s as leader without a knockout is worth 2 points.
-// Chain torch: a chain leaves a torch on the cell of its first bomb for 6 s (at most 3 lie on the field at once).
-// Whoever grabs it holds the maximum of bombs at once and carries the lit torch, also through a knockout.
-// Nobody can take a torch while a blast burns on its cell. The holder's next knockout of a rival uses the torch up:
-// its points count double (not the leader bounty), then the holder's chain length doubles (a chain of 0 becomes 1).
+// Score: every knockout by a chain gives the player who started it 1 whole point, however long the chain is (only the
+// leader hunt above doubles it). The chain badge shows the points the current chain has earned (chainPts).
 // Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
-// chain length, torch, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
+// chain length, chain points, extra bomb or shockwave come from it, and it does not use up a bomb of the ghost's.
 // Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
 // Knockout streak: a credited knockout refills the scorer's bombs at once and adds a cell of blast range (up to 5).
 // The cells earned this way are lost on the scorer's own next knockout; range from pickups stays.
@@ -55,8 +53,7 @@ export interface BlockType {
 
 export interface PlayerData {
   ko: number; // knockouts scored this round
-  bonus: number; // percent extra per knockout from the last chain (0..100)
-  score: number; // weighted knockout points this round (decides the winner)
+  score: number; // points this round, always whole (decides the winner)
   deaths: number; // times knocked out this round
   dead: boolean; // ghost waiting to respawn
   respawn: number; // ticks until respawn while dead
@@ -73,7 +70,7 @@ export interface PlayerData {
   chain: number; // bomb count of the last chain this player started
   chainCx: number; // cell of the first bomb of that chain (-1/-1 = none yet); growing the chain keeps it
   chainCy: number;
-  mult: number; // ticks of chain score multiplier left (0 = none)
+  chainPts: number; // points this chain earned from knockouts, bounty included; 0 again when a new chain replaces it
   chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
   lead: boolean; // the current chain leader (at most one player)
   leadTicks: number; // ticks as leader since taking the lead or since the last un-hit bonus (0 = not leading)
@@ -84,9 +81,6 @@ export interface PlayerData {
   unhitSeq: number; // increments each time this player earns the un-hit bonus (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
   drowned: boolean; // the last knockout was the sea (sinking ring or shove), not a blast (cleared on respawn)
-  torch: boolean; // carries a lit chain torch (a knockout does not take it away)
-  torchSeq: number; // increments each time this player grabs a torch (client popup trigger)
-  torchKoSeq: number; // increments each time a knockout by this player uses up the lit torch (client popup trigger)
   shoved: number; // ticks left of the push effect after a shockwave moved this player (0 = none)
   revenge: number; // ticks left in which this ghost may place its revenge bomb (0 = none or used)
   revengeSeq: number; // increments each time this player places a revenge bomb (client popup trigger)
@@ -116,9 +110,6 @@ export const PICKUP_TYPES: PickupType[] = [
 
 /** Appears on the round timer (RoundData.speedIn). Not in PICKUP_TYPES, so bricks never drop it. */
 export const SPEED_PICKUP = "speed";
-
-/** Left by a bomb chain on its first bomb's cell. Not in PICKUP_TYPES, so bricks never drop it. */
-export const TORCH_PICKUP = "torch";
 
 export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config.fuseTicks, rangeBonus: 0 }];
 
@@ -167,7 +158,6 @@ export interface PickupData {
   type: string;
   cx: number;
   cy: number;
-  ttl: number; // ticks left before the pickup goes out (0 = stays forever)
 }
 
 export interface RoundData {
@@ -501,7 +491,7 @@ function tickSpeedPickup(w: World, r: RoundData): void {
   if (!list.length) return; // the whole floor is taken or about to burn: skip this one
   const i = list[randomInt(w, list.length)];
   const cx = i % COLS, cy = Math.floor(i / COLS);
-  spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: SPEED_PICKUP, cx, cy, ttl: 0 } });
+  spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: SPEED_PICKUP, cx, cy } });
 }
 
 function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
@@ -543,7 +533,6 @@ function startRound(w: World, r: Entity<RoundData>): void {
   for (const p of bodies<PlayerData>(w, "player")) {
     const d = p.data;
     d.ko = 0;
-    d.bonus = 0;
     d.score = 0;
     d.deaths = 0;
     d.range = config.blastRange;
@@ -555,12 +544,11 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.chain = 0;
     d.chainCx = -1;
     d.chainCy = -1;
-    d.mult = 0;
+    d.chainPts = 0;
     d.lead = false;
     d.leadTicks = 0;
     d.hunt = 0;
     d.boost = 0;
-    d.torch = false;
     d.fx = 0;
     d.fy = 1;
     placePlayer(w, r.data, p);
@@ -778,28 +766,14 @@ function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
   setTile(r, idx(cx, cy), ".");
   if (PICKUP_TYPES.length && random(w) < config.pickupChance) {
     const t = pickWeighted(w, PICKUP_TYPES);
-    spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: t.name, cx, cy, ttl: 0 } });
+    spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: t.name, cx, cy } });
   }
 }
 
-/** Leaves a torch on the cell of a chain's first bomb, unless one lies there or torchMax lie on the field. */
-function dropTorch(w: World, cx: number, cy: number): void {
-  const torches = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === TORCH_PICKUP);
-  if (torches.length >= config.torchMax || torches.some((k) => k.data.cx === cx && k.data.cy === cy)) return;
-  spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: TORCH_PICKUP, cx, cy, ttl: config.torchTicks } });
-}
-
-/** Counts down every pickup with a lifetime and removes it at 0. */
-function agePickups(w: World): void {
-  for (const k of bodies<PickupData>(w, "pickup")) if (k.data.ttl > 0 && --k.data.ttl === 0) despawn(w, k.id);
-}
-
-/** Records a finished (or extended) chain of n bombs on its owner, with the bonus and multiplier it earns. */
+/** Records a finished (or extended) chain of n bombs on its owner. */
 function recordChain(d: PlayerData, n: number): void {
   d.chain = n;
-  d.bonus = Math.min(100, Math.max(0, n - 3) * 10);
   d.chainSeq++;
-  d.mult = n >= config.chainMultMinChain ? config.chainMultTicks : 0;
 }
 
 /**
@@ -854,7 +828,6 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
     p.y = centre(y);
     moved = true;
     if (drowns) {
-      // A lit torch doubles the bomber's chain in here first, then the drowning adds 1: chain n becomes 2n + 1.
       knockOut(w, r, p, s.owner);
       p.data.drowned = true;
       const bomber = s.owner !== p.id ? get<PlayerData>(w, s.owner) : undefined;
@@ -935,7 +908,6 @@ function explodeBombs(w: World, r: RoundData): void {
     despawn(w, b.id);
     bombs.delete(idx(b.data.cx, b.data.cy));
     if (b.data.type === REACTOR_BOMB) r.reactorIn = config.reactorRespawnTicks;
-    if (first.has(b.id)) dropTorch(w, b.data.cx, b.data.cy);
     if (!revenge && b.data.type !== SPILL_BOMB) startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
     spawn<BlastData>(w, {
       kind: "blast",
@@ -970,6 +942,7 @@ function explodeBombs(w: World, r: RoundData): void {
       recordChain(d, c.n);
       d.chainCx = c.cx;
       d.chainCy = c.cy;
+      d.chainPts = 0; // this tick's knockouts come later and count for the new chain
     }
     if (c.spill === 0) continue;
     recordChain(d, d.chain + c.spill + (replaces ? 0 : c.n));
@@ -983,7 +956,8 @@ function ageBlasts(w: World): void {
   for (const b of bodies<BlastData>(w, "blast")) if (--b.data.ticksLeft <= 0) despawn(w, b.id);
 }
 
-function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
+/** Knocks a player out for `killer` (their own id: nobody scores). A revenge blast's knockout is no part of a chain. */
+function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string, revenge = false): void {
   const d = p.data;
   spillBombs(w, r, p, killer); // first: the bombs keep the range the player had
   d.dead = true;
@@ -1001,20 +975,21 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   p.vx = 0;
   p.vy = 0;
   const k = killer !== p.id ? get<PlayerData>(w, killer) : undefined;
-  const torch = k !== undefined && k.kind === "player" && k.data.torch;
   if (k && k.kind === "player") {
     k.data.ko++;
-    k.data.score += (torch ? config.torchKoFactor : 1) * (1 + k.data.bonus / 100) * (k.data.mult > 0 ? config.chainMultFactor : 1) * (k.data.hunt > 0 ? config.leaderHuntFactor : 1);
+    let points = k.data.hunt > 0 ? config.leaderHuntFactor : 1;
     // After the line above: a fresh hunt does not double the knockout that started it.
     if (d.lead) {
-      k.data.score += config.leaderBountyPoints;
+      points += config.leaderBountyPoints;
       k.data.hunt = config.leaderHuntTicks;
       k.data.bountySeq++;
-      // Also after the score line, and before the reset below and the torch, which doubles the stolen part too.
+      // Before the reset below, which clears the victim's chain.
       k.data.steal = Math.max(1, Math.floor(d.chain / 2));
       k.data.stealSeq++;
       recordChain(k.data, k.data.chain + k.data.steal);
     }
+    k.data.score += points;
+    if (!revenge) k.data.chainPts += points;
     // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
     k.data.bombs = config.maxBombsHeld;
     k.data.extraIn = 0;
@@ -1027,15 +1002,9 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
     d.chain = 0;
     d.chainCx = -1;
     d.chainCy = -1;
-    d.bonus = 0;
+    d.chainPts = 0;
     d.lead = false;
     d.leadTicks = 0;
-  }
-  // Last: the points above use the old chain.
-  if (k && torch) {
-    k.data.torch = false;
-    k.data.torchKoSeq++;
-    recordChain(k.data, Math.max(1, k.data.chain * config.torchChainFactor));
   }
 }
 
@@ -1061,7 +1030,7 @@ function tickSink(w: World, r: RoundData): void {
 
 const BOT_CAUTION_TICKS = 20; // bots do not cross a bomb's line once its fuse is this short
 const BOT_SETTLE_TICKS = 15; // bots do not bomb in their first second after a spawn
-const BOT_PICKUP_CELLS = 8; // bots go for a speed pickup or torch this many steps away
+const BOT_PICKUP_CELLS = 8; // bots go for a speed pickup this many steps away
 const BOT_AWAY_TICKS = 45; // ... and do not walk back onto their spawn cell for 3 s
 
 function hash(...n: number[]): number {
@@ -1251,17 +1220,15 @@ function botInput(w: World, id: string, n: number): Input {
     }
     if (open.length) return steer(me, open[hash(n, me.data.home, r.round) % open.length], false);
   }
-  // A speed pickup or torch close by comes before bombing. The path keeps off every bomb's line: on one the bot
-  // would turn back to flee and never arrive. So a torch on a burning cell is no goal until the blast is over.
-  // A torch must also still lie there when the bot arrives, and a bot with a lit torch wants no other.
-  const wanted = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP || (k.data.type === TORCH_PICKUP && !me.data.torch));
+  // A speed pickup close by comes before bombing. The path keeps off every bomb's line: on one the bot would turn
+  // back to flee and never arrive.
+  const wanted = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP);
   if (wanted.length) {
     const { dist, prev } = bfs(start, (i) => walkable(i) && !danger.has(i));
     let goal = -1;
     for (const k of wanted) {
       const i = idx(k.data.cx, k.data.cy);
       if (dist[i] <= 0 || dist[i] > BOT_PICKUP_CELLS || (goal >= 0 && dist[i] >= dist[goal])) continue;
-      if (k.data.ttl > 0 && (dist[i] * C) / speedOf(me.data) >= k.data.ttl) continue;
       goal = i;
     }
     if (goal >= 0) return steer(me, firstStep(prev, start, goal), false);
@@ -1322,7 +1289,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, stealSeq: 0, steal: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, chainPts: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, stealSeq: 0, steal: 0, unhitSeq: 0, score: 0, boost: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1344,7 +1311,6 @@ export const rules: GameRules = {
       return;
     }
     ageBlasts(w);
-    agePickups(w); // before explodeBombs: a torch dropped this tick lies for exactly torchTicks ticks
     // Before explodeBombs: a countdown set by a blast this tick first counts down next tick, so the player
     // holds the extra bomb exactly extraBombTicks ticks after the blast.
     tickExtraBombs(w);
@@ -1359,7 +1325,6 @@ export const rules: GameRules = {
     for (const p of players) {
       const d = p.data;
       const inp = inputs[p.id];
-      if (d.mult > 0) d.mult--;
       if (d.hunt > 0) d.hunt--;
       if (d.shoved > 0) d.shoved--;
       if (d.dead) {
@@ -1383,14 +1348,8 @@ export const rules: GameRules = {
       const cx = cellOf(p.x), cy = cellOf(p.y);
       for (const k of bodies<PickupData>(w, "pickup")) {
         if (k.data.cx !== cx || k.data.cy !== cy) continue;
-        if (k.data.type === TORCH_PICKUP && blastAt(w, cx, cy)) continue; // too hot, also for protected players
         if (k.data.type === SPEED_PICKUP) d.boost = config.speedBoostTicks;
-        else if (k.data.type === TORCH_PICKUP) {
-          d.bombs = config.maxBombsHeld;
-          d.extraIn = 0;
-          d.torch = true;
-          d.torchSeq++;
-        } else PICKUP_TYPES.find((t) => t.name === k.data.type)?.apply(d);
+        else PICKUP_TYPES.find((t) => t.name === k.data.type)?.apply(d);
         despawn(w, k.id);
       }
     }
@@ -1398,7 +1357,7 @@ export const rules: GameRules = {
     for (const p of players) {
       if (p.data.dead || p.data.protect > 0) continue;
       const b = blastAt(w, cellOf(p.x), cellOf(p.y));
-      if (b) knockOut(w, r, p, b.data.owner);
+      if (b) knockOut(w, r, p, b.data.owner, b.data.revenge);
     }
     tickLeader(w); // after every knockout of this tick
     tickSpeedPickup(w, r);
