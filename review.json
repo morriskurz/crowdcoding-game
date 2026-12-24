@@ -1,12 +1,47 @@
 {
-  "intent": "Anyone who opens the game reads one short sentence at the top of the screen that tells them how to win the round, and the HUD no longer says the same thing again elsewhere.",
+  "intent": "The bomber island shrinks almost half as fast: rings sink 47 s, 94 s and 141 s into a round, so players fight on a large field for most of the round and the smallest island is only the finale of about 40 s.",
   "accept": [
-    "One line at the top of the screen, outside the arena, says how to win the round in at most 8 words; all three after shots show it",
-    "The line is there for players, ghosts and spectators, during the round and during the results, always with the same words (test)",
-    "The permanent texts that repeat it are gone: the SCORE title over the scoreboard and the 'Score N · #rank' / 'Round N · bombers' fallback under the clock",
-    "The line covers neither the arena, the clock, the scoreboard, the 'watching' tag nor the connection text, on desktop, stream and phone sizes (test)"
+    "In a 180 s round exactly 3 rings sink, at 47 s, 94 s and 141 s (a test plays the round and checks the times), leaving 39 s on the smallest island",
+    "The next-ring countdown on screen still works and now counts from 47 s: at the same moment of the round the after shots show 22 s more than the before shots until the first ring sinks",
+    "More than 25 s into the round the before shot shows the outer ring under water while the after shot still shows it as land",
+    "The flashing warning still starts 3 s before each ring sinks, and no new text or marker is added"
   ],
   "rounds": [
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "In a 180 s round exactly 3 rings sink, at 47 s, 94 s and 141 s (a test plays the round and checks the times), leaving 39 s on the smallest island",
+          "met": true,
+          "evidence": "config.ts sinkEveryTicks 705; new rules.test.ts test plays the full round and expects sinks [47, 94, 141] and 39 s left; I ran the game's suite: 278 of 278 pass"
+        },
+        {
+          "text": "The next-ring countdown on screen still works and now counts from 47 s: at the same moment of the round the after shots show 22 s more than the before shots until the first ring sinks",
+          "met": false,
+          "evidence": "Holds at first: shot-1 (2:54) before 'Ring sinks in 19s', after 'Ring sinks in 41s', and video frames from 3:00 to 2:48 are all +22 s. Fails in shot-2 (2:45): before 'Ring sinks in 10s', after 'Reactor in 25s' with no ring countdown. In the after video the reactor line replaces it from 2:46 to the e"
+        },
+        {
+          "text": "More than 25 s into the round the before shot shows the outer ring under water while the after shot still shows it as land",
+          "met": true,
+          "evidence": "shot-3 (2:33): before has waves over the two outer cell rows, after has wall tiles, bricks and players (bot2, bot6, bot7) there"
+        },
+        {
+          "text": "The flashing warning still starts 3 s before each ring sinks, and no new text or marker is added",
+          "met": true,
+          "evidence": "the same test expects warnings at [44, 91, 138] s; assets.ts is not in the diff, so no text or marker is new. The after clip ends before the first warning, so this rests on the test"
+        }
+      ],
+      "findings": [
+        "The ring countdown disappears for much of the now longer wait: statusLine() in assets.ts shows only the nearest of ring, fuses and reactor, so 'Reactor in 25s' hides 'Ring sinks in 32s' (after/shot-2). Let the ring countdown win over the calm reactor line there (the reactor's return already has its own dial on the field, drawReactorRespawn), and update the 'Reactor in 10s' expectation for sinkIn 3",
+        "older: names overlap or fade into each other when players crowd (after/shot-3 bot6/bot9 and bot4/bot8; before/shot-3 bot6/bot9 and bot4/bot7), drawn in assets.ts",
+        "older: the ring that sinks next is washed blue for its whole countdown (drawDoomedRing in assets.ts), so land that is still safe looks a lot like water; with 47 s per ring this now lasts longer"
+      ],
+      "packagesTree": "30aa8eafa4a279e02ac7323ab9f94690f074b890+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T12:47:29.793Z"
+    },
     {
       "verdict": "pass",
       "score": 3,
@@ -14,31 +49,32 @@
       "visible": true,
       "criteria": [
         {
-          "text": "One line at the top of the screen, outside the arena, says how to win the round in at most 8 words; all three after shots show it",
+          "text": "In a 180 s round exactly 3 rings sink, at 47 s, 94 s and 141 s (a test plays the round and checks the times), leaving 39 s on the smallest island",
           "met": true,
-          "evidence": "after/shot-1, shot-2, shot-3: 'Blow up rivals. Most points wins!' (6 words) in white at the top centre, above the arena edge. rules.ts agrees: the highest data.score wins and knockouts score."
+          "evidence": "config.ts sinkEveryTicks 705; the full-round test in rules.test.ts expects sinks [47, 94, 141], play left [133, 86, 39] and a 180 s round; I ran the suite: 278 of 278 pass"
         },
         {
-          "text": "The line is there for players, ghosts and spectators, during the round and during the results, always with the same words (test)",
+          "text": "The next-ring countdown on screen still works and now counts from 47 s: at the same moment of the round the after shots show 22 s more than the before shots until the first ring sinks",
           "met": true,
-          "evidence": "assets.test.ts 'always says how to win in one whole line...' finds GOAL_TEXT exactly once for player, ghost and spectator in play and results on 11 screen sizes; a second test covers the state before the first snapshot. Ran assets.test.ts: 114 passed."
+          "evidence": "shot-1 (2:55): before 'Ring sinks in 20s', after 42s. shot-2 (2:46): before 11s, after 33s. after/shot-3 (2:34) still shows 'Ring sinks in 21s' while the reactor dial runs on the field, so the round 1 problem is fixed; assets.test.ts covers it"
         },
         {
-          "text": "The permanent texts that repeat it are gone: the SCORE title over the scoreboard and the 'Score N · #rank' / 'Round N · bombers' fallback under the clock",
+          "text": "More than 25 s into the round the before shot shows the outer ring under water while the after shot still shows it as land",
           "met": true,
-          "evidence": "SCORE title is in all before shots and in none of the after shots. The score/round fallback is removed from statusLine in the diff; the test 'shows only the clock in the timer panel, and no score or round text' proves it (the shots always have a ring countdown, so they cannot show it)."
+          "evidence": "shot-3 (2:34, 26 s in): before has waves on the two outer cell rows; after has wall tiles, bricks, a shield pickup and bot7 there"
         },
         {
-          "text": "The line covers neither the arena, the clock, the scoreboard, the 'watching' tag nor the connection text, on desktop, stream and phone sizes (test)",
+          "text": "The flashing warning still starts 3 s before each ring sinks, and no new text or marker is added",
           "met": true,
-          "evidence": "after shots at 1280x720: clear of arena, clock, scoreboard and 'watching' tag. The same assets.test.ts test checks the line's box against the arena, both panels, the host's status line, watch chip and Watch button on 11 sizes from 360x640 to 1920x1080. Phone sizes judged from the test only, there ar"
+          "evidence": "Test expects warnings at [44, 91, 138] s; the assets.ts diff only changes which existing status text is chosen. The after clip ends before the first warning, so the timing rests on the test"
         }
       ],
       "findings": [
-        "older: player names overlap each other or sit on a neighbouring player when players stand close (shot-3: 'bot7' over 'bot8' beside the reactor, faded names across bot6; shot-1: 'bot3' on bot0's body). The names are drawn by the client renderer and styled by nameStyle in assets.ts; the before shots show the same."
+        "older: names overlap when players or ghosts crowd (after/shot-3 the ghosts' names left of the reactor dial, before/shot-3 the ghosts' names on the right), drawn in assets.ts",
+        "older: the ring that sinks next is washed blue for its whole countdown (drawDoomedRing in assets.ts), so safe land looks a lot like water; with 47 s per ring this lasts longer"
       ],
-      "packagesTree": "2143b67f431a4add03e930f83439456c73bd7c13+e646035b3e373c36182511726df86abfc3453bf1",
-      "at": "2026-12-24T12:01:29.329Z"
+      "packagesTree": "435012130d0a29b5a1dd7a400e7a05c847d06b41+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T12:51:59.604Z"
     }
   ]
 }

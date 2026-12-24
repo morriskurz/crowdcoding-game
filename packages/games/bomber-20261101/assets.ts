@@ -2298,7 +2298,8 @@ const secsOf = (ticks: number): number => Math.max(0, Math.ceil(ticks / config.t
 
 export interface Status { text: string; short?: string; color?: string; urgent: boolean }
 
-/** The one status line under the round clock: the most urgent countdown there is, else empty. `reactor`: one stands now. */
+/** The one status line under the round clock: the most urgent countdown there is, else empty. `reactor`: one stands now.
+ *  Its return is named only once no ring is due: it has a dial on the field (`drawReactorRespawn`), the ring has not. */
 export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> | undefined, reactor: boolean): Status {
   const ticksLeft = num(rd.ticksLeft, Infinity);
   if (rd.phase === "results") return { text: `Next round in ${secsOf(num(rd.ticksLeft, 0))}`, urgent: false };
@@ -2321,7 +2322,7 @@ export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> |
   if (secsOf(fuses) <= PRESSURE_URGENT_SECS) {
     return { text: `${first ? "SHORT" : "SHORTER"} FUSES IN ${secsOf(fuses)}`, color: PRESSURE_URGENT_COLOR, urgent: true };
   }
-  const calm = ([["Ring sinks", ring], [first ? "Short fuses" : "Shorter fuses", fuses], ["Reactor", reactor ? Infinity : due(rd.reactorIn)]] as Array<[string, number]>)
+  const calm = ([["Ring sinks", ring], [first ? "Short fuses" : "Shorter fuses", fuses], ["Reactor", reactor || ring < Infinity ? Infinity : due(rd.reactorIn)]] as Array<[string, number]>)
     .reduce((a, b) => (b[1] < a[1] ? b : a));
   return { text: calm[1] < Infinity ? `${calm[0]} in ${secsOf(calm[1])}s` : "", urgent: false };
 }

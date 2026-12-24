@@ -1,9 +1,9 @@
 {
-  "id": "50",
-  "spec": "one short line at the top always says how to win the round in at most 8 words, and other permanent on-screen texts that repeat it are removed, for all players",
+  "id": "51",
+  "spec": "the field shrinks more slowly: a ring sinks every 47 s instead of every 25 s, still 3 rings, so the smallest field is only the finale of the last 40 s of a 180 s round; the countdown to the next ring and its 3 s warning stay as they are, for all players",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/50-bomber-20261101",
+  "branch": "f/51-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-24T12:02:11.109Z"
+  "updatedAt": "2026-12-24T12:52:41.905Z"
 }
