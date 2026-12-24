@@ -84,6 +84,11 @@ export const config = {
   sinkMaxRings: 3, // rings that can sink per round (a 7 x 5 core island always remains)
   shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away
 
+  // Longer blasts late in a round
+  blastGrowStartSeconds: 110, // seconds into a round when all normal bombs first reach further
+  blastGrowEverySeconds: 20, // and again every this many seconds
+  blastGrowCells: 1, // cells added to every blast arm each time
+
   // Fuse pressure
   pressureStartSeconds: 90, // seconds into a round when fuse pressure starts (level 1)
   pressureStepSeconds: 20, // every this many seconds after the start the level rises by 1
