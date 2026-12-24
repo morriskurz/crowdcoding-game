@@ -1,9 +1,9 @@
 {
-  "id": "38",
-  "spec": "Placed bombs slide 1 tile/s in the placer's facing direction for 3s, stopping at walls or players; chain credit unchanged.",
+  "id": "39",
+  "spec": "Every knockout credited to a player instantly refills their bomb and adds +1 blast radius, up to a maximum of 5; the bonus resets on that player's death, so chain starters keep hunting instead of idling 20s.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/38-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T01:16:14.166Z"
+  "branch": "f/39-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T01:48:57.515Z"
 }

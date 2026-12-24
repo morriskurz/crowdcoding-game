@@ -1,58 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "config: bomb slide speed and duration",
+    "title": "config: koRangeMax, the blast range knockouts can raise to",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 5,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: players face their last move direction; placed bombs slide 1 cell/s for 3 s, stop at walls, bricks, bombs, players; bots account for it + tests",
+    "title": "rules: a credited knockout hands the max bombs and +1 blast range (to 5), lost on death + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 6.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 6.2
-      }
-    ]
+    "done": false
   },
   {
     "id": "t3",
-    "title": "assets: sliding bombs glide smoothly with a motion trail; player shows facing + tests",
+    "title": "assets: knockout streak popup and streak pips on the player + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 6,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 6
-      }
-    ]
+    "estMin": 20,
+    "done": false
   }
 ]
