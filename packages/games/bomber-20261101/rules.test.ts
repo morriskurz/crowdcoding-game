@@ -1032,6 +1032,14 @@ describe("spilled bombs", () => {
     expect(data(w, "c").extraIn).toBeGreaterThan(0); // c's own bomb counts for c as ever
   });
 
+  it("only the spilled bomb's own blast names the victim, not the knockout's or that of a bomb it sets off", () => {
+    const w = knock();
+    lay(w, "c", 5, 3, 40);
+    tick(w, {}, config.spillFuseTicks);
+    expect(blasts(w).map((b) => [b.data.cx, b.data.cy, b.data.owner, b.data.spill])).toEqual([[3, 1, "a", undefined], [5, 1, "a", "v"], [5, 3, "a", undefined]]);
+    expect(blasts(w).map((b) => "spill" in b.data)).toEqual([false, true, false]);
+  });
+
   it("another bomb's arm stops at it without setting it off", () => {
     const w = knock();
     lay(w, "c", 5, 3, 1);

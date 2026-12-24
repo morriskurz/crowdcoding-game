@@ -157,6 +157,7 @@ export interface BlastData {
   left: number;
   right: number;
   revenge?: boolean; // from a revenge bomb: burns its own cell only and belongs to no chain
+  spill?: string; // from a spilled bomb: id of the knocked-out player who dropped it (for the client; burns as any other)
 }
 
 export interface PickupData {
@@ -938,7 +939,7 @@ function explodeBombs(w: World, r: RoundData): void {
       x: centre(b.data.cx), // not b.x / b.y: a gliding bomb is still short of its cell
       y: centre(b.data.cy),
       r: C / 2,
-      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}) },
+      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}), ...(b.data.type === SPILL_BOMB ? { spill: b.data.owner } : {}) },
     });
   }
   // Chain finished: record its size and first bomb's cell on each root owner (Map keeps insertion order: deterministic).
