@@ -41,6 +41,40 @@
       ],
       "packagesTree": "30aa8eafa4a279e02ac7323ab9f94690f074b890+e646035b3e373c36182511726df86abfc3453bf1",
       "at": "2026-12-24T12:47:29.793Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "In a 180 s round exactly 3 rings sink, at 47 s, 94 s and 141 s (a test plays the round and checks the times), leaving 39 s on the smallest island",
+          "met": true,
+          "evidence": "config.ts sinkEveryTicks 705; the full-round test in rules.test.ts expects sinks [47, 94, 141], play left [133, 86, 39] and a 180 s round; I ran the suite: 278 of 278 pass"
+        },
+        {
+          "text": "The next-ring countdown on screen still works and now counts from 47 s: at the same moment of the round the after shots show 22 s more than the before shots until the first ring sinks",
+          "met": true,
+          "evidence": "shot-1 (2:55): before 'Ring sinks in 20s', after 42s. shot-2 (2:46): before 11s, after 33s. after/shot-3 (2:34) still shows 'Ring sinks in 21s' while the reactor dial runs on the field, so the round 1 problem is fixed; assets.test.ts covers it"
+        },
+        {
+          "text": "More than 25 s into the round the before shot shows the outer ring under water while the after shot still shows it as land",
+          "met": true,
+          "evidence": "shot-3 (2:34, 26 s in): before has waves on the two outer cell rows; after has wall tiles, bricks, a shield pickup and bot7 there"
+        },
+        {
+          "text": "The flashing warning still starts 3 s before each ring sinks, and no new text or marker is added",
+          "met": true,
+          "evidence": "Test expects warnings at [44, 91, 138] s; the assets.ts diff only changes which existing status text is chosen. The after clip ends before the first warning, so the timing rests on the test"
+        }
+      ],
+      "findings": [
+        "older: names overlap when players or ghosts crowd (after/shot-3 the ghosts' names left of the reactor dial, before/shot-3 the ghosts' names on the right), drawn in assets.ts",
+        "older: the ring that sinks next is washed blue for its whole countdown (drawDoomedRing in assets.ts), so safe land looks a lot like water; with 47 s per ring this lasts longer"
+      ],
+      "packagesTree": "435012130d0a29b5a1dd7a400e7a05c847d06b41+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T12:51:59.604Z"
     }
   ]
 }
