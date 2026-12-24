@@ -77,7 +77,7 @@ export const config = {
   scoreBurstGoldShare: 0.3, // share of the particles that are gold sparks
 
   // Sinking rings
-  sinkEveryTicks: 375, // every 25 s the current outermost ring of the arena sinks into water
+  sinkEveryTicks: 705, // every 47 s the current outermost ring sinks into water: at 47, 94 and 141 s of a 180 s round, so the smallest island is only the last ~40 s
   sinkWarnTicks: 45, // the ring flashes a warning for the last 3 s before it sinks
   sinkMaxRings: 3, // rings that can sink per round (a 7 x 5 core island always remains)
   shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away
