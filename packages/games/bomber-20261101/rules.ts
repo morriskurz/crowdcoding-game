@@ -59,7 +59,8 @@ export interface PlayerData {
   home: number; // cell index of the last (re)spawn
   born: number; // tick of the last (re)spawn
   chain: number; // bomb count of the last chain this player started
-  crown: number; // ticks of gold crown left (0 = none)
+  chainCx: number; // cell of the first bomb of that chain (-1/-1 = none yet); growing the chain keeps it
+  chainCy: number;
   mult: number; // ticks of chain score multiplier left (0 = none)
   chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
   lead: boolean; // the current chain leader (at most one player)
@@ -431,7 +432,8 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
     d.chain = 0;
-    d.crown = 0;
+    d.chainCx = -1;
+    d.chainCy = -1;
     d.mult = 0;
     d.lead = false;
     d.leadTicks = 0;
@@ -643,22 +645,6 @@ function recordChain(d: PlayerData, n: number): void {
 }
 
 /**
- * The longest chain (at least 1 bomb) wears the crown. A player who just finished a chain (`owners`) that
- * matches the max takes it from the holder; a shorter chain never steals it.
- */
-function awardCrown(w: World, owners: Iterable<string>): void {
-  const all = bodies<PlayerData>(w, "player");
-  let max = 1;
-  for (const p of all) if (p.data.chain > max) max = p.data.chain;
-  for (const owner of owners) {
-    const leader = get<PlayerData>(w, owner);
-    if (!leader || leader.kind !== "player" || leader.data.chain !== max) continue;
-    for (const p of all) p.data.crown = p === leader ? config.crownTicks : 0;
-    return;
-  }
-}
-
-/**
  * Hands the lead to the longest chain (at least 1 bomb). The holder keeps it on a tie; otherwise the first
  * player with the max gets it. Then counts the leader's time and pays the un-hit bonus.
  */
@@ -714,10 +700,7 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
       knockOut(w, p, s.owner);
       p.data.drowned = true;
       const bomber = s.owner !== p.id ? get<PlayerData>(w, s.owner) : undefined;
-      if (bomber && bomber.kind === "player") {
-        recordChain(bomber.data, bomber.data.chain + 1);
-        awardCrown(w, [bomber.id]);
-      }
+      if (bomber && bomber.kind === "player") recordChain(bomber.data, bomber.data.chain + 1);
       return true;
     }
     p.data.shoved = SHOVE_TICKS;
@@ -790,16 +773,21 @@ function explodeBombs(w: World, r: RoundData): void {
       data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}) },
     });
   }
-  // Chain finished: record its size on each root owner (Map keeps insertion order: deterministic).
-  const sizes = new Map<string, number>();
-  for (const b of queue) {
-    if (b.data.type !== REVENGE_BOMB) sizes.set(b.data.rootOwner, (sizes.get(b.data.rootOwner) ?? 0) + 1);
+  // Chain finished: record its size and first bomb's cell on each root owner (Map keeps insertion order: deterministic).
+  const chains = new Map<string, { n: number; cx: number; cy: number }>();
+  for (const { data: b } of queue) {
+    if (b.type === REVENGE_BOMB) continue;
+    const c = chains.get(b.rootOwner);
+    if (c) c.n++;
+    else chains.set(b.rootOwner, { n: 1, cx: b.cx, cy: b.cy });
   }
-  for (const [owner, n] of sizes) {
+  for (const [owner, { n, cx, cy }] of chains) {
     const p = get<PlayerData>(w, owner);
-    if (p && p.kind === "player") recordChain(p.data, n);
+    if (!p || p.kind !== "player") continue;
+    recordChain(p.data, n);
+    p.data.chainCx = cx;
+    p.data.chainCy = cy;
   }
-  awardCrown(w, sizes.keys());
   // After the bookkeeping: a player shoved into the sea extends the chain just recorded.
   shovePlayers(w, r, bombs, waves);
 }
@@ -845,16 +833,17 @@ function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
   }
   if (d.lead) {
     d.chain = 0;
+    d.chainCx = -1;
+    d.chainCy = -1;
     d.bonus = 0;
     d.lead = false;
     d.leadTicks = 0;
   }
-  // Last: the points above use the old chain, and the crown must not count a chain the victim just lost.
+  // Last: the points above use the old chain.
   if (k && torch) {
     k.data.torch = false;
     k.data.torchKoSeq++;
     recordChain(k.data, Math.max(1, k.data.chain * config.torchChainFactor));
-    awardCrown(w, [k.id]);
   }
 }
 
@@ -1133,7 +1122,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, crown: 0, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, mult: 0, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, unhitSeq: 0, bonus: 0, score: 0, boost: 0, drowned: false, shoved: 0, torch: false, torchSeq: 0, torchKoSeq: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1168,7 +1157,6 @@ export const rules: GameRules = {
     for (const p of players) {
       const d = p.data;
       const inp = inputs[p.id];
-      if (d.crown > 0) d.crown--;
       if (d.mult > 0) d.mult--;
       if (d.hunt > 0) d.hunt--;
       if (d.shoved > 0) d.shoved--;
