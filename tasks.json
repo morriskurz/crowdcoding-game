@@ -27,7 +27,15 @@
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "done": false
+    "actualMin": 3,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 3
+      }
+    ]
   },
   {
     "id": "t3",
