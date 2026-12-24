@@ -54,5 +54,16 @@
         "minutes": 1.3
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: chain number only for chains of 2 or more bombs",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 10,
+    "done": false
   }
 ]
