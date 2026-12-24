@@ -6,5 +6,39 @@
     "The permanent texts that repeat it are gone: the SCORE title over the scoreboard and the 'Score N · #rank' / 'Round N · bombers' fallback under the clock",
     "The line covers neither the arena, the clock, the scoreboard, the 'watching' tag nor the connection text, on desktop, stream and phone sizes (test)"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "One line at the top of the screen, outside the arena, says how to win the round in at most 8 words; all three after shots show it",
+          "met": true,
+          "evidence": "after/shot-1, shot-2, shot-3: 'Blow up rivals. Most points wins!' (6 words) in white at the top centre, above the arena edge. rules.ts agrees: the highest data.score wins and knockouts score."
+        },
+        {
+          "text": "The line is there for players, ghosts and spectators, during the round and during the results, always with the same words (test)",
+          "met": true,
+          "evidence": "assets.test.ts 'always says how to win in one whole line...' finds GOAL_TEXT exactly once for player, ghost and spectator in play and results on 11 screen sizes; a second test covers the state before the first snapshot. Ran assets.test.ts: 114 passed."
+        },
+        {
+          "text": "The permanent texts that repeat it are gone: the SCORE title over the scoreboard and the 'Score N · #rank' / 'Round N · bombers' fallback under the clock",
+          "met": true,
+          "evidence": "SCORE title is in all before shots and in none of the after shots. The score/round fallback is removed from statusLine in the diff; the test 'shows only the clock in the timer panel, and no score or round text' proves it (the shots always have a ring countdown, so they cannot show it)."
+        },
+        {
+          "text": "The line covers neither the arena, the clock, the scoreboard, the 'watching' tag nor the connection text, on desktop, stream and phone sizes (test)",
+          "met": true,
+          "evidence": "after shots at 1280x720: clear of arena, clock, scoreboard and 'watching' tag. The same assets.test.ts test checks the line's box against the arena, both panels, the host's status line, watch chip and Watch button on 11 sizes from 360x640 to 1920x1080. Phone sizes judged from the test only, there ar"
+        }
+      ],
+      "findings": [
+        "older: player names overlap each other or sit on a neighbouring player when players stand close (shot-3: 'bot7' over 'bot8' beside the reactor, faded names across bot6; shot-1: 'bot3' on bot0's body). The names are drawn by the client renderer and styled by nameStyle in assets.ts; the before shots show the same."
+      ],
+      "packagesTree": "2143b67f431a4add03e930f83439456c73bd7c13+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T12:01:29.329Z"
+    }
+  ]
 }
