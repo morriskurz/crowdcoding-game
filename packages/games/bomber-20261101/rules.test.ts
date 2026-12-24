@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SPEED_PICKUP, TORCH_PICKUP,
-  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, SHOVE_TICKS, WATER, bombPath, crossCells, dangerCells, ringOf, warnedRing, pressureAt,
+  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, SHOVE_TICKS, SPILL_BOMB, WATER, bombPath, crossCells, dangerCells, ringOf, warnedRing, pressureAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -327,6 +327,7 @@ describe("sliding bombs", () => {
     tick(w, { b: bomb });
     put(w, "b", 13, 11);
     put(w, "v", 8, 5); // in reach of b's bomb only
+    pl(w, "v").data.bombs = 0; // nothing to spill
     tick(w, {}, config.fuseTicks - 7);
     expect(bombs(w).length).toBe(2);
     tick(w);
@@ -538,6 +539,7 @@ describe("knockouts", () => {
     put(w, "a", 1, 5); // safe
     put(w, "b", 3, 3); // in b's own (chained) blast
     // c stays at (5,1): in reach of b's bomb only
+    pl(w, "b").data.bombs = pl(w, "c").data.bombs = 0; // nothing to spill
     const [ba, bb] = bombs(w);
     ba.data.fuse = 1;
     bb.data.fuse = 40;
@@ -728,6 +730,7 @@ describe("knockouts", () => {
       ids.forEach((id, i) => put(w, id, 1 + 2 * i, 11));
       if (n < 3) put(w, "c", 13, 11);
       put(w, "v", 1, 3);
+      pl(w, "v").data.bombs = 0; // nothing to spill: that would extend the chain
       const ordered = bombs(w).sort((p, q) => p.data.cx - q.data.cx);
       ordered[0].data.fuse = 1;
       for (let i = 1; i < ordered.length; i++) ordered[i].data.fuse = 40;
@@ -866,6 +869,7 @@ describe("knockout streak", () => {
   it("the next bomb has the longer range, one already lying keeps its own", () => {
     const w = field();
     tick(w, { a: bomb });
+    data(w, "b").bombs = 0; // nothing to spill
     hit(w, "b", "a");
     put(w, "a", 5, 1);
     tick(w, { a: bomb });
@@ -953,6 +957,183 @@ describe("knockout streak", () => {
     tick(w, {}, 1 + config.resultsSeconds * config.tickHz);
     expect(rd(w).round).toBe(2);
     expect([data(w, "a").bombs, data(w, "a").range, data(w, "a").koRange]).toEqual([config.bombsPerPlayer, config.blastRange, 0]);
+  });
+});
+
+describe("spilled bombs", () => {
+  const data = (w: World, id: string) => pl(w, id).data;
+  const spills = (w: World) => bombs(w).filter((b) => b.data.type === SPILL_BOMB);
+  const cells = (w: World) => spills(w).map((b) => [b.data.cx, b.data.cy]);
+
+  function lay(w: World, owner: string, cx: number, cy: number, fuse: number): Entity<BombData> {
+    return spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner, rootOwner: owner, fuse, fuseMax: config.fuseTicks, range: 2, type: "normal", cx, cy, dx: 0, dy: 0, slide: 0 } });
+  }
+
+  /** v at (5,1) is knocked out this tick by the arm of a bomb at (3,1), owned by a (far away) unless told otherwise. */
+  function knock(prepare: (w: World) => void = () => {}, owner = "a"): World {
+    const w = arena({ a: [1, 11], v: [5, 1], c: [13, 11] });
+    noSink(w);
+    prepare(w);
+    lay(w, owner, 3, 1, 1);
+    tick(w);
+    expect(data(w, "v").dead).toBe(true);
+    return w;
+  }
+
+  it("an unused bomb falls on the death cell and blasts spillFuseTicks later for the scorer, not earlier", () => {
+    const w = knock((w) => Object.assign(data(w, "v"), { range: 4, koRange: 1 }));
+    expect(data(w, "v").range).toBe(3);
+    expect(spills(w).map((b) => b.data)).toEqual([{
+      owner: "v", rootOwner: "a", fuse: config.spillFuseTicks, fuseMax: config.spillFuseTicks,
+      range: 4, type: SPILL_BOMB, cx: 5, cy: 1, dx: 0, dy: 0, slide: 0,
+    }]);
+    for (let left = config.spillFuseTicks - 1; left > 0; left--) {
+      tick(w);
+      expect(blasts(w).length).toBe(1); // the knockout's blast still burns on the bomb's cell
+      expect(spills(w).map((b) => [b.data.fuse, b.data.rootOwner])).toEqual([[left, "a"]]);
+    }
+    tick(w);
+    expect(spills(w)).toEqual([]);
+    expect(blasts(w).map((b) => [b.data.owner, b.data.cx, b.data.cy, b.data.right, b.data.down])).toEqual([["a", 3, 1, 2, 2], ["a", 5, 1, 4, 4]]);
+    expect(BOMB_TYPES.some((t) => t.name === SPILL_BOMB)).toBe(false);
+  });
+
+  it("each blast adds one to the scorer's chain and keeps its origin", () => {
+    for (const n of [1, 2]) {
+      const w = knock((w) => { data(w, "v").bombs = n; });
+      const a = data(w, "a");
+      expect(cells(w)).toEqual([[5, 1], [5, 2]].slice(0, n)); // (5,0) is wall
+      expect([a.chain, a.chainSeq]).toEqual([1, 1]);
+      tick(w, {}, config.spillFuseTicks - 1);
+      expect([a.chain, a.chainSeq]).toEqual([1, 1]);
+      tick(w);
+      expect([a.chain, a.chainSeq, a.chainCx, a.chainCy]).toEqual([1 + n, 2, 3, 1]);
+    }
+  });
+
+  it("a scorer without a chain gets the first spilled bomb's cell as origin", () => {
+    const w = knock();
+    Object.assign(data(w, "a"), { chain: 0, chainCx: -1, chainCy: -1 });
+    tick(w, {}, config.spillFuseTicks);
+    expect([data(w, "a").chain, data(w, "a").chainCx, data(w, "a").chainCy]).toEqual([1, 5, 1]);
+  });
+
+  it("sets other bombs off for the scorer and counts them; leaves no torch and starts no extra bomb", () => {
+    const w = knock();
+    const torches = () => bodies<PickupData>(w, "pickup").filter((k) => k.data.type === TORCH_PICKUP).length;
+    expect(torches()).toBe(1); // of the first bomb
+    lay(w, "c", 5, 3, 40);
+    put(w, "c", 5, 4);
+    data(w, "c").bombs = 0;
+    tick(w, {}, config.spillFuseTicks);
+    expect(blasts(w).slice(1).map((b) => b.data.owner)).toEqual(["a", "a"]);
+    expect([data(w, "a").chain, data(w, "a").ko, data(w, "c").chain, data(w, "c").killer]).toEqual([3, 2, 0, "a"]);
+    expect([torches(), data(w, "v").extraIn]).toEqual([1, 0]);
+    expect(data(w, "c").extraIn).toBeGreaterThan(0); // c's own bomb counts for c as ever
+  });
+
+  it("only the spilled bomb's own blast names the victim, not the knockout's or that of a bomb it sets off", () => {
+    const w = knock();
+    lay(w, "c", 5, 3, 40);
+    tick(w, {}, config.spillFuseTicks);
+    expect(blasts(w).map((b) => [b.data.cx, b.data.cy, b.data.owner, b.data.spill])).toEqual([[3, 1, "a", undefined], [5, 1, "a", "v"], [5, 3, "a", undefined]]);
+    expect(blasts(w).map((b) => "spill" in b.data)).toEqual([false, true, false]);
+  });
+
+  it("another bomb's arm stops at it without setting it off", () => {
+    const w = knock();
+    lay(w, "c", 5, 3, 1);
+    tick(w);
+    expect(blasts(w).map((b) => [b.data.owner, b.data.up])).toEqual([["a", 0], ["c", 2]]);
+    expect(spills(w).map((b) => [b.data.fuse, b.data.rootOwner])).toEqual([[config.spillFuseTicks - 1, "a"]]);
+    expect(data(w, "c").chain).toBe(1);
+  });
+
+  it("a chain the scorer starts in the same tick is recorded first, then extended", () => {
+    const w = knock();
+    data(w, "a").chain = 7;
+    lay(w, "a", 11, 9, config.spillFuseTicks);
+    tick(w, {}, config.spillFuseTicks);
+    expect([data(w, "a").chain, data(w, "a").chainCx, data(w, "a").chainCy]).toEqual([2, 11, 9]);
+  });
+
+  it("falls only on open floor without a bomb; what finds no cell is lost", () => {
+    const boxed = knock((w) => { data(w, "v").bombs = 2; setTile(w, 5, 2, "b"); setTile(w, 6, 1, "b"); });
+    expect(cells(boxed)).toEqual([[5, 1], [4, 1]]);
+
+    const lost = knock((w) => { data(w, "v").bombs = 4; setTile(w, 5, 2, "b"); setTile(w, 6, 1, "b"); });
+    expect(cells(lost)).toEqual([[5, 1], [4, 1]]);
+
+    const held = knock((w) => { data(w, "v").bombs = 2; lay(w, "c", 5, 2, 40); });
+    expect(cells(held)).toEqual([[5, 1], [4, 1]]);
+  });
+
+  it("only unplaced bombs spill: none when the only bomb lies on the field", () => {
+    for (const held of [1, 2]) {
+      const w = knock((w) => { data(w, "v").bombs = held; lay(w, "v", 11, 9, 40); });
+      expect([held, spills(w).length]).toEqual([held, held - 1]);
+    }
+  });
+
+  it("the drowned spill nothing, shoved or on a sinking ring", () => {
+    for (const [cx, drowned] of [[8, true], [7, false]] as const) { // just beyond the blast, or burnt in it
+      const w = arena({ a: [1, 11], v: [cx, 5] });
+      setTile(w, 9, 5, WATER);
+      lay(w, "a", 5, 5, 1);
+      tick(w);
+      expect([data(w, "v").dead, data(w, "v").drowned, spills(w).length]).toEqual([true, drowned, drowned ? 0 : 1]);
+    }
+
+    const ring = arena({ v: [1, 3] }); // (2,3) next to it stays land
+    rd(ring).sinkIn = 1;
+    tick(ring);
+    expect([data(ring, "v").drowned, tileAt(rd(ring), 2, 3), spills(ring).length]).toEqual([true, ".", 0]);
+  });
+
+  it("the victim keeps the bomb count, and spilled bombs do not use it up", () => {
+    const w = knock((w) => { data(w, "v").bombs = 2; });
+    const v = data(w, "v");
+    expect([v.bombs, spills(w).length]).toEqual([2, 2]);
+    v.dead = false; // back at once, with both spilled bombs still burning down
+    put(w, "v", 11, 9);
+    tick(w, { v: bomb });
+    expect([spills(w).length, bombs(w).filter((b) => b.data.type === "normal").length]).toEqual([2, 1]);
+
+    const later = knock((w) => { data(w, "v").bombs = 2; });
+    tick(later, {}, config.respawnTicks);
+    expect([data(later, "v").dead, data(later, "v").bombs]).toEqual([false, 2]);
+  });
+
+  it("after a self-knockout it changes nobody's chain, whatever it sets off", () => {
+    const w = knock(undefined, "v");
+    const chains = () => ["a", "v", "c"].map((id) => [data(w, id).chain, data(w, id).chainSeq]);
+    data(w, "v").chain = 5;
+    const before = chains();
+    expect(spills(w).map((b) => [b.data.owner, b.data.rootOwner])).toEqual([["v", "v"]]);
+    lay(w, "c", 5, 3, 40);
+    tick(w, {}, config.spillFuseTicks);
+    expect(blasts(w).map((b) => b.data.owner)).toEqual(["v", "v", "v"]);
+    expect(chains()).toEqual(before);
+  });
+
+  it("has the pressure's longer range from the start and does not follow a rising level", () => {
+    const w = knock((w) => {
+      rd(w).ticksLeft = (config.roundSeconds - config.pressureStartSeconds - 2 * config.pressureStepSeconds) * config.tickHz + 2;
+      rd(w).level = 2;
+    });
+    expect([rd(w).level, spills(w)[0].data.range]).toEqual([2, config.blastRange + config.pressureRangeStep]);
+    tick(w);
+    expect(rd(w).level).toBe(3);
+    expect([spills(w)[0].data.range, spills(w)[0].data.fuse]).toEqual([config.blastRange + config.pressureRangeStep, config.spillFuseTicks - 1]);
+  });
+
+  it("its cross is danger for bots", () => {
+    const w = knock();
+    for (const b of blasts(w)) b.data.ticksLeft = 1;
+    tick(w);
+    expect(blasts(w)).toEqual([]);
+    const danger = dangerCells(w, rd(w));
+    for (const i of crossCells(rd(w), 5, 1, config.blastRange)) expect(danger.has(i)).toBe(true);
   });
 });
 
@@ -1284,6 +1465,7 @@ describe("chain torch", () => {
     const w = arena({ a: [1, 1], b: [9, 9] });
     lay(w, "a", 1, 1).data.fuse = 1;
     put(w, "a", 1, 1); // on the own bomb
+    pl(w, "a").data.bombs = 0; // nothing to spill
     put(w, "b", 1, 1);
     const [a, b] = [pl(w, "a").data, pl(w, "b").data];
     b.protect = 99;
@@ -1490,6 +1672,7 @@ describe("fuse pressure", () => {
     noSink(w);
     tickTo(w, 89, { a: bomb, b: bomb });
     expect(normal(w).map((b) => [b.data.fuse, b.data.fuseMax])).toEqual([[45, 45], [45, 45]]);
+    pl(w, "a").data.bombs = pl(w, "b").data.bombs = 0; // they stand on their bombs: nothing to spill
     normal(w)[1].data.fuse = 12; // shorter than the new fuse already: never lengthened
     tickTo(w, 90);
     expect(normal(w).map((b) => [b.data.fuse, b.data.fuseMax, b.data.range])).toEqual([[30, 30, config.blastRange], [11, 45, config.blastRange]]);
@@ -1884,6 +2067,7 @@ describe("chain leader", () => {
 
   it("knockouts score double during the hunt, on top of the other multipliers, and 1x after it", () => {
     const w = field({ a: 6 });
+    for (const id of ["a", "b", "d"]) data(w, id).bombs = 0; // nothing to spill: that would extend c's chain
     hit(w, "a", "c");
     const c = data(w, "c");
     const gain = (victim: string) => { const s = c.score; hit(w, victim, "c"); return c.score - s; };
@@ -1971,7 +2155,9 @@ describe("revenge bomb", () => {
   function haunted(): World {
     const w = arena({ k: [1, 1], g: [5, 5], v: [9, 9] });
     noSink(w);
+    data(w, "g").bombs = 0; // nothing to spill
     hit(w, "g", "k");
+    data(w, "g").bombs = config.bombsPerPlayer;
     return w;
   }
 
@@ -2094,6 +2280,7 @@ describe("revenge bomb", () => {
     joinPlayer(w, rules, "n", "n");
     joinPlayer(w, rules, "s", "s");
     put(w, "v", 5, 5);
+    data(w, "v").bombs = 0; // nothing to spill
     put(w, "n", 6, 5);
     put(w, "s", 5, 6);
     setTile(w, 4, 5, "b");
@@ -2279,6 +2466,7 @@ describe("revenge bomb", () => {
       const w = arena({ k: [1, 1], g: [5, 5], v: [5, 6] });
       noSink(w);
       const p = pl(w, "g");
+      p.data.bombs = 0; // nothing to spill
       const b = spawn<BlastData>(w, { kind: "blast", x: p.x, y: p.y, r: 1, data: { owner: "k", ticksLeft: 4, cx: 5, cy: 5, up: 0, down: 0, left: 0, right: 0 } });
       for (const [cx, cy] of [[4, 6], [6, 6], [5, 7]]) setTile(w, cx, cy, "#");
       due(w, "k", 5, 6, 90); // the rival stands on a bomb: the ghost's own cell is the only one left

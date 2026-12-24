@@ -1,13 +1,53 @@
 {
-  "intent": "A neutral reactor bomb sits on the centre cell of the arena and never goes off by itself. Its blast range starts at 2 and grows by 1 every 12 s up to 6. Any player's blast that reaches it sets it off as part of that player's chain: the reactor's knockouts and chain length go to them. 25 s after it blew up a fresh reactor appears at the centre.",
+  "intent": "A knocked-out player's unused bombs spill onto the floor where they fell and blow up a quarter second later at full blast range. Each of these blasts belongs to the player who scored the knockout and makes that player's chain one longer, so saving up bombs is now a risk.",
   "accept": [
-    "At round start a reactor bomb stands on the centre cell with range 2; it is drawn clearly different from player bombs and shows its current range",
-    "Its range grows by 1 every 12 s up to 6, and it never explodes on its own fuse",
-    "A player's blast reaching the reactor detonates it in the same tick; players knocked out by the reactor's blast count as knockouts for that player and the reactor counts as a bomb of their chain",
-    "After detonation the centre is empty (a visible countdown marker) and a new reactor with range 2 appears there 25 s later",
-    "In the preview clip the reactor is visible at the centre and bots set it off at least once"
+    "When a player with unused bombs is knocked out by a blast, one fast-blinking bomb per unused bomb appears on the death cell (further ones on free neighbouring floor cells) and blasts 4 ticks (0.25 s) later with the victim's full blast range",
+    "Each such blast adds 1 to the chain length of the player credited with the knockout, and its knockouts and shockwaves count for that player",
+    "A player with no unused bomb (all their bombs lie on the field) spills nothing; a player who drowned spills nothing",
+    "The spilled bombs look clearly different from a normal bomb (in the victim's colour, flashing fast) and the victim still has the same number of bombs after respawning",
+    "In the after clip a knockout is followed by an extra cross-shaped blast at the place where the player fell"
   ],
   "rounds": [
+    {
+      "verdict": "fix",
+      "score": 2,
+      "playerImpact": true,
+      "visible": false,
+      "criteria": [
+        {
+          "text": "When a player with unused bombs is knocked out by a blast, one fast-blinking bomb per unused bomb appears on the death cell (further ones on free neighbouring floor cells) and blasts 4 ticks (0.25 s) later with the victim's full blast range",
+          "met": true,
+          "evidence": "rules.ts spillBombs + config.spillFuseTicks=4; rules.test.ts 'an unused bomb falls on the death cell...' passes; after/video.mp4 about frames 273-279 shows two spilled bombs at bot4's death spot"
+        },
+        {
+          "text": "Each such blast adds 1 to the chain length of the player credited with the knockout, and its knockouts and shockwaves count for that player",
+          "met": true,
+          "evidence": "rules.ts explodeBombs spill count, rootOwner=killer; test 'each blast adds one to the scorer's chain and keeps its origin' passes"
+        },
+        {
+          "text": "A player with no unused bomb (all their bombs lie on the field) spills nothing; a player who drowned spills nothing",
+          "met": true,
+          "evidence": "rules.ts spillBombs returns when left<=0 or the cell is WATER; test 'the drowned spill nothing, shoved or on a sinking ring' passes"
+        },
+        {
+          "text": "The spilled bombs look clearly different from a normal bomb (in the victim's colour, flashing fast) and the victim still has the same number of bombs after respawning",
+          "met": true,
+          "evidence": "after/video.mp4 frames 273-279: lime body with white rim, flashing hot, red ring, unlike the dark normal bomb; test 'the victim keeps the bomb count...' passes"
+        },
+        {
+          "text": "In the after clip a knockout is followed by an extra cross-shaped blast at the place where the player fell",
+          "met": false,
+          "evidence": "after/video.mp4 frames 280-295: the spill blast goes off on the same cells as the knockout fire that is still burning (blastTicks 8 > spillFuseTicks 4). It looks like the same T-shaped fire lasting a little longer than in before/video.mp4; no new cross can be made out, and after/shot-3 shows only or"
+        }
+      ],
+      "findings": [
+        "The spilled blast cannot be told apart from the knockout fire: keep the 0.25 s delay, but mark blasts from spilled bombs in rules.ts (e.g. BlastData.spill, like revenge) and draw them in assets.ts with their own look (white-hot core with a thick outline in the victim's colour, a shockwave ring expanding past the cross, a longer visual afterglow), on top of the normal fire.",
+        "Nothing names the event: in assets.ts onSnapshot, when spilled bombs appear, show a large floating 'SPILL! +N' in the victim's colour above the death cell for at least 1 s (with a short shake and a distinct sound when the blast goes off), so a phone viewer sees why the chain grew.",
+        "The warning rings are orange-red on orange fire and last only 0.25 s: in assets.ts drawSpillBomb use a dark backing disc plus a white/victim-colour ring, and make sure the bomb is drawn above the blast, the ghost and the chain numbers."
+      ],
+      "packagesTree": "1703ce958440c238d8d5539ec60bc35572cba657+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T06:27:29.963Z"
+    },
     {
       "verdict": "pass",
       "score": 3,
@@ -15,40 +55,34 @@
       "visible": true,
       "criteria": [
         {
-          "text": "At round start a reactor bomb stands on the centre cell with range 2; it is drawn clearly different from player bombs and shows its current range",
+          "text": "When a player with unused bombs is knocked out by a blast, one fast-blinking bomb per unused bomb appears on the death cell (further ones on free neighbouring floor cells) and blasts 4 ticks (0.25 s) later with the victim's full blast range",
           "met": true,
-          "evidence": "after/shot-1: green glowing lugged casing with a '2' on the centre cell, unlike the black round player bombs; before/shot-1 has nothing there"
+          "evidence": "after/video.mp4 about 10.8-11.0 s: two flashing spill bombs on the knocked-out player's death cell and the cell next to it, then a cross blast; rules.ts spillBombs, spillFuseTicks=4; rules.test.ts:983 passes"
         },
         {
-          "text": "Its range grows by 1 every 12 s up to 6, and it never explodes on its own fuse",
+          "text": "Each such blast adds 1 to the chain length of the player credited with the knockout, and its knockouts and shockwaves count for that player",
           "met": true,
-          "evidence": "rules.ts tickReactor and explodeBombs skip the fuse; rules.test.ts 'never goes off by itself; its range grows every 180 ticks up to 6' (252/252 tests pass)"
+          "evidence": "rules.ts explodeBombs: spill blasts have rootOwner=killer and are added to that chain; rules.test.ts:1001, 1014, 1021 pass"
         },
         {
-          "text": "A player's blast reaching the reactor detonates it in the same tick; players knocked out by the reactor's blast count as knockouts for that player and the reactor counts as a bomb of their chain",
+          "text": "A player with no unused bomb (all their bombs lie on the field) spills nothing; a player who drowned spills nothing",
           "met": true,
-          "evidence": "rules.test.ts 'a blast sets it off in the same tick, as one more bomb of that player's chain' (victim killer a, ko 1, chain 2); after/video.mp4 at about 9.5 s shows a chain-2 blast through the centre"
+          "evidence": "rules.ts spillBombs returns when no bomb is left or the cell is WATER; rules.test.ts:1071 and 1078 pass"
         },
         {
-          "text": "After detonation the centre is empty (a visible countdown marker) and a new reactor with range 2 appears there 25 s later",
+          "text": "The spilled bombs look clearly different from a normal bomb (in the victim's colour, flashing fast) and the victim still has the same number of bombs after respawning",
           "met": true,
-          "evidence": "after/shot-3: dashed marker with '24' on the centre cell; rules.test.ts 'a new one stands 375 play ticks after the old one blew up'"
+          "evidence": "after/shot-3 and video: dark backing disc, white and victim-colour rings, flashing body, unlike the dark normal bomb; rules.test.ts:1093 passes (bomb count kept); 278/278 tests pass"
         },
         {
-          "text": "In the preview clip the reactor is visible at the centre and bots set it off at least once",
+          "text": "In the after clip a knockout is followed by an extra cross-shaped blast at the place where the player fell",
           "met": true,
-          "evidence": "after/video.mp4: reactor at the centre from the first frame, set off at about 9.5 s, countdown 25 then 24 afterwards"
+          "evidence": "after/video.mp4 about 10.8-11.8 s: after the knockout a white cross with lime outline and shockwave rings goes off at the death spot under 'SPILL +2'; readable at 390 px width; no such blast in the before shots"
         }
       ],
-      "findings": [
-        "Non-blocking: the reactor's explosion looks like an ordinary orange blast, so the payoff is easy to miss on a phone; in assets.ts give it its own green/hot flash, shake and a short 'REACTOR!' popup naming the player who set it off.",
-        "Non-blocking: the huge 'SHORT FUSES IN' timer sits right behind the reactor and its '2', competing with it; in assets.ts drawPressureTimer move the calm timer off centre or fade it further while the reactor or its marker is there.",
-        "Non-blocking: the respawn countdown (15 px, dim) is barely readable at phone size; in assets.ts drawReactorRespawn enlarge and brighten it.",
-        "Non-blocking: bots set it off soon after it appears, so range growth is rarely seen; consider a short arming time or slower bot targeting in rules.ts/config.ts.",
-        "Check the preview's ocr gate failure; its cause was not determined in this review."
-      ],
-      "packagesTree": "5fa3e6560d851b8fe618c540d9b7f1a240a5a5b4+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
-      "at": "2026-12-24T04:48:10.454Z"
+      "findings": [],
+      "packagesTree": "d0f5393c87dd5a7a8ac749d05e3daa87eafc8507+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T06:35:09.601Z"
     }
   ]
 }

@@ -26,6 +26,9 @@
 // Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
 // Knockout streak: a credited knockout refills the scorer's bombs at once and adds a cell of blast range (up to 5).
 // The cells earned this way are lost on the scorer's own next knockout; range from pickups stays.
+// Spilled bombs: the bombs a knocked-out player holds but has not placed fall onto their cell, then onto free cells next
+// to it, and blast 0.25 s later at full range; only their own fuse sets them off. Each one, and every bomb it sets off,
+// adds 1 to the chain of whoever scored the knockout. The victim keeps their bomb count; the drowned spill nothing.
 //
 // Fuse pressure: from 90 s into a round every normal bomb has a 2 s fuse; every 20 s after that all blasts reach a
 // cell further and fuses lose another 0.25 s (at least 0.5 s stay). Bombs already lying follow; revenge bombs do not.
@@ -119,6 +122,9 @@ export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config
 /** Dropped by a ghost. Not in BOMB_TYPES, so no living player ever holds it. */
 export const REVENGE_BOMB = "revenge";
 
+/** Falls from a knocked-out player who had bombs left. Not in BOMB_TYPES, so no player ever places one. */
+export const SPILL_BOMB = "spill";
+
 /** The neutral bomb on the centre cell. Not in BOMB_TYPES, so no player ever holds it. */
 export const REACTOR_BOMB = "reactor";
 /** Entity id of the reactor: at most one stands at a time. */
@@ -151,6 +157,7 @@ export interface BlastData {
   left: number;
   right: number;
   revenge?: boolean; // from a revenge bomb: burns its own cell only and belongs to no chain
+  spill?: string; // from a spilled bomb: id of the knocked-out player who dropped it (for the client; burns as any other)
 }
 
 export interface PickupData {
@@ -382,7 +389,7 @@ function tickPressure(w: World, r: RoundData): void {
   if (level > r.level) {
     const grow = rangeBonus - pressureRange(r.level);
     for (const { data: b } of bodies<BombData>(w, "bomb")) {
-      if (b.type === REVENGE_BOMB || b.type === REACTOR_BOMB) continue;
+      if (b.type === REVENGE_BOMB || b.type === REACTOR_BOMB || b.type === SPILL_BOMB) continue;
       b.range += grow;
       if (b.fuse > fuse) b.fuse = b.fuseMax = fuse;
     }
@@ -673,21 +680,26 @@ function slideBombs(w: World, r: RoundData): void {
   }
 }
 
-/** Live bombs that count toward the owner's limit: a revenge bomb does not. */
+/** Live bombs that count toward the owner's limit: revenge and spilled bombs do not. */
 function liveBombs(w: World, owner: string): number {
   let n = 0;
-  for (const b of bodies<BombData>(w, "bomb")) if (b.data.owner === owner && b.data.type !== REVENGE_BOMB) n++;
+  for (const b of bodies<BombData>(w, "bomb")) if (b.data.owner === owner && b.data.type !== REVENGE_BOMB && b.data.type !== SPILL_BOMB) n++;
   return n;
 }
+
+/** The type of the bombs this player holds. */
+const bombTypeOf = (d: PlayerData) => BOMB_TYPES.find((t) => t.name === d.bomb) ?? BOMB_TYPES[0];
+
+/** Range of a bomb leaving this player now. The pressure bonus may exceed maxBlastRange on purpose, and never touches the player's own range. */
+const bombRange = (r: RoundData, d: PlayerData) => d.range + bombTypeOf(d).rangeBonus + pressureRange(r.level);
 
 function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
   const cx = cellOf(p.x), cy = cellOf(p.y);
   const i = idx(cx, cy);
   if (bombs.has(i) || liveBombs(w, p.id) >= p.data.bombs) return;
-  const type = BOMB_TYPES.find((t) => t.name === p.data.bomb) ?? BOMB_TYPES[0];
+  const type = bombTypeOf(p.data);
   const fuse = r.level > 0 ? r.fuse : type.fuse;
-  // The pressure bonus may exceed maxBlastRange on purpose, and never touches the player's own range.
-  const range = p.data.range + type.rangeBonus + pressureRange(r.level);
+  const range = bombRange(r, p.data);
   const b = spawn<BombData>(w, {
     kind: "bomb",
     x: centre(cx),
@@ -713,6 +725,31 @@ function dropRevengeBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombD
   bombs.set(i, b);
   p.data.revenge = 0;
   p.data.revengeSeq++;
+}
+
+/**
+ * Spills the unplaced bombs of a player being knocked out: one on their own cell, the others next to it. A bomb
+ * without open floor to fall on is lost. Call it before the knockout takes the range earned by knockouts away.
+ */
+function spillBombs(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
+  const px = cellOf(p.x), py = cellOf(p.y);
+  let left = p.data.bombs - liveBombs(w, p.id);
+  if (left <= 0 || tileAt(r, px, py) === WATER) return; // the sea takes the bombs of the drowned
+  const bombs = bombMap(w);
+  const range = bombRange(r, p.data);
+  for (const [dx, dy] of [[0, 0], ...DIRS]) {
+    if (left <= 0) return;
+    const cx = px + dx, cy = py + dy;
+    if (tileAt(r, cx, cy) !== "." || bombs.has(idx(cx, cy))) continue;
+    spawn<BombData>(w, {
+      kind: "bomb",
+      x: centre(cx),
+      y: centre(cy),
+      r: C * 0.38,
+      data: { owner: p.id, rootOwner: killer, fuse: config.spillFuseTicks, fuseMax: config.spillFuseTicks, range, type: SPILL_BOMB, cx, cy, dx: 0, dy: 0, slide: 0 },
+    });
+    left--;
+  }
 }
 
 // --- explosions ----------------------------------------------------------------------------------------
@@ -815,7 +852,7 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
     moved = true;
     if (drowns) {
       // A lit torch doubles the bomber's chain in here first, then the drowning adds 1: chain n becomes 2n + 1.
-      knockOut(w, p, s.owner);
+      knockOut(w, r, p, s.owner);
       p.data.drowned = true;
       const bomber = s.owner !== p.id ? get<PlayerData>(w, s.owner) : undefined;
       if (bomber && bomber.kind === "player") recordChain(bomber.data, bomber.data.chain + 1);
@@ -832,15 +869,24 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
  * Revenge bombs go off here too but stay out of the chain bookkeeping. A bomb dropped into a revenge blast goes
  * off as its owner's own chain: credited to the blast's owner, it would overwrite that player's chain length.
  * The reactor has no fuse to burn down and no owner to fall back on: only a chain's blast sets it off.
+ * A spilled bomb is the opposite: only its own fuse sets it off, and its blast extends its root owner's last chain.
  */
 function explodeBombs(w: World, r: RoundData): void {
   const bombs = bombMap(w);
   const queue: Entity<BombData>[] = [];
   const going = new Set<string>();
   const first = new Set<string>(); // bombs set off by their own fuse: each starts a chain
+  const spilled = new Map<string, "scored" | "own">(); // spilled bombs and all they set off; "own": the victim's own fault
   for (const b of bodies<BombData>(w, "bomb")) {
     const reactor = b.data.type === REACTOR_BOMB;
     if (!reactor) b.data.fuse--;
+    if (b.data.type === SPILL_BOMB) {
+      if (b.data.fuse > 0) continue; // the blast that knocked its owner out still burns here
+      spilled.set(b.id, b.data.rootOwner === b.data.owner ? "own" : "scored");
+      queue.push(b);
+      going.add(b.id);
+      continue;
+    }
     const lit = bodies<BlastData>(w, "blast").filter((e) => blastCovers(e.data, b.data.cx, b.data.cy));
     const chain = lit.find((e) => !e.data.revenge);
     const burning = reactor ? chain !== undefined : lit.length > 0;
@@ -853,6 +899,7 @@ function explodeBombs(w: World, r: RoundData): void {
   for (let q = 0; q < queue.length; q++) {
     const b = queue[q];
     const revenge = b.data.type === REVENGE_BOMB;
+    const spill = spilled.get(b.id);
     const arms = { up: 0, down: 0, left: 0, right: 0 };
     for (const [dx, dy, name] of DIRS) {
       const reach = b.data.range + 1;
@@ -870,7 +917,8 @@ function explodeBombs(w: World, r: RoundData): void {
         }
         const other = bombs.get(i);
         if (other) {
-          if (!going.has(other.id)) {
+          if (!going.has(other.id) && other.data.type !== SPILL_BOMB) {
+            if (spill) spilled.set(other.id, spill);
             other.data.rootOwner = b.data.rootOwner;
             going.add(other.id);
             queue.push(other);
@@ -885,29 +933,44 @@ function explodeBombs(w: World, r: RoundData): void {
     bombs.delete(idx(b.data.cx, b.data.cy));
     if (b.data.type === REACTOR_BOMB) r.reactorIn = config.reactorRespawnTicks;
     if (first.has(b.id)) dropTorch(w, b.data.cx, b.data.cy);
-    if (!revenge) startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
+    if (!revenge && b.data.type !== SPILL_BOMB) startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
     spawn<BlastData>(w, {
       kind: "blast",
       x: centre(b.data.cx), // not b.x / b.y: a gliding bomb is still short of its cell
       y: centre(b.data.cy),
       r: C / 2,
-      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}) },
+      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}), ...(b.data.type === SPILL_BOMB ? { spill: b.data.owner } : {}) },
     });
   }
   // Chain finished: record its size and first bomb's cell on each root owner (Map keeps insertion order: deterministic).
-  const chains = new Map<string, { n: number; cx: number; cy: number }>();
-  for (const { data: b } of queue) {
-    if (b.type === REVENGE_BOMB) continue;
-    const c = chains.get(b.rootOwner);
-    if (c) c.n++;
-    else chains.set(b.rootOwner, { n: 1, cx: b.cx, cy: b.cy });
+  // Bombs that spilled bombs set off count apart (`spill`): they extend a chain instead of replacing it.
+  const chains = new Map<string, { n: number; cx: number; cy: number; fused: boolean; spill: number; sx: number; sy: number }>();
+  for (const { id, data: b } of queue) {
+    const spill = spilled.get(id);
+    if (b.type === REVENGE_BOMB || spill === "own") continue;
+    let c = chains.get(b.rootOwner);
+    if (!c) chains.set(b.rootOwner, (c = { n: 0, cx: b.cx, cy: b.cy, fused: false, spill: 0, sx: b.cx, sy: b.cy }));
+    if (spill) {
+      if (c.spill++ === 0) { c.sx = b.cx; c.sy = b.cy; }
+      continue;
+    }
+    if (c.n++ === 0) { c.cx = b.cx; c.cy = b.cy; }
+    if (first.has(id)) c.fused = true;
   }
-  for (const [owner, { n, cx, cy }] of chains) {
+  for (const [owner, c] of chains) {
     const p = get<PlayerData>(w, owner);
     if (!p || p.kind !== "player") continue;
-    recordChain(p.data, n);
-    p.data.chainCx = cx;
-    p.data.chainCy = cy;
+    const d = p.data;
+    // Next to a spilled bomb, a bomb caught in an old blast starts no chain of its own: it extends the last one too.
+    const replaces = c.spill === 0 || c.fused;
+    if (replaces) {
+      recordChain(d, c.n);
+      d.chainCx = c.cx;
+      d.chainCy = c.cy;
+    }
+    if (c.spill === 0) continue;
+    recordChain(d, d.chain + c.spill + (replaces ? 0 : c.n));
+    if (d.chainCx < 0) { d.chainCx = c.sx; d.chainCy = c.sy; }
   }
   // After the bookkeeping: a player shoved into the sea extends the chain just recorded.
   shovePlayers(w, r, bombs, waves);
@@ -917,8 +980,9 @@ function ageBlasts(w: World): void {
   for (const b of bodies<BlastData>(w, "blast")) if (--b.data.ticksLeft <= 0) despawn(w, b.id);
 }
 
-function knockOut(w: World, p: Entity<PlayerData>, killer: string): void {
+function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
   const d = p.data;
+  spillBombs(w, r, p, killer); // first: the bombs keep the range the player had
   d.dead = true;
   d.drowned = false;
   d.respawn = config.respawnTicks;
@@ -981,7 +1045,7 @@ function tickSink(w: World, r: RoundData): void {
   for (const k of bodies<PickupData>(w, "pickup")) if (ringOf(k.data.cx, k.data.cy) <= ring) despawn(w, k.id);
   for (const p of bodies<PlayerData>(w, "player")) {
     if (p.data.dead || ringOf(cellOf(p.x), cellOf(p.y)) > ring) continue;
-    knockOut(w, p, p.id); // nobody scores
+    knockOut(w, r, p, p.id); // nobody scores
     p.data.drowned = true;
   }
 }
@@ -1327,7 +1391,7 @@ export const rules: GameRules = {
     for (const p of players) {
       if (p.data.dead || p.data.protect > 0) continue;
       const b = blastAt(w, cellOf(p.x), cellOf(p.y));
-      if (b) knockOut(w, p, b.data.owner);
+      if (b) knockOut(w, r, p, b.data.owner);
     }
     tickLeader(w); // after every knockout of this tick
     tickSpeedPickup(w, r);

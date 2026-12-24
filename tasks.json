@@ -1,76 +1,95 @@
 [
   {
     "id": "t1",
-    "title": "config: reactor range, growth, max and respawn numbers",
+    "title": "config: spill bomb fuse (0.25 s)",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 5,
-    "actualMin": 1.1,
+    "actualMin": 1.2,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.1
+        "minutes": 1.2
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: neutral reactor bomb at the centre (grow, chain credit, respawn) + tests",
+    "title": "rules: a knocked-out player's unused bombs spill and blast after 0.25 s, +1 chain each for the scorer + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 3.4,
+    "actualMin": 4.4,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 3.4
+        "minutes": 4.4
       }
     ]
   },
   {
     "id": "t3",
-    "title": "rules: bots flee and use the reactor + tests",
+    "title": "assets: draw spilled bombs in the victim's colour, flashing fast + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 2.7,
+    "estMin": 15,
+    "actualMin": 2.9,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.7
+        "minutes": 2.9
       }
     ]
   },
   {
     "id": "t4",
-    "title": "assets: draw the reactor, its range and the respawn countdown + tests",
+    "title": "rules: mark blasts of spilled bombs with the victim's id + test",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 10,
+    "actualMin": 1.2,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 1.2
+      }
+    ]
+  },
+  {
+    "id": "t5",
+    "title": "assets: spill blast in the victim's colour over the fire, SPILL +N popup, readable warning ring + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 4.3,
+    "actualMin": 4.8,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 4.3
+        "minutes": 4.8
       }
     ]
   }
