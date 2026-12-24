@@ -2441,6 +2441,42 @@ describe("reactor", () => {
     for (const i of crossCells(rd(w), CX, CY, 2)) expect(danger.has(i)).toBe(true);
     expect(danger.has(idx(CX + 2, CY))).toBe(true);
   });
+
+  describe("bots", () => {
+    /** The bot's input on its bombing turn (every 7th tick for n = 0), at (7,4) facing the pillar left of it. */
+    const turn = (w: World): Input => {
+      noSink(w);
+      Object.assign(pl(w, "bot").data, { fx: -1, fy: 0 });
+      w.tick = 700;
+      return rules.bot!(w, "bot", 0);
+    };
+
+    it("set it off on an unprotected rival in its cross, not without one", () => {
+      const at = (v: [number, number]) => arena({ bot: [CX, CY - 2], v });
+      const own = crossCells(rd(at([1, 1])), CX, CY - 2, config.blastRange);
+      expect([own.includes(idx(CX, CY)), own.includes(idx(CX + 2, CY))]).toEqual([true, false]);
+      expect(turn(at([CX + 2, CY]))).toEqual({ dx: 0, dy: 0, action: true });
+      expect(turn(at([13, 11])).action).toBe(false); // nobody in its cross: let it grow
+      const safe = at([CX + 2, CY]);
+      pl(safe, "v").data.protect = 10;
+      expect(turn(safe).action).toBe(false);
+      const gone = at([CX + 2, CY]);
+      delete gone.entities[REACTOR_ID];
+      expect(turn(gone).action).toBe(false);
+    });
+
+    it("do not drop a bomb when the only cell out of its reach lies in the reactor's cross", () => {
+      const drops = (range: number): boolean => {
+        const w = arena({ bot: [CX, CY - 2], v: [CX, CY - 4] }); // v: in reach of the bot's own bomb
+        // A dead-end lane up to (7,1), 3 cells away: the one cell the bomb itself does not reach.
+        for (const y of [1, 3, 5]) for (const x of [CX - 1, CX + 1]) setTile(w, x, y, "#");
+        reactor(w)!.data.range = range;
+        return turn(w).action;
+      };
+      expect(drops(4)).toBe(true); // the reactor's arm ends at (7,2)
+      expect(drops(5)).toBe(false);
+    });
+  });
 });
 
 describe("bots and determinism", () => {

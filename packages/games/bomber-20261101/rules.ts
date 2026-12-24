@@ -33,6 +33,7 @@
 // Reactor: a neutral bomb on the centre cell, with open floor left and right of it. It has no running fuse; its range
 // grows by a cell every 12 s (2 up to 6). Any chain's blast sets it off as one more bomb of that chain, so its
 // knockouts and shockwaves belong to the player who started the chain. A new one appears 25 s later.
+// Bots set it off on rivals standing in its cross, and only when they can get out of that cross first.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -1133,20 +1134,25 @@ function botInput(w: World, id: string, n: number): Input {
   // Cells the bot can walk before that bomb goes off (it only has to cross the last cell's edge), at most 4.
   const run = Math.min(4, Math.floor((r.fuse * speedOf(me.data)) / C + 0.5));
   const open = (x: number, y: number) => tileAt(r, x, y) === "." && !bombs.has(idx(x, y));
+  const reactor = get<BombData>(w, REACTOR_ID)?.data;
+  const reactorCell = idx(REACTOR_CX, REACTOR_CY);
+  const reactorCross = reactor ? crossCells(r, reactor.cx, reactor.cy, reactor.range) : []; // empty while none stands
+  const reactorHits = reactorCross.some((c) => targets.has(c));
 
-  /** A bomb dropped on cell i facing (dx, dy) hits a brick or rival from where it ends up. */
+  /** A bomb dropped on cell i facing (dx, dy) hits a brick or rival from where it ends up, itself or through the reactor. */
   const worth = (i: number, dx: number, dy: number): boolean => {
     const path = slidePath(i % COLS, Math.floor(i / COLS), dx, dy, steps, (x, y) => open(x, y) && !rivalCells.has(idx(x, y)));
     const end = path[path.length - 1];
     const cx = end % COLS, cy = Math.floor(end / COLS);
     for (const [ex, ey] of DIRS) { const t = tileAt(r, cx + ex, cy + ey); if (burnable(t) && t !== ".") return true; }
-    return crossCells(r, cx, cy, range).some((c) => targets.has(c));
+    return crossCells(r, cx, cy, range).some((c) => targets.has(c) || (reactorHits && c === reactorCell));
   };
 
   /** After that drop a safe cell lies within `run` steps, wherever the bomb stops and without walking after it. */
   const escapes = (i: number, dx: number, dy: number): boolean => {
     const path = slidePath(i % COLS, Math.floor(i / COLS), dx, dy, steps, open);
     const after = pathCross(r, path, range);
+    if (after.has(reactorCell)) for (const c of reactorCross) after.add(c); // it goes off along with the bomb
     const { dist } = bfs(i, (c) => walkable(c) && !path.includes(c));
     for (let c = 0; c < dist.length; c++) if (dist[c] > 0 && dist[c] <= run && !danger.has(c) && !after.has(c)) return true;
     return false;
