@@ -14,9 +14,8 @@
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
 // one cell further away. Shoved into the sea they drown: a knockout for the chain's owner, whose chain grows by 1.
 // Chain leader: the player with the longest chain (at least 1; a tie never steals the lead). Whoever knocks the
-// leader out gets 5 flat points and doubled knockout points for 10 s. Any knockout costs the leader their chain,
-// and so the lead; a rival who scores it adds half of that chain (at least 1) to their own.
-// Every 45 s as leader without a knockout is worth 2 points.
+// leader out gets 5 points on top of the 1 for the knockout. Any knockout costs the leader their chain, and so the
+// lead. Nothing else changes a score.
 // Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
 // chain length, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
@@ -54,7 +53,7 @@ export interface BlockType {
 
 export interface PlayerData {
   ko: number; // knockouts scored this round
-  score: number; // points this round (decides the winner): 1 per knockout, doubled during a hunt, plus leader points
+  score: number; // points this round (decides the winner): 1 per knockout, plus the leader bounty
   deaths: number; // times knocked out this round
   dead: boolean; // ghost waiting to respawn
   respawn: number; // ticks until respawn while dead
@@ -73,12 +72,7 @@ export interface PlayerData {
   chainCy: number;
   chainSeq: number; // increments each time a chain this player started finishes (client popup trigger)
   lead: boolean; // the current chain leader (at most one player)
-  leadTicks: number; // ticks as leader since taking the lead or since the last un-hit bonus (0 = not leading)
-  hunt: number; // ticks of doubled knockout points left (0 = none)
   bountySeq: number; // increments each time this player collects the leader bounty (client popup trigger)
-  stealSeq: number; // increments each time this player steals chain from the leader (client popup trigger)
-  steal: number; // chain length stolen the last time (0 = never)
-  unhitSeq: number; // increments each time this player earns the un-hit bonus (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
   shield: boolean; // holds a shield: the next blast takes it instead of knocking the player out
   shieldSeq: number; // increments each time a shield absorbs a blast (client effect trigger)
@@ -551,8 +545,6 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.chainCx = -1;
     d.chainCy = -1;
     d.lead = false;
-    d.leadTicks = 0;
-    d.hunt = 0;
     d.boost = 0;
     d.shield = false;
     d.fx = 0;
@@ -790,22 +782,14 @@ function recordChain(d: PlayerData, n: number): void {
 
 /**
  * Hands the lead to the longest chain (at least 1 bomb). The holder keeps it on a tie; otherwise the first
- * player with the max gets it. Then counts the leader's time and pays the un-hit bonus.
+ * player with the max gets it.
  */
 function tickLeader(w: World): void {
   const all = bodies<PlayerData>(w, "player");
   let max = 0;
   for (const p of all) if (p.data.chain > max) max = p.data.chain;
   const leader = max < 1 ? undefined : all.find((p) => p.data.lead && p.data.chain === max) ?? all.find((p) => p.data.chain === max);
-  for (const p of all) {
-    if (p.data.lead === (p === leader)) continue;
-    p.data.lead = p === leader;
-    p.data.leadTicks = 0;
-  }
-  if (!leader || ++leader.data.leadTicks < config.leaderUnhitTicks) return;
-  leader.data.leadTicks = 0;
-  leader.data.score += config.leaderUnhitPoints;
-  leader.data.unhitSeq++;
+  for (const p of all) p.data.lead = p === leader;
 }
 
 /** The push of one full-range blast arm: hits players on the cell just beyond the arm's tip. */
@@ -988,16 +972,10 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   const k = killer !== p.id ? get<PlayerData>(w, killer) : undefined;
   if (k && k.kind === "player") {
     k.data.ko++;
-    k.data.score += k.data.hunt > 0 ? config.leaderHuntFactor : 1; // the length of the chain does not matter
-    // After the line above: a fresh hunt does not double the knockout that started it.
+    k.data.score++; // the length of the chain does not matter
     if (d.lead) {
       k.data.score += config.leaderBountyPoints;
-      k.data.hunt = config.leaderHuntTicks;
       k.data.bountySeq++;
-      // Before the reset below, which clears the victim's chain.
-      k.data.steal = Math.max(1, Math.floor(d.chain / 2));
-      k.data.stealSeq++;
-      recordChain(k.data, k.data.chain + k.data.steal);
     }
     // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
     k.data.bombs = config.maxBombsHeld;
@@ -1012,7 +990,6 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
     d.chainCx = -1;
     d.chainCy = -1;
     d.lead = false;
-    d.leadTicks = 0;
   }
 }
 
@@ -1297,7 +1274,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, stealSeq: 0, steal: 0, unhitSeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, chainSeq: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1334,7 +1311,6 @@ export const rules: GameRules = {
     for (const p of players) {
       const d = p.data;
       const inp = inputs[p.id];
-      if (d.hunt > 0) d.hunt--;
       if (d.shoved > 0) d.shoved--;
       if (d.dead) {
         if (--d.respawn <= 0) {
