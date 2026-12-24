@@ -1,9 +1,9 @@
 {
-  "id": "41",
-  "spec": "At 90s, all bombs fuse to 2s. Then every 20s, blast radius +1 and fuse -0.25s, down to a minimum of 0.5s. A timer is shown center-screen.",
+  "id": "42",
+  "spec": "A neutral reactor bomb sits at map center with blast radius 2, growing +1 every 12s up to a max of 6. Whoever's blast triggers it earns chain credit for all its knockouts. It respawns 25s after detonation.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/41-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T03:44:28.195Z"
+  "branch": "f/42-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T04:35:01.763Z"
 }
