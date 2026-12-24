@@ -592,9 +592,10 @@ describe("bomb pips", () => {
 });
 
 describe("popups where a lot happens at once", () => {
-  /** "+N KO" popups on screen after knockouts at the given times, all at (or `dx` apart from) the same spot. */
-  function shown(times: number[], at: number, dx = 0): string[] {
+  /** "+N KO" popups on screen after knockouts at the given times, all at (or `dx`, `dy` apart from) the same spot. */
+  function shown(times: number[], at: number, dx = 0, dy = 0, y = 300, zoom = 1): string[] {
     const texts: string[] = [];
+    const zoomed = (time: number) => { const fx = mockFx(time); fx.camera.zoom = zoom; return fx; };
     const ctx: any = new Proxy({} as Record<string, unknown>, {
       get(t, prop) {
         if (prop === "fillText") return (s: string) => { if (/^\+\d+ KO$/.test(s) && t.fillStyle === "#ffd54a") texts.push(s); };
@@ -607,11 +608,11 @@ describe("popups where a lot happens at once", () => {
     onSnapshot({ round: round("results") }, { round: round("play") }, mockFx(times[0]));
     times.forEach((t, i) => {
       const id = `c${i}`;
-      onSnapshot({ [id]: ent(id, "player", { ko: 0 }, 300 + i * dx, 300) }, { [id]: ent(id, "player", { ko: i + 1 }, 300 + i * dx, 300) }, mockFx(t));
-      drawOverlay(ctx, mockFx(t));
+      onSnapshot({ [id]: ent(id, "player", { ko: 0 }, 300 + i * dx, y + i * dy) }, { [id]: ent(id, "player", { ko: i + 1 }, 300 + i * dx, y + i * dy) }, mockFx(t));
+      drawOverlay(ctx, zoomed(t));
     });
     texts.length = 0;
-    drawOverlay(ctx, mockFx(at));
+    drawOverlay(ctx, zoomed(at));
     return texts.sort();
   }
 
@@ -623,6 +624,14 @@ describe("popups where a lot happens at once", () => {
   it("never stacks a crowd of popups into a tower", () => {
     expect(shown(Array.from({ length: 15 }, () => 5020), 5020.1).length).toBeLessThanOrEqual(5);
     expect(shown([5030], 5030.1)).toHaveLength(1);
+  });
+
+  // Froze the stream on 2026-12-24: rounding put a popup back under the same neighbour forever.
+  it("always finishes placing popups, whatever the rounding of their positions", () => {
+    for (let i = 0; i < 1500; i++) {
+      const t = 5040 + i * 3.37; // near the top edge and zoomed out, as on the stream: that is where the rounding shows
+      expect(shown([t, t, t], t + 0.007 * (i % 90), 0, -(i % 97) * 0.21, (i % 31) - 10, 0.7115384615384616).length).toBeGreaterThan(0);
+    }
   });
 });
 
