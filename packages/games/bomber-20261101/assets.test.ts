@@ -50,24 +50,109 @@ function scenario(n: number, chain: number): { prev: Ents; next: Ents } {
   return { prev, next };
 }
 
-const chainEmits = (fx: any) =>
-  fx.particles.emit.mock.calls.filter(([o]: any[]) => o.count === 12 && o.color === "#ffd54a" && o.life === 0.6 && o.size === 3);
-
 const fullFlash = (fills: number[][]) => fills.some((a) => a[0] === 0 && a[1] === 0 && a[2] === 800 && a[3] === 600);
 
-describe("chain KO effects", () => {
-  it("emits a chain burst when the killer has chain >= 2", () => {
-    const fx = mockFx(10);
-    const { prev, next } = scenario(1, 2);
-    onSnapshot(prev, next, fx);
-    expect(chainEmits(fx)).toHaveLength(1);
+/** Records every text with its place, font, fill and alpha. */
+function badgeCtx() {
+  const texts: { s: string; x: number; y: number; font: string; style: string; alpha: number }[] = [];
+  const ctx: any = new Proxy({} as Record<string, unknown>, {
+    get(t, prop) {
+      if (prop === "fillText") return (s: string, x: number, y: number) => {
+        texts.push({ s, x, y, font: String(t.font), style: String(t.fillStyle), alpha: Number(t.globalAlpha) });
+      };
+      if (prop === "measureText") return () => ({ width: 50 });
+      return () => undefined;
+    },
+  });
+  return { ctx, texts };
+}
+
+describe("chain badge", () => {
+  const later = () => ent("round", "round", { phase: "play", round: 2 });
+  /** Player "a" finishes chain number `seq` of `chain` bombs that started on cell (cx, cy). */
+  function finish(time: number, chain: number, cx: number, cy: number, seq = 1, round = roundEnt()) {
+    const a = (chainSeq: number) => ent("a", "player", { chainSeq, chain, bonus: 40, chainCx: cx, chainCy: cy }, 300, 300);
+    onSnapshot({ round: roundEnt(), a: a(seq - 1) }, { round, a: a(seq) }, mockFx(time));
+  }
+  /** The big numbers on screen at `time`. */
+  function badges(time: number) {
+    const c = badgeCtx();
+    drawOverlay(c.ctx, mockFx(time));
+    return c.texts.filter((t) => t.font.includes("32px"));
+  }
+
+  it("shows the count in white on the centre of the first bomb's cell for 3 s, without moving", () => {
+    finish(7000, 4, 6, 3);
+    const at = { s: "4", x: 6.5 * config.cell, y: 3.5 * config.cell, style: "#ffffff" };
+    expect(badges(7000)).toEqual([expect.objectContaining({ ...at, alpha: 1 })]);
+    expect(badges(7002.5)).toEqual([expect.objectContaining({ ...at, alpha: 1 })]);
+    const fading = badges(7002.9);
+    expect(fading).toEqual([expect.objectContaining(at)]);
+    expect(fading[0].alpha).toBeLessThan(0.5);
+    expect(badges(7003.1)).toHaveLength(0);
   });
 
-  it("emits no chain burst when the killer chain is 1", () => {
-    const fx = mockFx(20);
-    const { prev, next } = scenario(1, 1);
+  it("replaces the number of the same cell and restarts its time, and keeps other cells", () => {
+    finish(7100, 4, 6, 3);
+    finish(7102, 8, 6, 3, 2);
+    finish(7102, 2, 1, 1, 3);
+    expect(badges(7104).map((t) => t.s)).toEqual(["8", "2"]);
+    expect(badges(7105.1)).toHaveLength(0);
+  });
+
+  it("shows none without an origin, across a round reset, or when no chain finished", () => {
+    finish(7200, 4, -1, -1);
+    finish(7200, 4, 6, 3, 1, later());
+    const a = ent("a", "player", { chainSeq: 2, chain: 4, chainCx: 6, chainCy: 3 });
+    onSnapshot({ round: roundEnt(), a }, { round: roundEnt(), a }, mockFx(7200));
+    expect(badges(7200)).toHaveLength(0);
+  });
+
+  it("clears the numbers when the next round starts", () => {
+    finish(7300, 4, 6, 3);
+    expect(badges(7300)).toHaveLength(1);
+    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: later() }, mockFx(7301));
+    expect(badges(7301)).toHaveLength(0);
+  });
+});
+
+describe("removed chain visuals", () => {
+  it("draws no expanding ring around a fresh bomb and no crown", () => {
+    const styles: string[] = [];
+    const radii: number[] = [];
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(_t, prop) {
+        if (prop === "arc") return (_x: number, _y: number, r: number) => { radii.push(r); };
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+      set(t, prop, v) { t[String(prop)] = v; styles.push(String(v)); return true; },
+    });
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
+    drawEntity(ctx, ent("b", "bomb", { owner: "a", fuse: config.fuseTicks - 15, fuseMax: config.fuseTicks }), mockFx(1));
+    expect(styles).not.toContain("#ff7a1a");
+    expect(Math.max(...radii)).toBeLessThan(config.cell);
+    drawEntity(ctx, ent("a", "player", { crown: 75 }), mockFx(1));
+    expect(styles).not.toContain("#ffd23a");
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("chain KO effects", () => {
+  it("adds no gold sparkles, CHAIN KO! or chain-count popup to a chain knockout", () => {
+    const fx = mockFx(10);
+    const { prev, next } = scenario(1, 6);
+    Object.assign(prev.k.data, { chainSeq: 0, bonus: 60 });
+    Object.assign(next.k.data, { chainSeq: 1, bonus: 60, chainCx: 4, chainCy: 5 });
     onSnapshot(prev, next, fx);
-    expect(chainEmits(fx)).toHaveLength(0);
+    const emits: any[] = fx.particles.emit.mock.calls.map(([o]: any[]) => o);
+    expect(emits.map((o) => o.color)).toEqual([playerColor("v0")]); // only the victim's own burst
+    const texts = badgeCtx();
+    drawOverlay(texts.ctx, fx);
+    const all = texts.texts.map((t) => t.s);
+    expect(all).toContain("+1 player");
+    expect(all).toContain("6");
+    expect(all.join("|")).not.toMatch(/CHAIN KO|\d chain/);
   });
 
   it("flashes the whole screen briefly after 5 chained KOs in one snapshot", () => {
@@ -394,7 +479,8 @@ describe("chain torch on the players", () => {
     expect(plain.all).toContain("TORCH x2 · CHAIN 6");
     expect([plain.count(ORANGE), plain.count(GOLD)]).toEqual([40, 15]);
     expect(plain.sounds).toEqual([]);
-    expect(y(plain, "6 chain") - y(plain, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    expect(y(plain, "+1 KO") - y(plain, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    expect(plain.all).not.toContain("6 chain");
     const bounty = ko({ bountySeq: 1 }, 1150, "a");
     expect(y(bounty, "LEADER KO") - y(bounty, "TORCH x2")).toBeGreaterThanOrEqual(24);
     expect(bounty.sounds).toContain("powerup");
@@ -472,10 +558,11 @@ describe("bomb pips", () => {
     set: () => true,
   });
 
-  it("lifts the name above the pips, and higher over a crown", () => {
+  it("lifts the name above the pips, and higher over the multiplier ring", () => {
     const dy = (data: Record<string, unknown>) => nameStyle(ent("a", "player", data), "a", mockFx(1)).dy ?? 0;
     expect(dy({})).toBeLessThan(-2 * 4.2);
-    expect(dy({ crown: 75 })).toBeLessThan(dy({}) - 20);
+    expect(dy({ mult: 60 })).toBeLessThan(dy({}) - 10);
+    expect(dy({ crown: 75 })).toBe(dy({})); // the crown is gone, so is its room
     expect(dy({ dead: true })).toBe(-2);
   });
 
@@ -768,13 +855,13 @@ describe("chain leader", () => {
     expect(badge(0)).toBeUndefined();
   });
 
-  it("pops up the leader bounty when bountySeq rises, clear of the KO and chain popups", () => {
+  it("pops up the leader bounty when bountySeq rises, clear of the KO popup", () => {
     const from = { bountySeq: 0, ko: 0, chainSeq: 0, score: 0 };
     const hit = change(from, { bountySeq: 1, ko: 1, chainSeq: 1, chain: 2, score: 6 }, 3000, "a");
     const bounty = find(hit.texts, "+5 LEADER KO! x2")!;
     expect(bounty).toBeDefined();
     expect(find(hit.texts, "+1 KO")!.y - bounty.y).toBeGreaterThanOrEqual(24);
-    expect(find(hit.texts, "2 chain")!.y - bounty.y).toBeGreaterThanOrEqual(24);
+    expect(find(hit.texts, "2 chain")).toBeUndefined();
     expect(hit.sounds).toContain("powerup");
     const plain = change(from, { ...from, ko: 1, score: 1 }, 3010, "a");
     expect(find(plain.texts, "LEADER KO")).toBeUndefined();
@@ -1213,7 +1300,7 @@ describe("knockout streak", () => {
     expect(streak).toMatchObject({ s: "BLAST +1", style: TEXT });
     // Below the player and its pips; the others start above the player and rise, so none ever crosses it.
     expect(streak.y).toBeGreaterThanOrEqual(pips({ koRange: 1 })[0].y + 8.5 + 12);
-    for (const other of ["+1 KO", "3 chain", "LEADER KO", "TORCH x2"]) expect(streak.y - hit.find(other)!.y).toBeGreaterThanOrEqual(24);
+    for (const other of ["+1 KO", "LEADER KO", "TORCH x2"]) expect(streak.y - hit.find(other)!.y).toBeGreaterThanOrEqual(24);
     expect(change(from, to, 6005, roundEnt(), 100, 1).find("BLAST +1")!.y).toBe(streak.y);
     expect(change(from, { ...from, ko: 2, koRange: 2, range: 4 }, 6010).all).toContain("BLAST +2");
     expect(change(from, from, 6020).all).not.toContain("BLAST");

@@ -669,64 +669,50 @@ describe("knockouts", () => {
     });
   });
 
-  describe("crown", () => {
-    /** Players `ids` each drop a bomb in a row at y, left to right 2 cells apart from x=1; the first one fires. */
-    function chainRow(w: World, ids: string[], y: number): void {
-      ids.forEach((id, i) => put(w, id, 1 + 2 * i, y));
-      tick(w, Object.fromEntries(ids.map((id) => [id, bomb])));
-      ids.forEach((id, i) => put(w, id, 1 + 2 * i, 11)); // everyone out of the way
-      const ordered = bombs(w).sort((p, q) => p.data.cx - q.data.cx);
-      ordered[0].data.fuse = 1;
-      for (let i = 1; i < ordered.length; i++) ordered[i].data.fuse = 40;
-      tick(w);
-      expect(bombs(w).length).toBe(0);
-    }
-    const settle = (w: World) => tick(w, {}, config.blastTicks + 1);
-    // explodeBombs awards the crown, then the same step counts it down once.
-    const fresh = config.crownTicks - 1;
+  describe("chain origin", () => {
+    const origin = (w: World, id: string) => [pl(w, id).data.chainCx, pl(w, id).data.chainCy];
 
-    it("goes to a player finishing a chain of 1 or more", () => {
-      const w1 = arena({ a: [1, 1] });
-      chainRow(w1, ["a"], 1);
-      expect(pl(w1, "a").data.chain).toBe(1);
-      expect(pl(w1, "a").data.crown).toBe(fresh);
-      const w = arena({ a: [1, 1], b: [3, 1] });
-      chainRow(w, ["a", "b"], 1);
-      expect(pl(w, "a").data.chain).toBe(2);
-      expect(pl(w, "a").data.crown).toBe(fresh);
-      expect(pl(w, "b").data.crown).toBe(0);
+    it("is -1/-1 before any chain, then the cell of the single bomb that went off", () => {
+      const w = arena({ a: [5, 3] });
+      expect(origin(w, "a")).toEqual([-1, -1]);
+      tick(w, { a: bomb });
+      put(w, "a", 1, 9);
+      expect(origin(w, "a")).toEqual([-1, -1]); // laid, not gone off
+      bombs(w)[0].data.fuse = 1;
+      tick(w);
+      expect(origin(w, "a")).toEqual([5, 3]);
     });
 
-    it("moves to a longer chain by another player and is not stolen by a shorter one", () => {
-      const w = arena({ a: [1, 1], b: [3, 1], c: [1, 5], d: [3, 5], e: [5, 5] });
-      chainRow(w, ["a", "b"], 1);
-      expect(pl(w, "a").data.crown).toBe(fresh);
-      settle(w);
-      chainRow(w, ["c", "d", "e"], 5);
-      expect(pl(w, "c").data.chain).toBe(3);
-      expect(pl(w, "c").data.crown).toBe(fresh);
-      expect(pl(w, "a").data.crown).toBe(0);
-      settle(w);
-      const held = pl(w, "c").data.crown;
-      expect(held).toBeGreaterThan(0);
-      chainRow(w, ["a", "b"], 1); // shorter chain by another player
-      expect(pl(w, "a").data.chain).toBe(2);
-      expect(pl(w, "a").data.crown).toBe(0);
-      expect(pl(w, "c").data.crown).toBe(held - 2); // the two ticks of chainRow
+    it("is the first bomb's cell in a chain, not a later one, and only for the chain's starter", () => {
+      // a's bomb is the last one dropped and lies in the middle.
+      const w = arena({ b: [3, 1], c: [7, 1], a: [5, 1] });
+      tick(w, { a: bomb, b: bomb, c: bomb });
+      ["a", "b", "c"].forEach((id, i) => put(w, id, 1 + 2 * i, 11));
+      for (const b of bombs(w)) b.data.fuse = b.data.owner === "a" ? 1 : 40;
+      tick(w);
+      expect(pl(w, "a").data.chain).toBe(3);
+      expect(origin(w, "a")).toEqual([5, 1]);
+      expect([origin(w, "b"), origin(w, "c")]).toEqual([[-1, -1], [-1, -1]]);
     });
 
-    it("counts down by 1 per step and runs out after crownTicks steps", () => {
-      const w = arena({ a: [1, 1], b: [3, 1], z: [13, 11] });
-      chainRow(w, ["a", "b"], 1);
-      expect(pl(w, "a").data.crown).toBe(fresh);
+    it("moves with the next chain and is cleared by a new round", () => {
+      const w = arena({ a: [1, 1] });
+      for (const [cx, cy] of [[1, 1], [7, 5]]) {
+        put(w, "a", cx, cy);
+        tick(w, { a: bomb });
+        put(w, "a", 1, 9);
+        bombs(w)[0].data.fuse = 1;
+        tick(w, {}, config.blastTicks + 1);
+        expect(origin(w, "a")).toEqual([cx, cy]);
+      }
+      const round = rd(w).round;
+      rd(w).ticksLeft = 1;
       tick(w);
-      expect(pl(w, "a").data.crown).toBe(fresh - 1);
-      tick(w, {}, fresh - 2);
-      expect(pl(w, "a").data.crown).toBe(1);
+      expect(rd(w).phase).toBe("results");
+      rd(w).ticksLeft = 1;
       tick(w);
-      expect(pl(w, "a").data.crown).toBe(0);
-      tick(w);
-      expect(pl(w, "a").data.crown).toBe(0);
+      expect(rd(w).round).toBe(round + 1);
+      expect(origin(w, "a")).toEqual([-1, -1]);
     });
   });
 
@@ -1321,7 +1307,7 @@ describe("chain torch", () => {
     const gains = (lit: boolean) => {
       const w = arena({ a: [1, 1], b: [9, 9], c: [9, 7] });
       const d = pl(w, "a").data;
-      Object.assign(d, { chain: 5, bonus: 20, mult: 1000, torch: lit });
+      Object.assign(d, { chain: 5, chainCx: 3, chainCy: 7, bonus: 20, mult: 1000, torch: lit });
       return { w, d, first: hit(w, "b", "a") };
     };
     const plain = gains(false);
@@ -1330,7 +1316,7 @@ describe("chain torch", () => {
     expect(first).toBeCloseTo(plain.first * 2);
     expect(first).toBeCloseTo(2 * 1.2 * config.chainMultFactor); // the bonus from before the chain grew
     expect([d.chain, d.bonus, d.chainSeq, d.torch, d.torchKoSeq]).toEqual([10, 70, 1, false, 1]);
-    expect(d.crown).toBe(config.crownTicks);
+    expect([d.chainCx, d.chainCy]).toEqual([3, 7]);
     expect(d.lead).toBe(true);
     expect(hit(w, "c", "a")).toBeCloseTo(1.7 * config.chainMultFactor);
     expect([d.chain, d.torchKoSeq]).toEqual([10, 1]);
@@ -1354,15 +1340,16 @@ describe("chain torch", () => {
     expect([d.ko, d.chain, d.torchKoSeq]).toEqual([2, 1, 1]);
   });
 
-  it("the leader bounty is not doubled, and the crown ignores the chain the leader just lost", () => {
+  it("the leader bounty is not doubled, and the lead passes to the torch holder", () => {
     const w = arena({ a: [1, 1], b: [9, 9] });
     const d = pl(w, "a").data;
     Object.assign(d, { chain: 1, torch: true });
-    pl(w, "b").data.chain = 9;
+    Object.assign(pl(w, "b").data, { chain: 9, chainCx: 7, chainCy: 3 });
     tick(w);
     expect(pl(w, "b").data.lead).toBe(true);
     expect(hit(w, "b", "a")).toBe(2 + config.leaderBountyPoints);
-    expect([d.chain, d.crown, d.lead]).toEqual([2, config.crownTicks, true]);
+    expect([d.chain, d.lead]).toEqual([2, true]);
+    expect([pl(w, "b").data.chain, pl(w, "b").data.chainCx, pl(w, "b").data.chainCy]).toEqual([0, -1, -1]);
   });
 
   it("a shove into the sea uses it: the chain doubles, then grows by one", () => {
@@ -1631,23 +1618,21 @@ describe("shockwave", () => {
     const v = pl(w, "v").data, a = pl(w, "a").data;
     expect([v.dead, v.drowned, v.deaths, v.killer, v.shoved]).toEqual([true, true, 1, "a", 0]);
     expect([a.ko, a.score, a.chain, a.chainSeq]).toEqual([1, 1, 2, 2]); // one for the blast, one for the drowning
-    expect(a.crown).toBe(config.crownTicks - 1);
+    expect([a.chainCx, a.chainCy]).toEqual([5, 5]); // still the bomb's cell
   });
 
-  it("a drowning lifts a chain of 2 to 3: multiplier and crown follow, all for the chain's starter", () => {
-    const w = arena({ a: [3, 5], b: [5, 5], c: [11, 11], v: [8, 5] });
+  it("a drowning lifts a chain of 2 to 3: the multiplier follows and the origin stays, all for the chain's starter", () => {
+    const w = arena({ a: [3, 5], b: [5, 5], v: [8, 5] });
     tick(w, { a: bomb, b: bomb });
     put(w, "a", 9, 9);
     put(w, "b", 11, 9);
     setTile(w, 9, 5, WATER);
-    pl(w, "c").data.chain = 3;
-    pl(w, "c").data.crown = 50;
     bombs(w).find((x) => x.data.owner === "a")!.data.fuse = 1;
     tick(w); // b's bomb does the shoving
     const a = pl(w, "a").data;
     expect(pl(w, "v").data.drowned).toBe(true);
-    expect([a.ko, a.chain, a.mult, a.crown]).toEqual([1, 3, config.chainMultTicks - 1, config.crownTicks - 1]);
-    expect(pl(w, "c").data.crown).toBe(0);
+    expect([a.ko, a.chain, a.mult]).toEqual([1, 3, config.chainMultTicks - 1]);
+    expect([a.chainCx, a.chainCy]).toEqual([3, 5]);
     expect([pl(w, "b").data.ko, pl(w, "b").data.chainSeq]).toEqual([0, 0]);
   });
 
@@ -2036,16 +2021,17 @@ describe("revenge bomb", () => {
     expect([data(w, "v").dead, data(w, "v").killer, data(w, "g").ko]).toEqual([true, "g", 1]);
   });
 
-  it("leaves chain, crown, lead, torches, extra bomb and bomb limit alone", () => {
+  it("leaves chain, chain origin, lead, torches, extra bomb and bomb limit alone", () => {
     const w = haunted();
     data(w, "k").chain = 4;
-    data(w, "k").chainSeq = 2;
+    Object.assign(data(w, "k"), { chainSeq: 2, chainCx: 3, chainCy: 7 });
     tick(w, { g: bomb });
     const { bonus, mult } = data(w, "k");
     tick(w, {}, config.revengeFuseTicks);
     expect(blasts(w).length).toBe(1);
     const k = data(w, "k");
-    expect([k.chain, k.chainSeq, k.bonus, k.mult, k.crown, k.lead]).toEqual([4, 2, bonus, mult, 0, true]);
+    expect([k.chain, k.chainSeq, k.bonus, k.mult, k.lead]).toEqual([4, 2, bonus, mult, true]);
+    expect([k.chainCx, k.chainCy]).toEqual([3, 7]);
     expect([data(w, "g").chain, data(w, "g").chainSeq, data(w, "g").extraIn]).toEqual([0, 0, 0]);
     expect(bodies<PickupData>(w, "pickup").filter((p) => p.data.type === TORCH_PICKUP).length).toBe(0);
 

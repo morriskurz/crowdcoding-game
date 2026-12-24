@@ -41,6 +41,7 @@ const TRAIL_GAP = 3; // px between a sliding bomb and its speed streaks
 const TRAIL_LEN = 28; // px, the middle streak at its longest
 const GUIDE_ALPHA = 0.32; // the local player's "a bomb would slide here" marks
 const DUST_COLOR = "#d5d9e0"; // puff where a sliding bomb is stopped
+const BADGE_FADE_SECS = 0.4; // the chain number is solid until this long before it goes
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -61,7 +62,8 @@ const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pi
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null;
 let flashStart = -Infinity;
-const chainHits: Array<{ killer: string; t: number }> = [];
+const chainHits: Array<{ killer: string; t: number }> = []; // recent chain knockouts: 5 within a second flash the screen
+const chainBadges = new Map<string, { x: number; y: number; n: number; t0: number }>(); // by origin cell: a longer chain from there replaces its number
 let latestAt = 0; // fx.time of the last snapshot
 const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
@@ -445,9 +447,8 @@ function drawSlideGuide(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
   ctx.restore();
 }
 
-/** Space kept free above the head for whatever sits there now (crown, rings); pips and name stack on top of it. */
+/** Space kept free above the head for whatever sits there now (rings); pips and name stack on top of it. */
 function headroom(d: Record<string, unknown>): number {
-  if (num(d.crown, 0) > 0) return 28;
   if (num(d.mult, 0) > 0) return 16;
   if (d.lead === true) return 12;
   if (num(d.boost, 0) > 0 || num(d.bonus, 0) > 0) return 9;
@@ -958,40 +959,6 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.arc(e.x + ex + lx, e.y - 2 + ly, 2.2, 0, Math.PI * 2);
     ctx.fill();
   }
-  if (num(d.crown, 0) > 0) {
-    const bob = Math.sin(fx.time * 4 + e.x) * 2;
-    const crownY = e.y - r - 2 + bob;
-    ctx.globalAlpha = clamp(num(d.crown, 0) / 15, 0, 1);
-    drawGlow(ctx, e.x, crownY, 21, "#ffd23a", 0.5);
-    ctx.fillStyle = "#ffd23a";
-    ctx.strokeStyle = "#b8860b";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(e.x - 16.5, crownY - 6);
-    ctx.lineTo(e.x - 16.5, crownY - 13.5);
-    ctx.lineTo(e.x - 8.25, crownY - 6);
-    ctx.lineTo(e.x, crownY - 21);
-    ctx.lineTo(e.x + 8.25, crownY - 6);
-    ctx.lineTo(e.x + 16.5, crownY - 13.5);
-    ctx.lineTo(e.x + 16.5, crownY - 6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = "#ffd23a";
-    ctx.fillRect(e.x - 16.5, crownY - 6, 33, 6);
-    ctx.strokeRect(e.x - 16.5, crownY - 6, 33, 6);
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(e.x - 16.5, crownY - 13.5, 2.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(e.x + 16.5, crownY - 13.5, 2.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#e0245e";
-    ctx.beginPath();
-    ctx.arc(e.x, crownY - 21, 2.7, 0, Math.PI * 2);
-    ctx.fill();
-  }
   const hunt = num(d.hunt, 0);
   if (hunt > 0) drawHuntBadge(ctx, e, hunt, fx);
   if (d.torch === true) drawHeldTorch(ctx, e, fx);
@@ -1043,26 +1010,6 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const s = 1 + 0.08 * Math.sin(fx.time * rate) + (1 - left) * 0.08;
   const r = e.r * s;
   const late = left < 1 / 3;
-  ctx.save();
-  {
-    const age = fuseMax - num(d.fuse, fuseMax);
-    if (age >= 0 && age <= 30) {
-      const t = age / 30;
-      const R = t * 3 * C;
-      const alpha = 1 - t;
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = 'rgba(255,122,26,' + (alpha * 0.12) + ')';
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, R, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ff7a1a';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, R, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
   drawBombSlide(ctx, e, d, fx.time);
   if (late) drawGlow(ctx, e.x, e.y, r * 2.4, "#ff3b1f", 0.35 + 0.35 * pulse(fx.time, 0.2));
   ctx.save();
@@ -1351,6 +1298,15 @@ function popup(x: number, y: number, text: string, color: string, fx: Fx, life =
   if (popups.length > 40) popups.shift();
 }
 
+/** The bomb count of a finished chain, on the cell of its first bomb. */
+function chainBadge(cx: number, cy: number, n: number, fx: Fx): void {
+  if (cx < 0 || cy < 0) return; // no origin
+  const key = `${cx},${cy}`;
+  chainBadges.delete(key); // so the replacement is the newest again
+  chainBadges.set(key, { x: centre(cx), y: centre(cy), n, t0: fx.time });
+  if (chainBadges.size > 40) for (const oldest of chainBadges.keys()) { chainBadges.delete(oldest); break; }
+}
+
 function nearMe(next: Readonly<Ents>, x: number, y: number, fx: Fx): number {
   const me = fx.me ? next[fx.me] : undefined;
   if (!me) return 0.6;
@@ -1388,7 +1344,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (wEnt) fx.particles.emit({ x: wEnt.x, y: wEnt.y, count: 70, color: "#ffd54a", speed: 240, life: 1.3, size: 3, drag: 2 });
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; flashStart = -Infinity; chainHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { popups.length = 0; chainBadges.clear(); flashStart = -Infinity; chainHits.length = 0; }
 
   // Broken bricks: debris where a block turned into floor.
   const t0 = tilesOf(prev["round"]), t1 = tilesOf(next["round"]);
@@ -1503,16 +1459,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         popup(p.x, p.y - 18, "KO!", "#ff6b6b", fx);
       }
       const killerEnt = killer ? next[killer] : undefined;
-      if (killerEnt && num(dataOf(killerEnt).bonus, 0) > 0) {
-        const links = Math.max(0, num(dataOf(killerEnt).chain, 0) - 3);
-        for (let k = 0; k < links; k++) {
-          fx.particles.emit({ x: p.x, y: p.y, count: 18, color: "#ffd54a", speed: 200 + k * 15, life: 0.8, size: 3, drag: 2 });
-        }
-      }
       if (killer && killerEnt && num(dataOf(killerEnt).chain, 0) >= 2) {
-        fx.particles.emit({ x: p.x, y: p.y, count: 12, color: "#ffd54a", speed: 150, life: 0.6, size: 3, drag: 2 });
-        fx.particles.emit({ x: p.x, y: p.y, count: 8, color: "#ffd54a", speed: 260, life: 0.6, size: 2, drag: 2 });
-        popup(p.x, p.y - (splash ? 90 : 40), "CHAIN KO!", "#ffd54a", fx, 1, 18, true);
         chainHits.push({ killer, t: fx.time });
         for (let i = chainHits.length - 1; i >= 0; i--) {
           if (fx.time - chainHits[i].t > 1) chainHits.splice(i, 1);
@@ -1547,12 +1494,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       if (cells > 0) popup(p.x, streakPopupY(p, b), `BLAST +${cells}`, STREAK_TEXT, fx, 2, 24, true, true);
       else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, streakPopupY(p, b), "MAX BLAST", STREAK_TEXT, fx, 2, 24, true, true);
     }
-    if (num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
-      const bonus = num(b.bonus, 0);
-      popup(p.x, p.y - 34, bonus > 0 ? `${num(b.chain, 0)} chain +${bonus}%` : `${num(b.chain, 0)} chain`, playerColor(p.id), fx, 3, 22, true);
+    if (pr.round === nr.round && num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
+      chainBadge(num(b.chainCx, -1), num(b.chainCy, -1), num(b.chain, 0), fx);
     }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
-    // Above the "+N KO" and chain popups of the same moment; all of them rise at the same speed.
+    // Above the "+N KO" popup of the same moment; both rise at the same speed.
     const bounty = num(b.bountySeq, 0) > num(a.bountySeq, 0);
     if (bounty) {
       popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true);
@@ -1645,6 +1591,26 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, top: boolean): void {
   }
 }
 
+/** Chain numbers: plain white, still, solid until they fade at the end. */
+function drawChainBadges(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  ctx.font = `bold ${config.chainBadgePx}px system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.fillStyle = "#ffffff";
+  for (const [key, b] of chainBadges) {
+    const left = config.chainBadgeSecs - (fx.time - b.t0);
+    if (left <= 0) { chainBadges.delete(key); continue; }
+    const s = fx.camera.worldToScreen(b.x, b.y);
+    ctx.globalAlpha = clamp(left / BADGE_FADE_SECS, 0, 1);
+    ctx.strokeText(String(b.n), s.x, s.y);
+    ctx.fillText(String(b.n), s.x, s.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = fx.camera.viewW;
   const H = fx.camera.viewH;
@@ -1687,6 +1653,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
   ghostMarks.length = 0;
   drawPopups(ctx, fx, true);
+  drawChainBadges(ctx, fx);
   ctx.globalAlpha = 1;
 
   // Timer + own knockouts: top centre (below the host's status line on narrow screens).
