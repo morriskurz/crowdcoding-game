@@ -26,6 +26,9 @@
 // Spilled bombs: the bombs a knocked-out player holds but has not placed fall onto their cell, then onto free cells next
 // to it, and blast 0.25 s later at full range; only their own fuse sets them off. Each one, and every bomb it sets off,
 // adds 1 to the chain of whoever scored the knockout. The victim keeps their bomb count; the drowned spill nothing.
+// Shield: a broken brick may leave one (20%); uncollected it is gone after 10 s. A player holds at most one, and it takes
+// the next blast for them, whoever's it is: no knockout, only the shield is lost. The sea drowns its carrier all the
+// same. A knockout or a new round takes an unused shield away.
 //
 // Fuse pressure: from 90 s into a round every normal bomb has a 2 s fuse; every 20 s after that all blasts reach a
 // cell further and fuses lose another 0.25 s (at least 0.5 s stay). Bombs already lying follow; revenge bombs do not.
@@ -55,7 +58,7 @@ export interface PlayerData {
   deaths: number; // times knocked out this round
   dead: boolean; // ghost waiting to respawn
   respawn: number; // ticks until respawn while dead
-  protect: number; // ticks of spawn protection left (blasts do not hurt)
+  protect: number; // ticks of protection left after a (re)spawn or an absorbed blast (blasts do not hurt)
   range: number; // blast arm length in cells
   koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // bombs held: live bombs allowed at once
@@ -77,6 +80,8 @@ export interface PlayerData {
   steal: number; // chain length stolen the last time (0 = never)
   unhitSeq: number; // increments each time this player earns the un-hit bonus (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
+  shield: boolean; // holds a shield: the next blast takes it instead of knocking the player out
+  shieldSeq: number; // increments each time a shield absorbs a blast (client effect trigger)
   drowned: boolean; // the last knockout was the sea (sinking ring or shove), not a blast (cleared on respawn)
   shoved: number; // ticks left of the push effect after a shockwave moved this player (0 = none)
   revenge: number; // ticks left in which this ghost may place its revenge bomb (0 = none or used)
@@ -107,6 +112,9 @@ export const PICKUP_TYPES: PickupType[] = [
 
 /** Appears on the round timer (RoundData.speedIn). Not in PICKUP_TYPES, so bricks never drop it. */
 export const SPEED_PICKUP = "speed";
+
+/** Dropped by bricks with its own chance (shieldChance). Not in PICKUP_TYPES: it expires, and a carrier leaves it lying. */
+export const SHIELD_PICKUP = "shield";
 
 export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config.fuseTicks, rangeBonus: 0 }];
 
@@ -155,6 +163,7 @@ export interface PickupData {
   type: string;
   cx: number;
   cy: number;
+  ttl?: number; // shields only: ticks until it disappears
 }
 
 export interface RoundData {
@@ -545,6 +554,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.leadTicks = 0;
     d.hunt = 0;
     d.boost = 0;
+    d.shield = false;
     d.fx = 0;
     d.fy = 1;
     placePlayer(w, r.data, p);
@@ -758,12 +768,18 @@ function tickExtraBombs(w: World): void {
   }
 }
 
+/** Counts down the pickups that expire (shields) and removes those at 0. */
+function agePickups(w: World): void {
+  for (const k of bodies<PickupData>(w, "pickup")) if (k.data.ttl !== undefined && --k.data.ttl <= 0) despawn(w, k.id);
+}
+
+/** Turns a block into floor. One roll decides its drop: a shield, a pickup from PICKUP_TYPES, or nothing. */
 function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
   setTile(r, idx(cx, cy), ".");
-  if (PICKUP_TYPES.length && random(w) < config.pickupChance) {
-    const t = pickWeighted(w, PICKUP_TYPES);
-    spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data: { type: t.name, cx, cy } });
-  }
+  const drop = (data: PickupData) => spawn<PickupData>(w, { kind: "pickup", x: centre(cx), y: centre(cy), r: C * 0.3, data });
+  const roll = random(w);
+  if (roll < config.shieldChance) drop({ type: SHIELD_PICKUP, cx, cy, ttl: config.shieldTicks });
+  else if (PICKUP_TYPES.length && roll < config.shieldChance + config.pickupChance) drop({ type: pickWeighted(w, PICKUP_TYPES).name, cx, cy });
 }
 
 /** Records a finished (or extended) chain of n bombs on its owner. */
@@ -962,6 +978,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   d.deaths++;
   // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
   d.boost = 0;
+  d.shield = false; // still held when the sea took them
   d.shoved = 0;
   d.range -= d.koRange;
   d.koRange = 0;
@@ -1021,7 +1038,7 @@ function tickSink(w: World, r: RoundData): void {
 
 const BOT_CAUTION_TICKS = 20; // bots do not cross a bomb's line once its fuse is this short
 const BOT_SETTLE_TICKS = 15; // bots do not bomb in their first second after a spawn
-const BOT_PICKUP_CELLS = 8; // bots go for a speed pickup this many steps away
+const BOT_PICKUP_CELLS = 8; // bots go for a speed pickup or shield up to this many steps away
 const BOT_AWAY_TICKS = 45; // ... and do not walk back onto their spawn cell for 3 s
 
 function hash(...n: number[]): number {
@@ -1211,9 +1228,9 @@ function botInput(w: World, id: string, n: number): Input {
     }
     if (open.length) return steer(me, open[hash(n, me.data.home, r.round) % open.length], false);
   }
-  // A speed pickup close by comes before bombing. The path keeps off every bomb's line: on one the bot would turn
+  // A speed pickup, or a shield while the bot has none, close by comes before bombing. The path keeps off every bomb's line: on one the bot would turn
   // back to flee and never arrive.
-  const wanted = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP);
+  const wanted = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP || (k.data.type === SHIELD_PICKUP && !me.data.shield));
   if (wanted.length) {
     const { dist, prev } = bfs(start, (i) => walkable(i) && !danger.has(i));
     let goal = -1;
@@ -1280,7 +1297,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, stealSeq: 0, steal: 0, unhitSeq: 0, score: 0, boost: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, chainSeq: 0, lead: false, leadTicks: 0, hunt: 0, bountySeq: 0, stealSeq: 0, steal: 0, unhitSeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1302,6 +1319,7 @@ export const rules: GameRules = {
       return;
     }
     ageBlasts(w);
+    agePickups(w); // before explodeBombs: a shield lies there for exactly shieldTicks ticks after its brick broke
     // Before explodeBombs: a countdown set by a blast this tick first counts down next tick, so the player
     // holds the extra bomb exactly extraBombTicks ticks after the blast.
     tickExtraBombs(w);
@@ -1339,7 +1357,10 @@ export const rules: GameRules = {
       const cx = cellOf(p.x), cy = cellOf(p.y);
       for (const k of bodies<PickupData>(w, "pickup")) {
         if (k.data.cx !== cx || k.data.cy !== cy) continue;
-        if (k.data.type === SPEED_PICKUP) d.boost = config.speedBoostTicks;
+        if (k.data.type === SHIELD_PICKUP) {
+          if (d.shield) continue; // one at a time: it stays for others
+          d.shield = true;
+        } else if (k.data.type === SPEED_PICKUP) d.boost = config.speedBoostTicks;
         else PICKUP_TYPES.find((t) => t.name === k.data.type)?.apply(d);
         despawn(w, k.id);
       }
@@ -1348,7 +1369,12 @@ export const rules: GameRules = {
     for (const p of players) {
       if (p.data.dead || p.data.protect > 0) continue;
       const b = blastAt(w, cellOf(p.x), cellOf(p.y));
-      if (b) knockOut(w, r, p, b.data.owner);
+      if (!b) continue;
+      if (p.data.shield) {
+        p.data.shield = false;
+        p.data.shieldSeq++;
+        p.data.protect = config.shieldGraceTicks; // outlasts this blast
+      } else knockOut(w, r, p, b.data.owner);
     }
     tickLeader(w); // after every knockout of this tick
     tickSpeedPickup(w, r);
