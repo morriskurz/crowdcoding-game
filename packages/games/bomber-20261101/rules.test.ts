@@ -1806,14 +1806,15 @@ describe("revenge bomb", () => {
       expect(ghost(w)).toEqual(idle);
     });
 
-    it("chase a standing rival over the bricks, bomb and burn them", () => {
+    it("chase a standing rival over the bricks and bomb the first cell next to them", () => {
       const w = haunted();
       setTile(w, 7, 7, "b");
-      for (let t = 0; t < config.revengeWindowTicks && !data(w, "v").dead; t++) tick(w, { g: ghost(w) });
-      expect([data(w, "g").revengeSeq, data(w, "v").dead, data(w, "v").killer]).toEqual([1, true, "k"]);
+      for (let t = 0; t < config.revengeWindowTicks && !data(w, "g").revengeSeq; t++) tick(w, { g: ghost(w) });
+      const b = bombs(w)[0].data;
+      expect([b.type, b.rootOwner, Math.abs(b.cx - 9) + Math.abs(b.cy - 9)]).toEqual([REVENGE_BOMB, "k", 1]);
     });
 
-    it("press on a shared floor cell only, and release a held button first", () => {
+    it("press on a free floor cell only, and release a held button first", () => {
       const w = haunted();
       put(w, "v", 5, 5);
       expect(ghost(w).action).toBe(true);
@@ -1826,33 +1827,52 @@ describe("revenge bomb", () => {
       }
       setTile(w, 5, 5, ".");
       due(w, "k", 5, 5, 40);
-      expect(ghost(w).action).toBe(false);
+      expect(ghost(w)).toMatchObject({ action: false });
+      expect(ghost(w)).not.toEqual(idle); // off to a free cell next to the rival
     });
 
-    it("wait out a rival who can walk away, but not one whose exits are shut or burn", () => {
-      const w = haunted();
-      put(w, "v", 5, 5);
-      pl(w, "v").vx = config.moveSpeed; // on the move
-      expect(ghost(w).action).toBe(false);
-      for (const [cx, cy] of [[4, 5], [5, 4], [5, 6]]) setTile(w, cx, cy, "b");
-      expect(ghost(w).action).toBe(false); // (6,5) is open
-      due(w, "k", 7, 5, 6); // its line covers the exit too soon to get through
-      expect(ghost(w).action).toBe(true);
-      bombs(w)[0].data.fuse = 40;
-      expect(ghost(w).action).toBe(false);
-      setTile(w, 6, 5, "b");
-      expect(ghost(w).action).toBe(true);
-    });
-
-    it("use the bomb up near the end of the window, also next to the rival", () => {
+    it("press at once next to a rival who walks, but not further away or for a protected one", () => {
       const w = haunted();
       put(w, "v", 6, 5);
-      pl(w, "v").vx = config.moveSpeed;
-      expect(ghost(w).action).toBe(false);
-      data(w, "g").revenge = 5;
+      pl(w, "v").vx = config.moveSpeed; // on the move, with open exits
+      expect(data(w, "g").revenge).toBe(config.revengeWindowTicks);
       expect(ghost(w).action).toBe(true);
-      put(w, "v", 9, 5);
+      data(w, "v").protect = 9;
       expect(ghost(w).action).toBe(false);
+      data(w, "v").protect = 0;
+      put(w, "v", 7, 5);
+      expect(ghost(w).action).toBe(false);
+    });
+
+    it("hold the bomb while a blast covers the cell, and drop it on the first tick after", () => {
+      const w = arena({ k: [1, 1], g: [5, 5], v: [5, 6] });
+      noSink(w);
+      const p = pl(w, "g");
+      const b = spawn<BlastData>(w, { kind: "blast", x: p.x, y: p.y, r: 1, data: { owner: "k", ticksLeft: 4, cx: 5, cy: 5, up: 0, down: 0, left: 0, right: 0 } });
+      for (const [cx, cy] of [[4, 6], [6, 6], [5, 7]]) setTile(w, cx, cy, "#");
+      due(w, "k", 5, 6, 90); // the rival stands on a bomb: the ghost's own cell is the only one left
+      tick(w);
+      expect(p.data.dead).toBe(true);
+      while (b.data.ticksLeft > 1) { // in its last tick it is gone before the bomb lands
+        expect(ghost(w).action).toBe(false);
+        tick(w, { g: ghost(w) });
+        expect(p.data.revengeSeq).toBe(0);
+      }
+      expect(ghost(w).action).toBe(true);
+      tick(w, { g: ghost(w) });
+      expect(get(w, b.id)).toBeUndefined();
+      tick(w); // still there a tick later: no blast set it off
+      expect(bombs(w).filter((x) => x.data.type === REVENGE_BOMB).map((x) => [x.data.cx, x.data.cy])).toEqual([[5, 5]]);
+    });
+
+    it("lose one tick only to a button held through the knockout", () => {
+      const w = haunted();
+      put(w, "v", 5, 6);
+      data(w, "g").held = true;
+      tick(w, { g: ghost(w) });
+      expect(data(w, "g").revengeSeq).toBe(0);
+      tick(w, { g: ghost(w) });
+      expect(data(w, "g").revengeSeq).toBe(1);
     });
   });
 });

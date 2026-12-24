@@ -21,7 +21,7 @@
 // Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
 // chain length, torch, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
-// Bots do it too: their ghosts chase the nearest rival and bomb one who stands still or cannot get out in time.
+// Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, any other char a block from BLOCK_TYPES.
@@ -834,35 +834,12 @@ function steer(me: Entity<PlayerData>, cell: number, action: boolean): Input {
   return { dx: Math.abs(ddx) > near ? Math.sign(ddx) : 0, dy: Math.abs(ddy) > near ? Math.sign(ddy) : 0, action };
 }
 
-const BOT_LAST_CHANCE_TICKS = 10; // a ghost bot with this little of its window left settles for a poor spot
 const BOT_KILLER_DETOUR = 1.5 * C; // px a ghost bot goes further for a rival other than its killer (who scores nothing)
 
-/** Whether a player cannot walk off their cell before a revenge bomb placed there now goes off. */
-function trapped(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): boolean {
-  const cx = cellOf(p.x), cy = cellOf(p.y);
-  const offX = p.x - centre(cx), offY = p.y - centre(cy);
-  const speed = speedOf(p.data);
-  for (const [dx, dy] of DIRS) {
-    const x = cx + dx, y = cy + dy, i = idx(x, y);
-    if (tileAt(r, x, y) !== "." || bombs.has(i)) continue;
-    // Line up with the exit, then walk to the cell's edge.
-    const walk = Math.ceil((dx ? Math.abs(offY) + C / 2 - dx * offX : Math.abs(offX) + C / 2 - dy * offY) / speed);
-    let from = Infinity, until = 0; // ticks from now between which the exit burns
-    for (const b of bodies<BlastData>(w, "blast")) {
-      if (blastCovers(b.data, x, y)) { from = 0; until = Math.max(until, b.data.ticksLeft); }
-    }
-    for (const b of bombs.values()) {
-      if (!crossCells(r, b.data.cx, b.data.cy, b.data.range).includes(i)) continue;
-      from = Math.min(from, b.data.fuse);
-      until = Math.max(until, b.data.fuse + config.blastTicks);
-    }
-    const before = walk + Math.ceil(C / speed) <= from; // through the exit before it burns
-    if (walk < config.revengeFuseTicks && (before || until + walk < config.revengeFuseTicks)) return false;
-  }
-  return true;
-}
-
-/** A ghost bot: chase the nearest rival and drop the revenge bomb on them; without a rival drift to the middle. */
+/**
+ * A ghost bot: chase the nearest rival and drop the revenge bomb on the first free cell with a rival on or next to
+ * it; without a rival drift to the middle. Burning cells are out: a bomb there goes off at once in that blast.
+ */
 function ghostBotInput(w: World, r: RoundData, me: Entity<PlayerData>): Input {
   const toward = (x: number, y: number, action: boolean): Input => {
     const axis = (d: number) => (Math.abs(d) > config.ghostSpeed / 2 ? Math.sign(d) : 0); // no jitter around the goal
@@ -870,21 +847,38 @@ function ghostBotInput(w: World, r: RoundData, me: Entity<PlayerData>): Input {
   };
   let target: Entity<PlayerData> | undefined;
   let best = Infinity;
-  for (const p of bodies<PlayerData>(w, "player")) {
-    if (p.id === me.id || p.data.dead || p.data.protect > 0) continue;
+  const rivals = bodies<PlayerData>(w, "player").filter((p) => p.id !== me.id && !p.data.dead && p.data.protect <= 0);
+  for (const p of rivals) {
     const d = Math.hypot(p.x - me.x, p.y - me.y) + (p.id === me.data.killer ? BOT_KILLER_DETOUR : 0);
     if (d < best) { best = d; target = p; }
   }
   if (!target) return toward(ARENA.w / 2, ARENA.h / 2, false);
   const bombs = bombMap(w);
-  // The bomb lands where the ghost is after this tick's move.
-  const go = toward(target.x, target.y, false);
-  const cx = cellOf(me.x + go.dx * config.ghostSpeed), cy = cellOf(me.y + go.dy * config.ghostSpeed);
-  if (me.data.held || tileAt(r, cx, cy) !== "." || bombs.has(idx(cx, cy))) return go;
-  const away = Math.abs(cellOf(target.x) - cx) + Math.abs(cellOf(target.y) - cy);
-  const still = target.vx === 0 && target.vy === 0;
-  const drop = away === 0 ? still || me.data.revenge <= BOT_LAST_CHANCE_TICKS || trapped(w, r, bombs, target) : away === 1 && me.data.revenge <= BOT_LAST_CHANCE_TICKS;
-  return { ...go, action: drop };
+  // Cells on fire when the bomb would land: a blast in its last tick is gone by then, a bomb on its last tick is not.
+  const fire = new Set<number>();
+  for (const b of bodies<BlastData>(w, "blast")) if (b.data.ticksLeft > 1) for (const i of blastCells(b.data)) fire.add(i);
+  for (const b of bombs.values()) if (b.data.fuse <= 1) for (const i of crossCells(r, b.data.cx, b.data.cy, b.data.range)) fire.add(i);
+  const free = (cx: number, cy: number) => tileAt(r, cx, cy) === "." && !bombs.has(idx(cx, cy)) && !fire.has(idx(cx, cy));
+  // Head for the nearest free cell on or next to the rival: their own may hold a bomb.
+  const tx = cellOf(target.x), ty = cellOf(target.y);
+  let goal = { x: target.x, y: target.y };
+  let nearest = Infinity;
+  for (const [dx, dy] of [[0, 0], ...DIRS]) {
+    if (!free(tx + dx, ty + dy)) continue;
+    const x = centre(tx + dx), y = centre(ty + dy);
+    const d = Math.hypot(x - me.x, y - me.y);
+    if (d < nearest) { nearest = d; goal = { x, y }; }
+  }
+  const go = toward(goal.x, goal.y, false);
+  if (me.data.held) return go; // let go for a tick: a bomb needs a fresh press
+  // The bomb lands where the ghost is after this tick's move; if that cell is no good, stay on this one.
+  for (const move of [go, { dx: 0, dy: 0 }]) {
+    const cx = cellOf(me.x + move.dx * config.ghostSpeed), cy = cellOf(me.y + move.dy * config.ghostSpeed);
+    if (free(cx, cy) && rivals.some((p) => Math.abs(cellOf(p.x) - cx) + Math.abs(cellOf(p.y) - cy) <= 1)) {
+      return { dx: move.dx, dy: move.dy, action: true };
+    }
+  }
+  return go;
 }
 
 /** Bot: flee danger, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
