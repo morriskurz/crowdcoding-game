@@ -1,7 +1,7 @@
 import { clamp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -37,6 +37,10 @@ const REVENGE_RING_GAP_LEAD = 14;
 const REVENGE_ICON_R = 12; // the bomb over the head of a ghost that still has one
 const REVENGE_FUSE_H = 15; // its fuse and spark reach this far above the body
 const REVENGE_SPARK = "#ffd21f";
+const SPILL_RING_COLOR = "#ff4a1a"; // the closing warning ring around a spilled bomb
+const SPILL_HOT = "#ff2a12"; // the rim of its body on a flash
+const SPILL_RING_R = C * 0.95; // px, the ring on a full fuse
+const SPILL_FLASHES = 14; // per second
 const TRAIL_GAP = 3; // px between a sliding bomb and its speed streaks
 const TRAIL_LEN = 28; // px, the middle streak at its longest
 const GUIDE_ALPHA = 0.32; // the local player's "a bomb would slide here" marks
@@ -1242,6 +1246,50 @@ function drawRevengeBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void
   ctx.restore();
 }
 
+/** Size of a spilled bomb, in bomb radii: swells as the fuse runs out. */
+export function spillScale(fuse: number, fuseMax: number): number {
+  return 1.3 - 0.15 * clamp(fuse / Math.max(1, fuseMax), 0, 1);
+}
+
+/** Radius (px) of the warning ring around a spilled bomb of radius `r`: closes onto the swollen bomb at fuse 0. */
+export function spillRing(fuse: number, fuseMax: number, r: number = C * 0.38): number {
+  const end = r * spillScale(0, fuseMax);
+  return end + (SPILL_RING_R - end) * clamp(fuse / Math.max(1, fuseMax), 0, 1);
+}
+
+/** A bomb a knocked-out player spilled: in their colour with a white rim, flashing hot, inside a closing ring. */
+function drawSpillBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const d = dataOf(e);
+  const fuseMax = Math.max(1, num(d.fuseMax, config.spillFuseTicks));
+  const fuse = num(d.fuse, fuseMax);
+  const r = e.r * spillScale(fuse, fuseMax);
+  const owner = str(d.owner, "");
+  const hot = (fx.time * SPILL_FLASHES) % 1 >= 0.5;
+  drawGlow(ctx, e.x, e.y, r * 2.2, SPILL_RING_COLOR, hot ? 0.8 : 0.45);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, spillRing(fuse, fuseMax, e.r), 0, Math.PI * 2);
+  ctx.strokeStyle = SPILL_RING_COLOR;
+  ctx.lineWidth = 5;
+  ctx.stroke();
+  if (hot) {
+    const g = ctx.createRadialGradient(e.x, e.y, r * 0.35, e.x, e.y, r);
+    g.addColorStop(0, "#ffffff");
+    g.addColorStop(1, SPILL_HOT);
+    ctx.fillStyle = g;
+  } else ctx.fillStyle = owner ? playerColor(owner) : "#1f2638";
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // The cap: still a bomb, not a ball.
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(e.x + r * 0.35, e.y - r * 1.2, r * 0.5, r * 0.4);
+  ctx.restore();
+}
+
 /** Purple burst that fills its own cell and nothing else. */
 function drawRevengeBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const life = clamp(num(dataOf(e).ticksLeft, 0) / config.blastTicks, 0, 1);
@@ -1432,6 +1480,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   else if (e.kind === "bomb") {
     if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
     else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
+    else if (dataOf(e).type === SPILL_BOMB) drawSpillBomb(ctx, e, fx);
     else drawBomb(ctx, e, fx);
   } else if (e.kind === "blast") {
     if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
@@ -1497,8 +1546,9 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
   for (const e of Object.values(next)) {
-    // A revenge bomb uses up none of the owner's, and the reactor has no owner.
-    if (e.kind !== "bomb" || dataOf(e).type === REVENGE_BOMB || dataOf(e).type === REACTOR_BOMB) continue;
+    // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
+    const type = dataOf(e).type;
+    if (e.kind !== "bomb" || type === REVENGE_BOMB || type === REACTOR_BOMB || type === SPILL_BOMB) continue;
     const owner = str(dataOf(e).owner, "");
     liveBombs.set(owner, (liveBombs.get(owner) ?? 0) + 1);
   }
@@ -1525,6 +1575,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
 
   for (const e of Object.values(next)) {
     if (prev[e.id]) continue;
+    if (e.kind === "bomb" && dataOf(e).type === SPILL_BOMB) {
+      const owner = str(dataOf(e).owner, "");
+      fx.particles.emit({ x: e.x, y: e.y, count: 12, color: owner ? playerColor(owner) : DUST_COLOR, speed: 190, life: 0.3, lifeJitter: 0.3, size: 4, drag: 3 });
+      continue; // it fell: nobody placed it, so no click
+    }
     if (e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
     if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
       fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
@@ -1705,7 +1760,7 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
     const w = players.find((p) => p.id === rd.winner);
     if (w) return { x: w.x, y: w.y, focus: w.id };
   }
-  const bombs = list.filter((e) => e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB); // the reactor just stands there
+  const bombs = list.filter((e) => e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && dataOf(e).type !== SPILL_BOMB); // the reactor just stands there; a spilled bomb is gone before the camera arrives
   if (bombs.length) {
     let best: Entity[] = [];
     for (const b of bombs) {

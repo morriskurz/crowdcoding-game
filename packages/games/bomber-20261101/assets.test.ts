@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureTimer, reactorCharge, reactorReach, slideGuide, spectateTarget, torchTimer } from "./assets.js";
+import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, pressureTimer, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, torchTimer } from "./assets.js";
 import { config } from "./config.js";
-import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
+import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SPEED_PICKUP, SPILL_BOMB, TORCH_PICKUP, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -1639,5 +1639,114 @@ describe("reactor", () => {
     const wallAt = (cx: number, cy: number) => c.rects.some((r) => r.style === "#2c3557" && r.x === cx * C && r.y === cy * C);
     for (const dx of [-1, 0, 1]) expect(wallAt(REACTOR_CX + dx, REACTOR_CY)).toBe(false);
     expect(wallAt(REACTOR_CX - 3, REACTOR_CY)).toBe(true);
+  });
+});
+
+describe("spilled bombs", () => {
+  const MAX = config.spillFuseTicks;
+  const RING = "#ff4a1a";
+  const spill = (more: Record<string, unknown> = {}, x = 100, y = 100) =>
+    ent("s", "bomb", { type: SPILL_BOMB, owner: "a", rootOwner: "k", fuse: MAX, fuseMax: MAX, cx: Math.floor(x / config.cell), cy: Math.floor(y / config.cell), dx: 0, dy: 0, slide: 0, ...more }, x, y);
+
+  /** Records filled and stroked arcs, chevrons (three-point strokes) and the gradient stops. */
+  function recCtx() {
+    const arcs: { op: string; style: string; r: number; w: number }[] = [];
+    const stops: string[] = [];
+    let r = 0, pts = 0, chevrons = 0;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "beginPath") return () => { r = 0; pts = 0; };
+        if (prop === "moveTo" || prop === "lineTo") return () => { pts++; };
+        if (prop === "arc") return (_x: number, _y: number, rr: number) => { r = rr; };
+        if (prop === "fill") return () => { arcs.push({ op: "fill", style: String(t.fillStyle), r, w: 0 }); };
+        if (prop === "stroke") return () => {
+          arcs.push({ op: "stroke", style: String(t.strokeStyle), r, w: Number(t.lineWidth) });
+          if (pts === 3 && t.strokeStyle === "#ffffff" && Number(t.globalAlpha) < 0.4) chevrons++;
+        };
+        if (prop === "createRadialGradient") return () => ({ addColorStop(_o: number, c: string) { stops.push(c); }, toString: () => "gradient" });
+        return () => undefined;
+      },
+    });
+    return { ctx, arcs, stops, chevrons: () => chevrons };
+  }
+  function draw(e: Entity, time = 0, me = "") {
+    const c = recCtx();
+    const fx = mockFx(time);
+    fx.me = me;
+    drawEntity(c.ctx, e, fx);
+    return c;
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("swells while its warning ring closes onto it", () => {
+    expect(spillScale(MAX, MAX)).toBeCloseTo(1.15);
+    expect(spillScale(0, MAX)).toBeCloseTo(1.3);
+    for (let f = MAX; f > 0; f--) expect(spillRing(f - 1, MAX, 14)).toBeLessThan(spillRing(f, MAX, 14));
+    expect(spillRing(0, MAX, 14)).toBeCloseTo(14 * 1.3);
+    const ring = (fuse: number) => draw(spill({ fuse })).arcs.find((a) => a.op === "stroke" && a.style === RING)!.r;
+    expect(ring(MAX)).toBeCloseTo(spillRing(MAX, MAX, 14));
+    expect(ring(1)).toBeCloseTo(spillRing(1, MAX, 14));
+  });
+
+  it("is drawn in the owner's colour with a thick white rim, unlike a normal bomb", () => {
+    const { arcs } = draw(spill());
+    const body = arcs.find((a) => a.op === "fill" && a.style === playerColor("a"))!;
+    expect(body.r).toBeCloseTo(14 * 1.15);
+    expect(arcs.some((a) => a.op === "stroke" && a.style === "#ffffff" && a.r === body.r && a.w >= 3)).toBe(true);
+    const normal = draw(spill({ type: "normal" })).arcs;
+    expect(normal.some((a) => a.style === playerColor("a") || a.style === RING)).toBe(false);
+    // Without an owner: the normal bomb's dark body.
+    expect(draw(spill({ owner: "" })).arcs.some((a) => a.op === "fill" && a.style === "#1f2638")).toBe(true);
+  });
+
+  it("flashes at least 12 times a second", () => {
+    let flashes = 0, was = false;
+    for (let i = 0; i < 1000; i++) {
+      const hot = !draw(spill(), i / 1000).arcs.some((a) => a.op === "fill" && a.style === playerColor("a"));
+      if (hot && !was) flashes++;
+      was = hot;
+    }
+    expect(flashes).toBeGreaterThanOrEqual(12);
+  });
+
+  it("bursts once in the owner's colour, without the click of a placed bomb", () => {
+    const snap = (prev: Ents, e: Entity) => {
+      const fx = mockFx(9500);
+      fx.me = "a";
+      onSnapshot({ round: roundEnt(), ...prev }, { round: roundEnt(), s: e }, fx);
+      return { emits: fx.particles.emit.mock.calls.map((c: any[]) => c[0]), sounds: fx.sfx.play.mock.calls };
+    };
+    const fresh = snap({}, spill());
+    expect(fresh.sounds).toEqual([]);
+    expect(fresh.emits).toEqual([expect.objectContaining({ x: 100, y: 100, color: playerColor("a") })]);
+    const { count, life, lifeJitter } = fresh.emits[0];
+    expect(count).toBeGreaterThanOrEqual(10);
+    expect(count).toBeLessThanOrEqual(14);
+    expect(life * (1 + lifeJitter)).toBeLessThanOrEqual(0.4);
+    expect(snap({ s: spill() }, spill({ fuse: MAX - 1 })).emits).toEqual([]);
+    expect(snap({}, spill({ type: "normal" })).sounds).toHaveLength(1);
+  });
+
+  it("leaves the owner's pips full, but still blocks the slide guide", () => {
+    const a = ent("a", "player", { bombs: 1, fx: 1, fy: 0 });
+    const look = (e: Entity) => {
+      onSnapshot(null, { round: roundEnt(), a, s: e }, mockFx(9600));
+      const c = draw(a, 9600, "a");
+      return { ready: c.arcs.filter((p) => p.op === "fill" && p.style === "#0b0e14" && p.r === 4.2).length, marks: c.chevrons() };
+    };
+    expect(look(spill({}, 380, 380))).toEqual({ ready: 1, marks: 3 });
+    expect(look(spill({}, 180, 100))).toEqual({ ready: 1, marks: 1 }); // two cells ahead
+    expect(look(spill({ type: "normal" }, 380, 380))).toEqual({ ready: 0, marks: 0 });
+  });
+
+  it("does not pull the spectator camera", () => {
+    const p = ent("p", "player", { ko: 1 }, 60, 60);
+    onSnapshot(null, { round: roundEnt() }, mockFx(9700));
+    expect(spectateTarget([spill(), p], {}, mockFx(9700))).toEqual({ x: 60, y: 60, focus: "p" });
   });
 });
