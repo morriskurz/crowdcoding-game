@@ -1,58 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "config: Heavy bomb charge time, extra reach, fuse and ring size",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 2,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "rules: holding the button still for 1 s turns the dropped bomb into a Heavy bomb; bots use it + tests",
+    "title": "rules: one bomb slot, empty after its blast and full again 20 s later + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 12,
-    "actualMin": 4.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.7
-      }
-    ]
+    "estMin": 18,
+    "done": false
   },
   {
-    "id": "t3",
-    "title": "assets: filling ring while charging, pulsing 40 px ring on Heavy bombs + tests",
+    "id": "t2",
+    "title": "assets: a single bomb icon with a 20 s recharge ring above each player",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 12,
-    "actualMin": 4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4
-      }
-    ]
+    "estMin": 15,
+    "done": false
+  },
+  {
+    "id": "t3",
+    "title": "config: remove maxBombsHeld, describe the single slot",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/config.ts"
+    ],
+    "estMin": 4,
+    "done": false
   }
 ]
