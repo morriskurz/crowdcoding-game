@@ -29,9 +29,8 @@ const REVENGE_RING_GAP_LEAD = 14;
 const REVENGE_ICON_R = 12; // the bomb over the head of a ghost that still has one
 const REVENGE_FUSE_H = 15; // its fuse and spark reach this far above the body
 const REVENGE_SPARK = "#ffd21f";
-const SPILL_DARK = "#0b0e14"; // backing and edges: spilled bombs and their blasts lie in the fire of the knockout
+const SPILL_DARK = "#0b0e14"; // edges: spilled bombs and their blasts lie in the fire of the knockout
 const SPILL_HOT = "#ff2a12"; // the rim of its body on a flash
-const SPILL_RING_R = C * 0.95; // px, the ring on a full fuse
 const SPILL_FLASHES = 14; // per second
 const SPILL_HALF_W = C * 0.36; // px, half the width of the blast's cross
 const SPILL_GLOW_SECS = 0.6; // its cross lasts this long; the blast itself is gone a little sooner
@@ -1538,13 +1537,7 @@ export function spillScale(fuse: number, fuseMax: number): number {
   return 1.3 - 0.15 * clamp(fuse / Math.max(1, fuseMax), 0, 1);
 }
 
-/** Radius (px) of the warning ring around a spilled bomb of radius `r`: closes onto the swollen bomb at fuse 0. */
-export function spillRing(fuse: number, fuseMax: number, r: number = C * 0.38): number {
-  const end = r * spillScale(0, fuseMax);
-  return end + (SPILL_RING_R - end) * clamp(fuse / Math.max(1, fuseMax), 0, 1);
-}
-
-/** A bomb a knocked-out player spilled: in their colour with a white rim, flashing hot, inside a closing white ring. */
+/** A bomb a knocked-out player spilled: in their colour with a thin dark edge, swelling and flashing hot. No ring: the only one there is the knockout's. */
 function drawSpillBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const d = dataOf(e);
   const fuseMax = Math.max(1, num(d.fuseMax, config.spillFuseTicks));
@@ -1557,20 +1550,6 @@ function drawSpillBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.arc(e.x, e.y, radius, 0, Math.PI * 2);
   };
   ctx.save();
-  ctx.globalAlpha = 0.6;
-  ctx.fillStyle = SPILL_DARK;
-  circle(SPILL_RING_R + 4);
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  const ring = spillRing(fuse, fuseMax, e.r);
-  ctx.strokeStyle = spillColor(owner);
-  ctx.lineWidth = 3;
-  circle(Math.max(0, ring - 4));
-  ctx.stroke();
-  ctx.strokeStyle = "#ffffff";
-  ctx.lineWidth = 5;
-  circle(ring);
-  ctx.stroke();
   drawKickTrail(ctx, e, d, fx.time);
   stretchKicked(ctx, e, d);
   if (hot) {
@@ -1579,7 +1558,8 @@ function drawSpillBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     g.addColorStop(1, SPILL_HOT);
     ctx.fillStyle = g;
   } else ctx.fillStyle = owner ? playerColor(owner) : "#1f2638";
-  ctx.lineWidth = 4;
+  ctx.strokeStyle = SPILL_DARK;
+  ctx.lineWidth = 3;
   circle(r);
   ctx.fill();
   ctx.stroke();
@@ -1653,23 +1633,34 @@ function drawSpillBlasts(ctx: CanvasRenderingContext2D, list: ReadonlyArray<{ bl
   ctx.restore();
 }
 
-/** Everything spilled, in arena coordinates over the finished frame: blasts, then bombs. */
-function drawSpills(ctx: CanvasRenderingContext2D, fx: Fx): void {
+/** Spilled bombs, in arena coordinates over the finished frame. */
+function drawSpillBombs(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const bombs = spillBombMarks.splice(0);
+  if (!bombs.length) return;
+  const origin = fx.camera.worldToScreen(0, 0);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(fx.camera.zoom, fx.camera.zoom);
+  clipToArena(ctx);
+  for (const e of bombs) drawSpillBomb(ctx, e, fx);
+  ctx.restore();
+}
+
+/** The crosses of their blasts, the same way. */
+function drawSpillCrosses(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const blasts = spillBlastMarks.splice(0);
   for (const [id, glow] of spillGlows) {
     const t = (fx.time - glow.t0) / SPILL_GLOW_SECS;
     if (t >= 1) spillGlows.delete(id);
     else if (glow.shown) blasts.push({ blast: glow, t: Math.max(0, t) });
   }
-  const bombs = spillBombMarks.splice(0);
-  if (!blasts.length && !bombs.length) return;
+  if (!blasts.length) return;
   const origin = fx.camera.worldToScreen(0, 0);
   ctx.save();
   ctx.translate(origin.x, origin.y);
   ctx.scale(fx.camera.zoom, fx.camera.zoom);
   clipToArena(ctx);
-  if (blasts.length) drawSpillBlasts(ctx, blasts);
-  for (const e of bombs) drawSpillBomb(ctx, e, fx);
+  drawSpillBlasts(ctx, blasts);
   ctx.restore();
 }
 
@@ -2025,8 +2016,13 @@ function recordBody(e: Entity, fx: Fx): void {
     const per = kickPer(d) ?? config.bombSlideTicksPerCell;
     vx = sliding ? (num(d.dx, 0) * C) / per : 0;
     vy = sliding ? (num(d.dy, 0) * C) / per : 0;
+    if (d.type === SPILL_BOMB) {
+      const full = r * spillScale(0, 1) * (sliding ? 1.2 : 1); // swollen, and stretched by a kick
+      add(full + 2, full * 1.2 + 2, full + 2, full + 2); // the cap sticks out at the top
+      return;
+    }
     const swollen = r * 1.16;
-    const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === SPILL_BOMB ? SPILL_RING_R + 5 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : swollen + (sliding ? 14 : 8);
+    const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : swollen + (sliding ? 14 : 8);
     add(side, Math.max(side, swollen * 1.05 + 18), side, side); // the fuse sticks out at the top
     return;
   }
@@ -2468,8 +2464,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   ghostMarks.length = 0;
-  drawSpills(ctx, fx);
-  drawKoRings(ctx, fx);
+  drawSpillBombs(ctx, fx);
+  drawKoRings(ctx, fx); // over the bombs that fell there, under the crosses they leave
+  drawSpillCrosses(ctx, fx);
   drawKicks(ctx, fx);
   const layout = hudLayout(W, H);
   drawEventText(ctx, fx, layout.arena);

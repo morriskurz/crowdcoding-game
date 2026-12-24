@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { bombPips, bombTrail, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -2244,21 +2244,23 @@ describe("spilled bombs", () => {
   });
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it("swells while its warning ring closes onto it", () => {
+  it("swells as its fuse runs out", () => {
     expect(spillScale(MAX, MAX)).toBeCloseTo(1.15);
     expect(spillScale(0, MAX)).toBeCloseTo(1.3);
-    for (let f = MAX; f > 0; f--) expect(spillRing(f - 1, MAX, 14)).toBeLessThan(spillRing(f, MAX, 14));
-    expect(spillRing(0, MAX, 14)).toBeCloseTo(14 * 1.3);
-    const ring = (fuse: number) => frame([spill({ fuse })]).arcs.find((a) => a.op === "stroke" && a.style === "#ffffff" && a.w === 5)!.r;
-    expect(ring(MAX)).toBeCloseTo(spillRing(MAX, MAX, 14));
-    expect(ring(1)).toBeCloseTo(spillRing(1, MAX, 14));
+    const body = (fuse: number) => frame([spill({ fuse })]).arcs.find((a) => a.op === "fill" && a.style === playerColor("a"))!.r;
+    for (let f = MAX; f > 0; f--) expect(body(f - 1)).toBeGreaterThan(body(f));
+    expect(body(0)).toBeCloseTo(14 * 1.3);
   });
 
-  it("is drawn in the owner's colour with a thick white rim, unlike a normal bomb", () => {
+  it("is drawn in the owner's colour with a thin dark rim and no ring, unlike a normal bomb", () => {
+    for (const time of [0, 0.05]) for (const fuse of [MAX, 1]) { // cool and hot
+      const { arcs } = frame([spill({ fuse })], time);
+      const r = 14 * spillScale(fuse, MAX);
+      expect(arcs.filter((a) => a.op === "stroke" && a.r > 0)).toEqual([{ op: "stroke", style: "#0b0e14", r: expect.closeTo(r), w: 3 }]);
+      for (const a of arcs) expect(a.r).toBeLessThanOrEqual(r + 0.01); // nothing around it
+    }
     const { arcs } = frame([spill()]);
-    const body = arcs.find((a) => a.op === "fill" && a.style === playerColor("a"))!;
-    expect(body.r).toBeCloseTo(14 * 1.15);
-    expect(arcs.some((a) => a.op === "stroke" && a.style === "#ffffff" && a.r === body.r && a.w >= 3)).toBe(true);
+    expect(arcs.find((a) => a.op === "fill" && a.style === playerColor("a"))!.r).toBeCloseTo(14 * 1.15);
     const normal = frame([spill({ type: "normal" })]).arcs;
     expect(normal.some((a) => a.style === playerColor("a"))).toBe(false);
     // Without an owner: the normal bomb's dark body.
@@ -2316,17 +2318,35 @@ describe("spilled bombs", () => {
   /** The outline of the cross in the victim's colour; a circle would have r > 0. */
   const inColor = (c: ReturnType<typeof recCtx>) => c.arcs.filter((a) => a.op === "stroke" && a.style === playerColor("a") && a.w >= 5);
 
-  it("warns with a white ring and the owner's colour on a dark disc, over fire and never in red", () => {
+  it("lies over fire in the owner's colour with a dark edge, never ringed in red or white", () => {
     const { arcs } = frame([spill(), boom({ spill: undefined })]);
-    const ring = arcs.findIndex((a) => a.op === "stroke" && a.style === "#ffffff" && a.w === 5);
-    const inner = arcs.find((a) => a.op === "stroke" && a.style === playerColor("a"))!;
-    expect(arcs.some((a) => a.op === "stroke" && a.style === RED)).toBe(false);
-    expect(inner.r).toBeLessThan(arcs[ring].r);
-    expect(inner.w).toBeLessThan(5);
-    expect(arcs.some((a) => a.op === "fill" && a.style === "#0b0e14" && a.r >= spillRing(MAX, MAX, 14) + 2.5)).toBe(true);
+    const body = arcs.findIndex((a) => a.op === "fill" && a.style === playerColor("a"));
+    expect(arcs.some((a) => a.op === "stroke" && (a.style === RED || a.style === "#ffffff"))).toBe(false);
+    expect(arcs[body + 1]).toEqual({ op: "stroke", style: "#0b0e14", r: arcs[body].r, w: 3 });
     // The blast comes later in the frame's entity list and is still under the bomb.
     expect(arcs.findIndex((a) => a.style === "#ff4d1a")).toBeGreaterThanOrEqual(0);
-    expect(ring).toBeGreaterThan(arcs.map((a) => a.style).lastIndexOf("#fff3b0"));
+    expect(body).toBeGreaterThan(arcs.map((a) => a.style).lastIndexOf("#fff3b0"));
+  });
+
+  it("leaves the knockout ring as the only ring, over the victim's bomb and under the crosses", () => {
+    const T = 9900;
+    const v = (more: Record<string, unknown>) => ent("a", "player", { deaths: 0, ...more }, 100, 100);
+    const k = ent("k", "player", { deaths: 0 }, 400, 400);
+    onSnapshot({ round: roundEnt(), k, a: v({}) }, { round: roundEnt(), k, a: v({ deaths: 1, dead: true, killer: "k" }), s: spill() }, mockFx(T));
+    const c = recCtx();
+    const fx = mockFx(T + 1 / 14); // not in a hot flash
+    drawEntity(c.ctx, boom(), fx); // before the bomb in the list, still drawn last
+    drawEntity(c.ctx, spill(), fx);
+    drawOverlay(c.ctx, fx);
+    const rings = c.arcs.filter((a) => a.op === "stroke" && a.style === "#ffffff" && a.r > 0);
+    expect(rings).toHaveLength(1);
+    expect(rings[0].r).toBeLessThanOrEqual(24);
+    const bomb = c.arcs.findIndex((a) => a.op === "fill" && a.style === playerColor("a") && a.r > 0);
+    const ring = c.arcs.indexOf(rings[0]);
+    const cross = c.arcs.findIndex((a) => a.op === "stroke" && a.style === "#0b0e14" && a.w === 11);
+    expect(bomb).toBeGreaterThanOrEqual(0);
+    expect(ring).toBeGreaterThan(bomb);
+    expect(cross).toBeGreaterThan(ring);
   });
 
   it("blasts white-hot in the victim's colour over normal fire, not in orange", () => {
