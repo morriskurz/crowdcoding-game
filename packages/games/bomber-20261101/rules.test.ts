@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, leavePlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
-  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, SHOVE_TICKS, SPILL_BOMB, CRATER, WATER, crossCells, dangerCells, ringOf, warnedRing, blastGrowthAt,
+  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, SHOVE_TICKS, SPILL_BOMB, CRATER, WATER, crossCells, dangerCells, ringOf, warnedRing, blastGrowthAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -317,6 +317,261 @@ describe("bombs lie still", () => {
     expect(blasts(w).map((b) => [b.data.owner, b.data.cx])).toEqual([["a", 4], ["a", 6]]);
     expect([pl(w, "v").data.dead, pl(w, "v").data.killer]).toEqual([true, "a"]);
     expect([tally(w, "a"), tally(w, "b")]).toEqual([[0, 0, 1], [0, 0, 0]]);
+  });
+});
+
+describe("heavy bombs", () => {
+  const N = config.heavyChargeTicks;
+  const press = (dx = 0, dy = 0): Input => ({ dx, dy, action: true });
+  const charge = (w: World, id = "a") => pl(w, id).data.charge;
+  /** The bomb is still the normal one dropped `age` ticks ago. */
+  const plain = (b: Entity<BombData>, age: number) =>
+    expect(b.data).toMatchObject({ type: "normal", range: config.blastRange, fuse: config.fuseTicks - age, fuseMax: config.fuseTicks });
+
+  it("the button held for 1 s, standing still, makes the bomb just dropped heavy: 2 cells more, blast exactly heavyFuseTicks later", () => {
+    const w = arena({ a: [5, 5], z: [13, 11] });
+    noSink(w);
+    delete w.entities[REACTOR_ID];
+    for (let t = 1; t < N; t++) {
+      tick(w, { a: bomb });
+      expect(charge(w)).toBe(t);
+      plain(bombs(w)[0], t - 1); // there from the first tick on
+    }
+    const id = bombs(w)[0].id;
+    tick(w, { a: bomb });
+    expect(bombs(w).map((b) => b.id)).toEqual([id]);
+    expect(bombs(w)[0].data).toMatchObject({ type: HEAVY_BOMB, owner: "a", range: config.blastRange + 2, fuse: 75, fuseMax: 75, cx: 5, cy: 5 });
+    expect([charge(w), pl(w, "a").data.range]).toEqual([0, config.blastRange]);
+    tick(w, { a: bomb }, N + 5); // held on: nothing more happens
+    expect([charge(w), bombs(w).length, bombs(w)[0].data.range]).toEqual([0, 1, config.blastRange + 2]);
+    put(w, "a", 9, 9);
+    tick(w, {}, config.heavyFuseTicks - N - 6);
+    expect([bombs(w).length, blasts(w).length]).toEqual([1, 0]);
+    expect(pl(w, "a").data.extraIn).toBe(0);
+    tick(w);
+    expect(bombs(w).length).toBe(0);
+    expect(blasts(w)[0].data).toMatchObject({ owner: "a", up: 4, down: 4, left: 4, right: 4 });
+    expect(pl(w, "a").data.extraIn).toBe(config.extraBombTicks); // counts down to the extra bomb like any other
+    expect(BOMB_TYPES.map((t) => t.name)).not.toContain(HEAVY_BOMB);
+  });
+
+  it("a tap drops a normal bomb at once, and so does letting go one tick too early; another press does not resume", () => {
+    for (const held of [1, N - 1]) {
+      const w = arena({ a: [5, 5] });
+      tick(w, { a: bomb });
+      plain(bombs(w)[0], 0);
+      tick(w, { a: bomb }, held - 1);
+      tick(w);
+      expect(charge(w)).toBe(0);
+      tick(w, { a: bomb }, N); // the bomb lies there already: this press drops none
+      expect(charge(w)).toBe(0);
+      plain(bombs(w)[0], held + N);
+      put(w, "a", 9, 9);
+      tick(w, {}, config.fuseTicks - held - N - 1);
+      expect(blasts(w).length).toBe(0);
+      tick(w);
+      expect(blasts(w)[0].data.right).toBe(config.blastRange);
+    }
+  });
+
+  it("movement input ends the charge, even into a wall; a stick inside its dead zone does not", () => {
+    for (const [dx, dy] of [[-1, 0], [0, -1], [1, 0], [0.31, 0]]) {
+      const w = arena({ a: [1, 1] });
+      tick(w, { a: bomb }, 5);
+      tick(w, { a: press(dx, dy) });
+      expect(charge(w)).toBe(0);
+      expect(cellOf(pl(w, "a").x)).toBe(1); // still on the bomb
+      tick(w, { a: bomb }, N);
+      expect(charge(w)).toBe(0);
+      plain(bombs(w)[0], 5 + N);
+    }
+    const w = arena({ a: [1, 1] });
+    tick(w, { a: press(config.stickDeadZone, -0.2) }, N);
+    expect(bombs(w)[0].data.type).toBe(HEAVY_BOMB);
+  });
+
+  it("a press while moving drops a normal bomb that cannot be charged", () => {
+    const w = arena({ a: [1, 1] });
+    tick(w, { a: press(-1, 0) });
+    expect([bombs(w).length, charge(w)]).toEqual([1, 0]);
+    tick(w, { a: bomb }, N);
+    plain(bombs(w)[0], N);
+  });
+
+  it("no charge without a bomb dropped: bomb limit reached, or one lies there already", () => {
+    const w = arena({ a: [5, 5] });
+    tick(w, { a: bomb });
+    put(w, "a", 9, 9);
+    tick(w);
+    tick(w, { a: bomb }, N);
+    expect([charge(w), bombs(w).length]).toEqual([0, 1]);
+    plain(bombs(w)[0], N + 1);
+    pl(w, "a").data.bombs = 2;
+    put(w, "a", 5, 5);
+    tick(w);
+    tick(w, { a: bomb }, N);
+    expect([charge(w), bombs(w).length]).toEqual([0, 1]);
+    plain(bombs(w)[0], 2 * N + 2);
+  });
+
+  /** b's bomb at (5,5) goes off on the next tick, with a in mid-charge at the given cell; both keep their inputs. */
+  function hit(cell: [number, number], prepare: (w: World) => void = () => {}): World {
+    const w = arena({ a: cell, b: [5, 5] });
+    tick(w, { b: bomb });
+    put(w, "b", 9, 9);
+    tick(w, { a: bomb }, 5);
+    prepare(w);
+    bombs(w).find((b) => b.data.owner === "b")!.data.fuse = 1;
+    tick(w, { a: bomb });
+    return w;
+  }
+
+  it("a shove ends the charge and leaves the bomb behind as a normal one", () => {
+    const w = hit([8, 5]); // just beyond the arm's tip
+    expect([cellOf(pl(w, "a").x), charge(w)]).toEqual([9, 0]);
+    tick(w, { a: bomb }, N);
+    expect([charge(w), bombs(w).length]).toEqual([0, 1]);
+    expect(bombs(w)[0].data.cx).toBe(8);
+    plain(bombs(w)[0], 5 + N);
+  });
+
+  it("a knockout ends it, and neither the ghost nor its revenge bomb can charge", () => {
+    const w = hit([8, 5], (w) => setTile(w, 9, 5, WATER));
+    expect([pl(w, "a").data.drowned, charge(w)]).toEqual([true, 0]);
+    tick(w, { a: bomb }, N);
+    plain(bombs(w)[0], 5 + N);
+    put(w, "a", 3, 9);
+    tick(w);
+    for (let t = 0; t < config.revengeFuseTicks; t++) {
+      tick(w, { a: bomb });
+      expect(charge(w)).toBe(0);
+      expect(bombs(w).map((b) => b.data.type)).toEqual(["normal", REVENGE_BOMB]);
+    }
+  });
+
+  it("the bomb blown up under a protected player ends it, as do the end of the round, a new round and a respawn", () => {
+    const w = hit([7, 5], (w) => { pl(w, "a").data.protect = 100; });
+    expect([pl(w, "a").data.dead, bombs(w).length, charge(w)]).toEqual([false, 0, 0]);
+    tick(w, { a: bomb }, N);
+    expect([bombs(w).length, charge(w)]).toEqual([0, 0]);
+
+    const end = arena({ a: [5, 5] });
+    tick(end, { a: bomb }, 5);
+    rd(end).ticksLeft = 1;
+    tick(end, { a: bomb });
+    expect([rd(end).phase, charge(end)]).toEqual(["results", 0]);
+    for (const next of [(w: World) => { rd(w).ticksLeft = 1; }, (w: World) => { Object.assign(rd(w), { phase: "play" }); Object.assign(pl(w, "a").data, { dead: true, respawn: 1 }); }]) {
+      pl(end, "a").data.charge = 5;
+      next(end);
+      tick(end);
+      expect(charge(end)).toBe(0);
+    }
+  });
+
+  it("uses up the bomb slot, grows late in the round past maxBlastRange, and goes off in a chain", () => {
+    const w = arena({ a: [5, 5], b: [5, 9] });
+    noSink(w);
+    noCraters(w);
+    delete w.entities[REACTOR_ID];
+    pl(w, "a").data.range = config.maxBlastRange;
+    rd(w).ticksLeft = (config.roundSeconds - config.blastGrowStartSeconds) * config.tickHz + N + 5;
+    tick(w, { a: bomb }, N);
+    expect(bombs(w)[0].data.range).toBe(config.maxBlastRange + 2);
+    put(w, "a", 9, 9);
+    tick(w, {}, 5);
+    expect([rd(w).level, bombs(w)[0].data.range, pl(w, "a").data.range]).toEqual([1, config.maxBlastRange + 3, config.maxBlastRange]);
+    tick(w, { a: bomb });
+    expect(bombs(w).length).toBe(1);
+    put(w, "b", 5, 3);
+    tick(w, { b: bomb });
+    put(w, "b", 1, 11);
+    bombs(w).find((b) => b.data.owner === "b")!.data.fuse = 1;
+    tick(w);
+    expect(bombs(w).length).toBe(0);
+    expect(blasts(w).map((b) => b.data.owner)).toEqual(["b", "b"]);
+  });
+
+  describe("bots", () => {
+    /** Runs a lone bot next to a brick until its first bomb is gone; returns the types that bomb had. */
+    const types = (n: number, during: (w: World, t: number) => void = () => {}, tiles: [number, number, string][] = []) => {
+      const w = arena({ bot: [5, 5], v: [13, 11] });
+      noSink(w);
+      delete w.entities[REACTOR_ID];
+      rd(w).reactorIn = 1e9;
+      rd(w).speedIn = 1e9;
+      setTile(w, 5, 3, "b");
+      for (const t of tiles) setTile(w, ...t);
+      const seen = new Set<string>();
+      for (let t = 0, age = 0; t < 120; t++) {
+        const inp = rules.bot!(w, "bot", n);
+        if (charge(w, "bot") > 0 && inp.action) expect([inp.dx, inp.dy]).toEqual([0, 0]);
+        tick(w, { bot: inp });
+        const own = bombs(w).find((b) => b.data.owner === "bot");
+        if (own) { seen.add(own.data.type); during(w, age++); }
+        else if (seen.size) break;
+      }
+      expect(pl(w, "bot").data.deaths).toBe(0);
+      return [...seen];
+    };
+    const ns = Array.from({ length: 40 }, (_, n) => n);
+    const heavies = ns.filter((n) => types(n).includes(HEAVY_BOMB));
+
+    it("charge some bombs and tap others, and get away from both", () => {
+      expect(heavies.length).toBeGreaterThan(10);
+      expect(heavies.length).toBeLessThan(30);
+    });
+
+    it("tap where the heavier reach leaves no way out", () => {
+      // A straight dead-end lane down to (5,8): out of a normal bomb's reach, within a heavy one's.
+      const lane = [[4, 5], [6, 5], [6, 6], [4, 7], [6, 7], [5, 9]].map(([x, y]) => [x, y, "#"] as [number, number, string]);
+      for (const n of heavies) expect({ n, types: types(n, undefined, lane) }).toEqual({ n, types: ["normal"] });
+    });
+
+    it("let go and flee when something else is about to burn or swallow their cell", () => {
+      for (const n of heavies) {
+        const late = types(n, (w, age) => {
+          if (age === 4) spawn<BombData>(w, { kind: "bomb", x: centre(7), y: centre(5), r: 1, data: { owner: "v", rootOwner: "v", fuse: 25, fuseMax: 45, range: 2, type: "normal", cx: 7, cy: 5 } });
+        });
+        expect({ n, late }).toEqual({ n, late: ["normal"] });
+        const crater = types(n, (w, age) => { if (age === 4) Object.assign(rd(w), { crater: idx(5, 5), craterIn: config.craterWarnTicks }); });
+        expect({ n, crater }).toEqual({ n, crater: ["normal"] });
+      }
+    });
+
+    it("in full rounds a good part of their bombs is heavy, and few die to their own", () => {
+      let all = 0, heavy = 0, self = 0, deaths = 0, ownHeavy = 0;
+      for (const seed of [1, 2, 3, 4]) {
+        const w = createWorld(seed);
+        rules.init!(w);
+        const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        const kind = new Map<string, string>(); // bomb id -> type
+        const last = new Map<string, string>(); // owner -> type of their bomb that went off last
+        const dead = new Map<string, number>();
+        while (rd(w).phase === "play") {
+          const lying = bombs(w).map((b) => ({ id: b.id, ...b.data }));
+          const inputs: Record<string, Input> = {};
+          ids.forEach((id, i) => { inputs[id] = rules.bot!(w, id, i + 1); });
+          runTick(w, rules, inputs);
+          for (const b of lying) if (!get(w, b.id)) last.set(b.owner, b.type);
+          for (const b of bombs(w)) if (b.data.type === "normal" || b.data.type === HEAVY_BOMB) kind.set(b.id, b.data.type);
+          for (const id of ids) {
+            const p = pl(w, id);
+            if (p.data.deaths === (dead.get(id) ?? 0)) continue;
+            dead.set(id, p.data.deaths);
+            deaths++;
+            if (p.data.drowned || p.data.killer) continue;
+            self++;
+            if (last.get(id) === HEAVY_BOMB) ownHeavy++;
+          }
+        }
+        for (const t of kind.values()) { all++; if (t === HEAVY_BOMB) heavy++; }
+      }
+      expect(heavy / all).toBeGreaterThan(0.25);
+      expect(heavy / all).toBeLessThan(0.55);
+      expect(self).toBeLessThan(0.3 * deaths);
+      expect(ownHeavy).toBeLessThan(0.15 * heavy); // measured: 220 heavies of 552 bombs, 33 of 276 deaths by the own hand, 7 of them after a heavy
+    });
   });
 });
 
