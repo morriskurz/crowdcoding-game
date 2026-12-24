@@ -86,6 +86,44 @@
       ],
       "packagesTree": "1bef91d8036b3d6101c3c248656d94f0aaed247c+6b758af842393beea26b92aaca638d818d81618a",
       "at": "2026-12-24T08:47:43.733Z"
+    },
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "No torch ever appears on the field, nobody carries one, and no torch text, ring, HUD line or popup is left",
+          "met": true,
+          "evidence": "after/shot-1..3: no torch, x2 torch label or timer ring (before/shot-2 and shot-3 show them); the only torch left in the game dir is stale input in assets.test.ts"
+        },
+        {
+          "text": "A knockout by a chain adds exactly 1 point to the chain starter's score, whatever the chain length (scores stay whole numbers; the leader bounty and the leader-hunt doubling are unchanged)",
+          "met": true,
+          "evidence": "rules.ts unchanged by b09c7a3; rules.test.ts 'every knockout is worth 1 point, however long the chain'; after/shot-3 scoreboard shows bot6 with a whole 1"
+        },
+        {
+          "text": "The gold x1.N label/ring and the magenta x1.5 ring and popup beside players are gone",
+          "met": true,
+          "evidence": "after/shot-1..3: no x1.N or x1.5 label, ring or popup beside any player"
+        },
+        {
+          "text": "The chain badge on the first bomb's cell shows the chain count and, when that chain knocked rivals out, a gold +N for the points it gave its starter",
+          "met": true,
+          "evidence": "after/shot-3: chain badge shows white '1' with gold '+1' on the burning cross, clear of players"
+        },
+        {
+          "text": "Config, tests and bot behaviour for the torch and the chain multipliers are deleted, nothing new is added in their place",
+          "met": true,
+          "evidence": "diff against origin/main removes the torch and chain multiplier config, bot behaviour and tests; only chainPts is added, to feed the badge"
+        }
+      ],
+      "findings": [
+        "after/shot-3: a permanent respawn countdown ('23') stands in the middle of the field on the empty reactor cell, with a bomb slide chevron printed against it so it reads '>23' (before/shot-3 shows the same timer, '24'; predates this feature). In packages/games/bomber-20261101/assets.ts drawReactorRespawn delete the reactorNumber(ctx, Math.ceil(left / config.tickHz), ...) call and keep the dashed pr"
+      ],
+      "packagesTree": "5b19f4e7baf77d9d0beb76de2e01335240b30937+6b758af842393beea26b92aaca638d818d81618a",
+      "at": "2026-12-24T08:51:30.388Z"
     }
   ]
 }
