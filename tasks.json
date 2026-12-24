@@ -1,57 +1,95 @@
 [
   {
     "id": "t1",
-    "title": "rules: one bomb slot, empty after its blast and full again 20 s later + tests",
+    "title": "config: recharge cut per crate and crates per instant refund",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
+      "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 18,
-    "actualMin": 8.6,
+    "estMin": 3,
+    "actualMin": 1.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 8.6
+        "minutes": 1.1
       }
     ]
   },
   {
     "id": "t2",
-    "title": "assets: a single bomb icon with a 20 s recharge ring above each player",
+    "title": "rules: broken crates cut the recharge, every 5th refunds the bomb + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 15,
+    "actualMin": 1.7,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 1.7
+      }
+    ]
+  },
+  {
+    "id": "t3",
+    "title": "assets: five crate pips at the bomb icon and the 5th-crate refund effect",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 15,
-    "actualMin": 9,
+    "actualMin": 10.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 9
+        "minutes": 10.1
       }
     ]
   },
   {
-    "id": "t3",
-    "title": "config: remove maxBombsHeld, describe the single slot",
+    "id": "t4",
+    "title": "assets: crate shards fly from broken crates to the breaker's bomb icon",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 4,
-    "actualMin": 1.6,
+    "estMin": 15,
+    "actualMin": 3.4,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.6
+        "minutes": 3.4
+      }
+    ]
+  },
+  {
+    "id": "t5",
+    "title": "assets: crate progress as five segments around the bomb icon; names stay inside the arena",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 15,
+    "actualMin": 4,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 4
       }
     ]
   }

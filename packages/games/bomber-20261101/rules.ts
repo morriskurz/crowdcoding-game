@@ -14,6 +14,9 @@
 // One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
 // is empty and recharges: 4 s later they can drop the next one. Their own knockout neither refills the slot nor stops
 // the recharge, which runs on while they are a ghost. A bomb lost without a blast (sunk, fallen in) leaves the slot full.
+// Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included,
+// and every 5th of the round fills an empty slot at once. Like knockouts, crates count for whoever started the chain
+// reaction, ghosts too. With the slot full they only count: never a second bomb. The count starts at 0 each round.
 // The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
@@ -83,6 +86,7 @@ export interface PlayerData {
   koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // the bomb slot: 1 = full (the bomb is in hand or lies on the field), 0 = empty and recharging; never more
   extraIn: number; // ticks until the empty slot is full again (0 = not recharging)
+  crates: number; // blocks broken this round, kept through an own knockout; every cratesPerRefund-th fills an empty slot
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (a bomb needs a fresh press)
   charge: number; // ticks the button has been held for a Heavy bomb, the tick of the drop included (0 = not charging)
@@ -540,6 +544,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.koRange = 0;
     d.bombs = config.bombsPerPlayer;
     d.extraIn = 0;
+    d.crates = 0;
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
     d.lead = false;
@@ -741,6 +746,19 @@ function startRecharge(w: World, owner: string): void {
   p.data.extraIn = config.extraBombTicks;
 }
 
+/** Counts `n` blocks broken in one tick for a player. An empty slot recharges faster by them, or is full at once. */
+function creditCrates(w: World, owner: string, n: number): void {
+  const p = get<PlayerData>(w, owner);
+  if (!p || p.kind !== "player") return;
+  const d = p.data;
+  const refunds = Math.floor(d.crates / config.cratesPerRefund);
+  d.crates += n;
+  if (d.extraIn <= 0) return; // the slot is full: never a second bomb
+  const refund = Math.floor(d.crates / config.cratesPerRefund) > refunds;
+  d.extraIn = refund ? 0 : Math.max(0, d.extraIn - n * config.crateCutTicks);
+  if (d.extraIn === 0) d.bombs = config.bombsPerPlayer;
+}
+
 /** Counts down the recharge of every player, ghosts included, and fills the slot at 0. */
 function tickRecharge(w: World): void {
   for (const p of bodies<PlayerData>(w, "player")) {
@@ -864,6 +882,7 @@ function explodeBombs(w: World, r: RoundData): void {
     if (b.data.fuse <= 0 || burning) { queue.push(b); going.add(b.id); }
   }
   const broken = new Set<number>(); // blocks broken this tick still stop later arms
+  const crates = new Map<string, number>(); // blocks broken this tick per root owner
   const waves: Shockwave[] = [];
   for (let q = 0; q < queue.length; q++) {
     const b = queue[q];
@@ -880,7 +899,11 @@ function explodeBombs(w: World, r: RoundData): void {
         arms[name] = k;
         if (broken.has(i)) break;
         if (!flat(t)) {
-          if (blockOf(t)?.breakable !== false) { broken.add(i); breakBlock(w, r, x, y); }
+          if (blockOf(t)?.breakable !== false) {
+            broken.add(i);
+            breakBlock(w, r, x, y);
+            crates.set(b.data.rootOwner, (crates.get(b.data.rootOwner) ?? 0) + 1);
+          }
           break;
         }
         const other = bombs.get(i);
@@ -908,6 +931,8 @@ function explodeBombs(w: World, r: RoundData): void {
       data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}), ...(b.data.type === SPILL_BOMB ? { spill: b.data.owner } : {}) },
     });
   }
+  // Only now, after every startRecharge: the crates also shorten the recharge that their own blast started.
+  for (const [owner, n] of crates) creditCrates(w, owner, n);
   shovePlayers(w, r, bombs, waves);
 }
 
@@ -1263,7 +1288,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, crates: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1287,7 +1312,7 @@ export const rules: GameRules = {
     ageBlasts(w);
     agePickups(w); // before explodeBombs: a shield lies there for exactly shieldTicks ticks after its brick broke
     // Before explodeBombs: a recharge started by a blast this tick first counts down next tick, so the player
-    // can drop the next bomb exactly extraBombTicks ticks after the blast.
+    // can drop the next bomb exactly extraBombTicks ticks after a blast that broke no crates.
     tickRecharge(w);
     // Before explodeBombs too: a new reactor stands exactly reactorRespawnTicks ticks after the old one blew up.
     tickReactor(w, r);
