@@ -2031,15 +2031,15 @@ function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
     if (q) popups.splice(popups.indexOf(p), 1);
     else placed.push({ x: p.x * z, y: p.y * z - rise - (p.push ?? 0), w, t0: p.t0 });
   }
-  // The large ones that stay put ("BLAST +1", "REVENGE!"): the newest one wins its place.
-  const still = popups.filter((p) => p.layer).sort((a, b) => b.t0 - a.t0);
-  const kept: Array<{ x: number; y: number; w: number; layer?: Layer }> = [];
-  for (const p of still) {
+  // The large ones: "SPILL +N" first, then "BLAST +1" and "REVENGE!". The newest one wins its place, the others go.
+  const large = popups.filter((p) => p.layer).sort((a, b) => Number(b.layer === "spill") - Number(a.layer === "spill") || b.t0 - a.t0);
+  const kept: Array<{ x: number; y: number; w: number }> = [];
+  for (const p of large) {
     ctx.font = popupFont(p);
     const w = ctx.measureText(p.text).width;
-    const x = p.x * z, y = p.y * z - (p.lift ?? 0);
-    if (kept.some((q) => q.layer === p.layer && Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < POPUP_GAP)) popups.splice(popups.indexOf(p), 1);
-    else kept.push({ x, y, w, layer: p.layer });
+    const x = p.x * z, y = p.y * z - (p.lift ?? 0) - (p.layer === "spill" ? (fx.time - p.t0) * POPUP_RISE : 0);
+    if (kept.some((q) => Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < POPUP_GAP + 3)) popups.splice(popups.indexOf(p), 1);
+    else kept.push({ x, y, w });
   }
 }
 
@@ -2059,7 +2059,7 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void 
     if (layer === "spill") {
       // Never under the timer and the sink countdown nor cut off at the side: it names what just happened.
       const wide = wideLayout(fx.camera.viewW, fx.camera.viewH); // there the HUD is left of the arena
-      const free = Math.max(wide ? 0 : timerTop(fx) + 98, fx.camera.worldToScreen(0, C).y) + 16;
+      const free = wide ? 0 : Math.max(timerTop(fx) + 98, fx.camera.worldToScreen(0, C).y) + 16;
       const lift = p.lift ?? 0;
       if (s.y - lift < free + 28) py = fx.camera.worldToScreen(p.x, p.y + 48).y + 74 + (lift - SPILL_TEXT_LIFT) - age * 14; // top rows: under the bomb instead
       const minX = (wide ? fx.camera.worldToScreen(0, 0).x : 0) + 72;
