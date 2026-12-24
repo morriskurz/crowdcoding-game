@@ -667,7 +667,6 @@ describe("status line", () => {
       ["Reactor in 20s", { reactorIn: 20 * T }, {}],
       ["SHORT FUSES IN 10", { nextIn: 10 * T }, {}],
       ["SPEED 5.5s", {}, { boost: 5.5 * T }],
-      ["KO x2 · 7s", {}, { hunt: 7 * T }],
       ["RING SINKS 3", { sinkIn: config.sinkWarnTicks }, {}],
       ["BACK IN 2", {}, { dead: true, respawn: 2 * T }],
       ["DROP REVENGE BOMB · 2", {}, { revenge: 2 * T }],
@@ -716,14 +715,12 @@ describe("event text", () => {
     ["Kim +1 KO", KO],
     ["SPILL +2", (_prev, next) => { for (const id of ["s1", "s2"]) next[id] = ent(id, "bomb", { type: SPILL_BOMB, owner: "b", rootOwner: "k", fuse: 4, fuseMax: 4 }, 380, 300); }],
     ["CHAIN x4", seq("k", { chainSeq: 0 }, { chainSeq: 1, chain: 4, chainCx: 6, chainCy: 3 })],
-    ["+2 UNTOUCHED", seq("c", { unhitSeq: 0 }, { unhitSeq: 1 })],
     ["FUSE 1.5s · BLAST +2", seq("round", { level: 2, fuse: 26 }, { level: 3, fuse: 22 })],
-    ["+3 CHAIN STOLEN", seq("k", { stealSeq: 0 }, { stealSeq: 1, steal: 3 })],
-    ["+5 LEADER KO!", seq("k", { bountySeq: 0 }, { bountySeq: 1 })],
+    ["+6 LEADER KO!", seq("k", { bountySeq: 0 }, { bountySeq: 1 })],
     ["Kim WINS!", seq("round", {}, { phase: "results", winner: "k" })],
   ];
   const event = (text: string) => EVENTS.find(([s]) => s === text)![1];
-  const FIELD = /BOMB$|^SPEED \+|^BLAST|^MAX|REVENGE!|KO|SPILL|CHAIN|UNTOUCHED|^FUSE|FUSES!|STOLEN|WINS|LOST|SPLASH/;
+  const FIELD = /BOMB$|^SPEED \+|^BLAST|^MAX|REVENGE!|KO|SPILL|CHAIN|^FUSE|FUSES!|WINS|LOST|SPLASH/;
 
   function at(time: number, me = "m") {
     const fx = mockFx(time);
@@ -776,9 +773,9 @@ describe("event text", () => {
     happen(20200.3, [seq("a", { deaths: 0 }, { deaths: 1, killer: "c" })]);
     happen(20200.6, [event("REVENGE!"), event("SPEED +30%")]);
     expect(words(20200.7)).toEqual(["Kim +1 KO"]);
-    happen(20201.2, [event("+5 LEADER KO!")]);
-    expect(words(20201.2)).toEqual(["+5 LEADER KO!"]);
-    expect(words(20202.6)).toEqual(["+5 LEADER KO!"]);
+    happen(20201.2, [event("+6 LEADER KO!")]);
+    expect(words(20201.2)).toEqual(["+6 LEADER KO!"]);
+    expect(words(20202.6)).toEqual(["+6 LEADER KO!"]);
     expect(words(20202.8)).toEqual([]);
   });
 
@@ -849,7 +846,7 @@ describe("event text", () => {
 
   it("still plays the sounds and sparks of the events that get no text", () => {
     reset(20340);
-    const fx = happen(20340, [event("Kim WINS!"), event("SPEED +30%"), event("SPILL +2"), event("+5 LEADER KO!"), KO, seq("k", { score: 0 }, { score: 6 })]);
+    const fx = happen(20340, [event("Kim WINS!"), event("SPEED +30%"), event("SPILL +2"), event("+6 LEADER KO!"), KO, seq("k", { score: 0 }, { score: 6 })]);
     const sounds = fx.sfx.play.mock.calls.map(([n]: any[]) => n), colors = fx.particles.emit.mock.calls.map(([o]: any[]) => o.color);
     for (const n of ["powerup", "pickup", "hurt"]) expect(sounds).toContain(n);
     for (const c of ["#ffd54a", "#35e0ff", "#ff2d2d", playerColor("b"), playerColor("k")]) expect(colors).toContain(c);
@@ -993,7 +990,7 @@ describe("the event text in a crowd", () => {
         ents[id] = {
           ...ent(id, "player", {
             dead, revenge: dead && i % 2 ? 40 : 0, respawn: 40, lead: i === 1 || i === 9, shield: i % 6 === 1, koRange: dead ? 0 : i % 5, bombs: 1 + (i % 2), extraIn: 100,
-            hunt: i % 7 === 2 ? 100 : 0, boost: i % 6 === 3 ? 60 : 0, protect: i % 6 === 5 ? 20 : 0,
+            boost: i % 6 === 3 ? 60 : 0, protect: i % 6 === 5 ? 20 : 0,
           }, cell(config.cols), cell(config.rows)),
           r: 15, vx: i % 2 ? r(-5, 5) : 0, vy: i % 2 ? 0 : r(-5, 5),
         };
@@ -1085,7 +1082,7 @@ describe("no text on the field", () => {
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
     const blast = { ticksLeft: 5, up: 1, down: 1, left: 1, right: 1 };
     const states: Array<[string, Record<string, unknown>]> = [
-      ...[{}, { hunt: 100 }, { hunt: 1 }, { lead: true, leadTicks: 50, hunt: 50, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { koRange: 5, bombs: 2 },
+      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { koRange: 5, bombs: 2 },
         { dead: true }, { dead: true, revenge: 30 }, { dead: true, revenge: 30, lead: true }, { dead: true, drowned: true, respawn: 40 }, { dead: true, drowned: true, respawn: 10, revenge: 5 },
       ].map((d): [string, Record<string, unknown>] => ["player", d]),
       ...["normal", REVENGE_BOMB, SPILL_BOMB].map((type): [string, Record<string, unknown>] => ["bomb", { type, owner: "a", fuse: 10, fuseMax: 45, slide: 10, dx: 1, dy: 0 }]),
@@ -1364,7 +1361,6 @@ describe("sinking rings", () => {
 
 describe("chain leader", () => {
   const RED = "#ff2d2d";
-  const ARC = "#ffe3ea";
   type Arc = { r: number; from: number; to: number; style: string; alpha: number };
 
   /** Records texts and every stroked arc with its colour and alpha. */
@@ -1421,31 +1417,11 @@ describe("chain leader", () => {
     expect(Math.max(...red.map((a) => a.alpha))).toBeCloseTo(0.35);
   });
 
-  it("fills the progress arc clockwise from the top with the time as leader", () => {
-    const arc = (leadTicks: number) => draw({ lead: true, leadTicks }).arcs.find((a) => a.style === ARC);
-    expect(arc(0)).toBeUndefined();
-    const third = arc(config.leaderUnhitTicks / 3)!;
-    expect(third.from).toBeCloseTo(-Math.PI / 2);
-    expect(third.to - third.from).toBeCloseTo((Math.PI * 2) / 3);
-    const over = arc(config.leaderUnhitTicks * 2)!;
-    expect(over.to - over.from).toBeCloseTo(Math.PI * 2);
-  });
-
-  it("shows a red crosshair, no text, only while the hunt runs", () => {
-    const badge = (hunt: number, time = 1) => draw({ hunt }, time);
-    const ring = (c: ReturnType<typeof draw>) => c.arcs.find((a) => a.style === RED);
-    expect(ring(badge(config.leaderHuntTicks))).toMatchObject({ r: 7, alpha: 1 });
-    expect(badge(config.leaderHuntTicks).texts).toEqual([]);
-    expect(ring(badge(0))).toBeUndefined();
-    // It blinks at the end.
-    expect([Math.PI / 48, Math.PI / 16].map((t) => ring(badge(1, t))!.alpha)).toEqual([1, 0.25]);
-  });
-
   it("pops up the leader bounty when bountySeq rises, in place of the KO text", () => {
     onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(3000)); // clears what earlier tests left
     const from = { bountySeq: 0, ko: 0, chainSeq: 0, score: 0 };
     const hit = change(from, { bountySeq: 1, ko: 1, chainSeq: 1, chain: 2, score: 6 }, 3000, "a");
-    const bounty = find(hit.texts, "+5 LEADER KO!")!;
+    const bounty = find(hit.texts, "+6 LEADER KO!")!;
     expect(bounty).toBeDefined();
     expect(find(hit.texts, "+1 KO")).toBeUndefined();
     expect(find(hit.texts, "2 chain")).toBeUndefined();
@@ -1453,13 +1429,6 @@ describe("chain leader", () => {
     const plain = change(from, { ...from, ko: 1, score: 1 }, 3010, "a");
     expect(find(plain.texts, "LEADER KO")).toBeUndefined();
     expect(plain.sounds).not.toContain("powerup");
-  });
-
-  it("pops up the survival bonus when unhitSeq rises", () => {
-    const from = { unhitSeq: 1, score: 4 };
-    const paid = change(from, { unhitSeq: 2, score: 6 }, 3020);
-    expect(find(paid.texts, "+2 UNTOUCHED")).toBeDefined();
-    expect(find(change(from, from, 3030).texts, "UNTOUCHED")).toBeUndefined();
   });
 
   it("marks the leader on the scoreboard", () => {
@@ -1473,49 +1442,13 @@ describe("chain leader", () => {
     expect(marks(false)).toBe(0);
   });
 
-  /** Red rings on a bomb while the players in `leads` have or lack the lead. */
-  function bombMarks(leads: Record<string, boolean>, bomb: Record<string, unknown>, time = 1) {
-    const ents: Ents = { round: roundEnt() };
-    for (const [id, lead] of Object.entries(leads)) ents[id] = ent(id, "player", { lead });
-    onSnapshot(null, ents, mockFx(time));
-    const c = recCtx();
-    drawEntity(c.ctx, ent("b1", "bomb", { fuse: config.fuseTicks, fuseMax: config.fuseTicks, ...bomb }), mockFx(time));
-    return c.arcs.filter((a) => a.style === RED);
-  }
-
-  it("marks the leader's bombs with a red ring outside the body, also late and while sliding", () => {
-    const leads = { a: true, b: false };
+  it("draws nothing red around the leader's bombs", () => {
+    onSnapshot(null, { round: roundEnt(), a: player({ lead: true }) }, mockFx(3050));
     for (const extra of [{}, { fuse: 5 }, { slide: 3, dx: 1, dy: 0 }]) {
-      const red = bombMarks(leads, { owner: "a", ...extra });
-      expect(red).toHaveLength(1);
-      expect(red[0].r).toBeGreaterThan(14);
-      expect(red[0].alpha).toBe(1);
-      expect(bombMarks(leads, { owner: "b", ...extra })).toHaveLength(0);
+      const c = recCtx();
+      drawEntity(c.ctx, ent("b1", "bomb", { owner: "a", fuse: config.fuseTicks, fuseMax: config.fuseTicks, ...extra }), mockFx(3050));
+      expect(c.arcs.filter((a) => a.style === RED)).toHaveLength(0);
     }
-  });
-
-  it("marks no reactor, spilled or revenge bomb, and none without a leader", () => {
-    for (const type of [REACTOR_BOMB, SPILL_BOMB, REVENGE_BOMB]) expect(bombMarks({ a: true }, { owner: "a", type })).toHaveLength(0);
-    drawOverlay(recCtx().ctx, mockFx(1)); // takes the spilled bomb off the frame's list
-    expect(bombMarks({ a: false }, { owner: "a" })).toHaveLength(0);
-    expect(bombMarks({ a: false }, { owner: "" })).toHaveLength(0);
-  });
-
-  it("moves the mark when the lead changes hands", () => {
-    const marks = (leads: Record<string, boolean>) => ["a", "b"].map((owner) => bombMarks(leads, { owner }).length);
-    expect(marks({ a: true, b: false })).toEqual([1, 0]);
-    expect(marks({ a: false, b: true })).toEqual([0, 1]);
-  });
-
-  it("pops up no stolen chain without a rise or across a round change", () => {
-    const same = { stealSeq: 1, steal: 2 };
-    expect(find(change(same, same, 3060).texts, "STOLEN")).toBeUndefined();
-    const fx = mockFx(3070);
-    const next = ent("round", "round", { phase: "play", round: 2 });
-    onSnapshot({ round: roundEnt(), a: player({ stealSeq: 0 }) }, { round: next, a: player(same) }, fx);
-    const c = recCtx();
-    drawOverlay(c.ctx, fx);
-    expect(find(c.texts, "STOLEN")).toBeUndefined();
   });
 });
 
