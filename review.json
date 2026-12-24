@@ -47,6 +47,42 @@
       ],
       "packagesTree": "1703ce958440c238d8d5539ec60bc35572cba657+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
       "at": "2026-12-24T06:27:29.963Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "When a player with unused bombs is knocked out by a blast, one fast-blinking bomb per unused bomb appears on the death cell (further ones on free neighbouring floor cells) and blasts 4 ticks (0.25 s) later with the victim's full blast range",
+          "met": true,
+          "evidence": "after/video.mp4 about 10.8-11.0 s: two flashing spill bombs on the knocked-out player's death cell and the cell next to it, then a cross blast; rules.ts spillBombs, spillFuseTicks=4; rules.test.ts:983 passes"
+        },
+        {
+          "text": "Each such blast adds 1 to the chain length of the player credited with the knockout, and its knockouts and shockwaves count for that player",
+          "met": true,
+          "evidence": "rules.ts explodeBombs: spill blasts have rootOwner=killer and are added to that chain; rules.test.ts:1001, 1014, 1021 pass"
+        },
+        {
+          "text": "A player with no unused bomb (all their bombs lie on the field) spills nothing; a player who drowned spills nothing",
+          "met": true,
+          "evidence": "rules.ts spillBombs returns when no bomb is left or the cell is WATER; rules.test.ts:1071 and 1078 pass"
+        },
+        {
+          "text": "The spilled bombs look clearly different from a normal bomb (in the victim's colour, flashing fast) and the victim still has the same number of bombs after respawning",
+          "met": true,
+          "evidence": "after/shot-3 and video: dark backing disc, white and victim-colour rings, flashing body, unlike the dark normal bomb; rules.test.ts:1093 passes (bomb count kept); 278/278 tests pass"
+        },
+        {
+          "text": "In the after clip a knockout is followed by an extra cross-shaped blast at the place where the player fell",
+          "met": true,
+          "evidence": "after/video.mp4 about 10.8-11.8 s: after the knockout a white cross with lime outline and shockwave rings goes off at the death spot under 'SPILL +2'; readable at 390 px width; no such blast in the before shots"
+        }
+      ],
+      "findings": [],
+      "packagesTree": "d0f5393c87dd5a7a8ac749d05e3daa87eafc8507+9d73ae50a496cdd2f251be5510f5c7c9cff50dc5",
+      "at": "2026-12-24T06:35:09.601Z"
     }
   ]
 }
