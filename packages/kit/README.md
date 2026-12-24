@@ -19,7 +19,7 @@ The client renderer imports `assets` (a `GameAssets`) and `rules` from the game 
 | `drawEntity(ctx, e, fx)` (required) | every frame, per visible entity (others interpolated, you predicted) | world |
 | `drawOverlay(ctx, fx)` | every frame, after particles | screen |
 | `onSnapshot(prev, next, fx)` | once per server snapshot (15 Hz): diff to fire particles/sfx/shake | |
-| `nameStyle(e, name, fx)` | every frame, per named entity: `{ color?, alpha?, dy?, size? }` for the name the renderer draws (clamped) | |
+| `nameStyle(e, name, fx)` | every frame, per named entity: `{ color?, alpha?, dy?, size? }` for the name the renderer draws (clamped; `alpha` at least 0.3 for players, 0 for spectators) | |
 
 Player names are drawn by the renderer, never by game code; a game styles them with `nameStyle`.
 
