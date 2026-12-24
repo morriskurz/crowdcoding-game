@@ -16,13 +16,17 @@ export const config = {
   stickDeadZone: 0.3,
 
   // Bombs
-  fuseTicks: 45, // 3 s, the same for every bomb a living player drops, all round long
+  fuseTicks: 45, // 3 s, the same for every bomb a living player drops, all round long; only Heavy bombs differ (heavyFuseTicks)
   blastRange: 2, // cells per arm at round start
   maxBlastRange: 6, // pickups never push the range past this
   bombsPerPlayer: 1, // bombs a player holds at the start of a round
   extraBombTicks: 300, // 20 s after a player's bomb blasts they earn one more bomb, kept until the round ends
   maxBombsHeld: 2, // a player never holds more bombs than this
   blastTicks: 8, // how long a blast burns (and kills) after it goes off
+  heavyChargeTicks: 15, // 1 s: keep the button held this long, standing still on the bomb just dropped, and it becomes a Heavy bomb
+  heavyFuseTicks: 75, // 5 s, counted from the moment the bomb becomes heavy
+  heavyRangeBonus: 2, // cells per arm on top of the owner's normal reach; may exceed maxBlastRange
+  heavyRingPx: 40, // diameter in arena px of the pulsing ring around a Heavy bomb, also of the ring that fills while charging
 
   // Pickups dropped by broken bricks
   pickupChance: 0.12,
