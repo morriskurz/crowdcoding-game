@@ -870,6 +870,42 @@ describe("ghost revenge", () => {
     expect(name(0)).toMatchObject({ dy: -2, alpha: 0.4 });
   });
 
+  it("draws the ghost's bomb at least 12 px big, over the other popups, with REVENGE! on top and clear of them", () => {
+    const fx = mockFx(4150);
+    const log: { s: string; y: number }[] = [];
+    let arc = { y: 0, r: 0 };
+    let shift = 0;
+    const t: Record<string, unknown> = {};
+    const ctx: any = new Proxy(t, {
+      get(_t, prop) {
+        if (prop === "translate") return (_x: number, y: number) => { shift = y; };
+        if (prop === "restore") return () => { shift = 0; };
+        if (prop === "arc") return (_x: number, y: number, r: number) => { arc = { y: y + shift, r }; };
+        if (prop === "fill") return () => { if (t.fillStyle === PURPLE && arc.r >= 12) log.push({ s: "mark", y: arc.y - arc.r }); };
+        if (prop === "strokeText") return (s: string, _x: number, y: number) => { log.push({ s: `outline ${s}`, y }); };
+        if (prop === "fillText") return (s: string, _x: number, y: number) => { log.push({ s, y }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        return () => undefined;
+      },
+    });
+    const g = ghost({ revenge: FULL, deaths: 1, killer: "k", revengeSeq: 1 });
+    onSnapshot({ round: roundEnt(), a: ent("a", "player", { deaths: 0, revengeSeq: 0 }) }, { round: roundEnt(), a: g }, fx);
+    drawEntity(recCtx().ctx, g, fx);
+    drawOverlay(ctx, fx);
+    const at = (s: string) => log.findIndex((l) => l.s === s);
+    expect(at("+1 player")).toBeGreaterThanOrEqual(0);
+    expect(at("mark")).toBeGreaterThan(at("+1 player"));
+    expect(at("outline REVENGE!")).toBeGreaterThan(at("mark"));
+    expect(at("REVENGE!")).toBeGreaterThan(at("outline REVENGE!"));
+    expect(log[at("REVENGE!")].y - log[at("+1 player")].y).toBeGreaterThan(40);
+    // The name's baseline (6 px over the head, plus dy) is above the bomb.
+    expect(g.y - g.r - 6 + nameStyle(g, "a", fx).dy!).toBeLessThan(log[at("mark")].y);
+    // Each marker lasts one frame: a ghost that is gone leaves none behind.
+    log.length = 0;
+    drawOverlay(ctx, fx);
+    expect(at("mark")).toBe(-1);
+  });
+
   it("leaves the splash where a player drowned and draws the ghost where it is now", () => {
     const start = config.respawnTicks;
     draw(ghost({ drowned: true, respawn: start, revenge: FULL }, 100), 4000);

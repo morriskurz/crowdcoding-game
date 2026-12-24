@@ -28,7 +28,9 @@ const REVENGE_TEXT = "#d9a6ff"; // popup: lighter, to read over its dark outline
 const REVENGE_LIGHT = "#f3e4ff";
 const REVENGE_RING_GAP = 8; // px between the ghost's body and its timer ring; more when it also wears the leader's ring
 const REVENGE_RING_GAP_LEAD = 14;
-const REVENGE_ICON_R = 7; // the bomb over the head of a ghost that still has one
+const REVENGE_ICON_R = 12; // the bomb over the head of a ghost that still has one
+const REVENGE_FUSE_H = 15; // its fuse and spark reach this far above the body
+const REVENGE_SPARK = "#ffd21f";
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 export const scene: Scene = {
@@ -42,8 +44,9 @@ type Ents = Record<string, Entity>;
 
 // Client-only effect state, fed by snapshots (never game state).
 let latest: Ents = {};
-interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean }
-const popups: Popup[] = [];
+interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; top?: boolean }
+const popups: Popup[] = []; // a `top` popup stays put, over the ghost markers and all other popups
+const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles and popups
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null;
 let flashStart = -Infinity;
@@ -617,18 +620,49 @@ function drawGhost(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, u
     ctx.beginPath();
     ctx.arc(e.x, e.y - 3, ringR, Math.PI * 1.5 - share * Math.PI * 2, Math.PI * 1.5);
     ctx.stroke();
-    // The bomb it holds, clear of the ring.
-    const by = e.y - 3 - ringR - REVENGE_ICON_R - 3;
-    ctx.fillStyle = REVENGE_COLOR;
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(e.x, by, REVENGE_ICON_R, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    drawSkull(ctx, e.x, by, REVENGE_ICON_R * 0.8); // small enough to leave a purple rim
+    // The bomb it holds, clear of the ring. Drawn by the overlay: particles, names and popups would cover it here.
+    ghostMarks.push({ x: e.x, y: e.y - 3 - ringR - REVENGE_ICON_R - 3 });
   }
   ctx.restore();
+}
+
+/** The bomb an armed ghost holds: purple with a dark outline, a skull and a burning fuse. (x, y) is the middle of its body. */
+function drawGhostMark(ctx: CanvasRenderingContext2D, x: number, y: number, time: number): void {
+  const r = REVENGE_ICON_R;
+  const sx = x + r * 0.75, sy = y - r - REVENGE_FUSE_H + 9;
+  ctx.lineCap = "round";
+  for (const [color, w] of [[REVENGE_DARK, 6], [REVENGE_LIGHT, 2.5]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r + 1);
+    ctx.quadraticCurveTo(x + r * 0.1, sy, sx, sy);
+    ctx.stroke();
+  }
+  ctx.fillStyle = REVENGE_COLOR;
+  ctx.strokeStyle = REVENGE_DARK;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  drawSkull(ctx, x, y + 0.5, r * 0.8); // small enough to leave a purple rim
+  const spark = 7 + pulse(time, 0.4);
+  ctx.fillStyle = REVENGE_SPARK;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4, d = i % 2 === 0 ? spark : spark * 0.5;
+    ctx.lineTo(sx + Math.cos(a) * d, sy + Math.sin(a) * d);
+  }
+  ctx.closePath();
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 4;
+  ctx.stroke(); // dark rim: the spark must show in front of a blast too
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(sx, sy, 2, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 /** Just pushed by a shockwave: white speed lines trail behind and a puff of dust stays where the push began. */
@@ -893,13 +927,16 @@ function drawRevengeBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void
   const r = e.r * (0.86 + 0.1 * beat);
   const x0 = e.x - C / 2, y0 = e.y - C / 2;
   ctx.save();
-  ctx.globalAlpha = 0.4 + 0.25 * beat;
+  ctx.globalAlpha = 0.55 + 0.15 * Math.sin(fx.time * 12); // slower than the bomb: a glow, not a flicker
   ctx.fillStyle = REVENGE_COLOR;
   ctx.fillRect(x0, y0, C, C);
   ctx.globalAlpha = 1;
-  ctx.strokeStyle = REVENGE_LIGHT;
-  ctx.lineWidth = 2.5;
-  ctx.strokeRect(x0 + 1.5, y0 + 1.5, C - 3, C - 3);
+  ctx.lineJoin = "round";
+  for (const [color, w] of [[REVENGE_DARK, 8], [REVENGE_TEXT, 4]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.strokeRect(x0 + 1, y0 + 1, C - 2, C - 2);
+  }
   drawGlow(ctx, e.x, e.y, r * 2, REVENGE_COLOR, 0.4 + 0.4 * beat);
   const g = ctx.createRadialGradient(e.x - r * 0.4, e.y - r * 0.4, r * 0.1, e.x, e.y, r);
   g.addColorStop(0, "#dcb0ff");
@@ -1123,7 +1160,7 @@ export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
   if (dead && num(d.revenge, 0) > 0) {
     // Above the bomb the ghost holds.
     const gap = d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP;
-    return { color: playerColor(e.id), alpha: 0.9, dy: -(gap + 2 * REVENGE_ICON_R + 4), size: 12 };
+    return { color: playerColor(e.id), alpha: 0.9, dy: -(gap + 2 * REVENGE_ICON_R + REVENGE_FUSE_H + 3), size: 12 };
   }
   // The renderer's baseline is 6 px above the head; a living player's name sits on top of the bomb pips.
   return { color: playerColor(e.id), alpha: dead ? 0.4 : 1, dy: dead ? -2 : -(headroom(d) + 2 * PIP_R), size: 12 };
@@ -1131,8 +1168,8 @@ export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
 
 // --- snapshot effects ------------------------------------------------------------------------------------
 
-function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean): void {
-  popups.push({ x, y, text, color, t0: fx.time, life, size, outline });
+function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean, top?: boolean): void {
+  popups.push({ x, y, text, color, t0: fx.time, life, size, outline, top });
   if (popups.length > 40) popups.shift();
 }
 
@@ -1322,7 +1359,10 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
-    if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) popup(p.x, p.y - 30, "REVENGE!", REVENGE_TEXT, fx, 1.4, 20, true);
+    if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
+      // Under the bomb's tile: the popups of the knockout a moment ago are still rising above it.
+      popup(centre(Math.floor(p.x / C)), centre(Math.floor(p.y / C)) + C / 2 + 16, "REVENGE!", REVENGE_TEXT, fx, 1.4, 24, true, true);
+    }
     const unhit = num(b.unhitSeq, 0) > num(a.unhitSeq, 0);
     if (unhit) {
       popup(p.x, p.y - 84, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", fx, 2, 20, true);
@@ -1380,6 +1420,31 @@ function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h
   ctx.fill();
 }
 
+/** Popups float up from where they happened and fade; `top` ones stay where they are and fade late. */
+function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, top: boolean): void {
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const p = popups[i];
+    if ((p.top === true) !== top) continue;
+    const age = fx.time - p.t0;
+    const left = 1 - age / (p.life ?? 1.4);
+    const s = fx.camera.worldToScreen(p.x, p.y);
+    ctx.globalAlpha = clamp(top ? left * 2.5 : left, 0, 1);
+    const py = s.y - (top ? 0 : age * 28);
+    ctx.font = `bold ${p.size ?? 17}px system-ui, sans-serif`;
+    if (p.outline) {
+      ctx.lineJoin = "round";
+      ctx.lineWidth = top ? 6 : 5;
+      ctx.strokeStyle = top ? REVENGE_DARK : "rgba(0,0,0,0.85)";
+      ctx.strokeText(p.text, s.x, py);
+    } else {
+      ctx.fillStyle = "rgba(0,0,0,0.6)";
+      ctx.fillText(p.text, s.x + 1, py + 1);
+    }
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, s.x, py);
+  }
+}
+
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = fx.camera.viewW;
   const H = fx.camera.viewH;
@@ -1402,30 +1467,20 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Popups float up from where they happened.
-  ctx.font = "bold 17px system-ui, sans-serif";
-  for (let i = popups.length - 1; i >= 0; i--) {
-    const p = popups[i];
-    const age = fx.time - p.t0;
-    const life = p.life ?? 1.4;
-    if (age > life) { popups.splice(i, 1); continue; }
-    const s = fx.camera.worldToScreen(p.x, p.y);
-    ctx.globalAlpha = clamp(1 - age / life, 0, 1);
-    const py = s.y - age * 28;
-    if (p.size) ctx.font = `bold ${p.size}px system-ui, sans-serif`;
-    if (p.outline) {
-      ctx.lineJoin = "round";
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = "rgba(0,0,0,0.85)";
-      ctx.strokeText(p.text, s.x, py);
-    } else {
-      ctx.fillStyle = "rgba(0,0,0,0.6)";
-      ctx.fillText(p.text, s.x + 1, py + 1);
-    }
-    ctx.fillStyle = p.color;
-    ctx.fillText(p.text, s.x, py);
-    if (p.size) ctx.font = "bold 17px system-ui, sans-serif";
+  for (let i = popups.length - 1; i >= 0; i--) if (fx.time - popups[i].t0 > (popups[i].life ?? 1.4)) popups.splice(i, 1);
+  drawPopups(ctx, fx, false);
+  // Over the other popups: the bombs of the armed ghosts, then "REVENGE!".
+  ctx.globalAlpha = 1;
+  for (const m of ghostMarks) {
+    const s = fx.camera.worldToScreen(m.x, m.y);
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.scale(fx.camera.zoom, fx.camera.zoom);
+    drawGhostMark(ctx, 0, 0, fx.time);
+    ctx.restore();
   }
+  ghostMarks.length = 0;
+  drawPopups(ctx, fx, true);
   ctx.globalAlpha = 1;
 
   // Timer + own knockouts: top centre (below the host's status line on narrow screens).
