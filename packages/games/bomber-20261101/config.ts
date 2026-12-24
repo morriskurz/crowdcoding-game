@@ -54,11 +54,14 @@ export const config = {
   revengeRange: 0, // blast arm length in cells: 0 = only the bomb's own tile
   ghostSpeed: 6, // px per tick a ghost drifts (over bricks and water too)
 
-  // Crown
-  crownTicks: 75, // ticks the leader's gold crown lasts (5 s)
+  // Chain multiplier
   chainMultMinChain: 3, // bombs in a chain needed to earn the score multiplier
   chainMultTicks: 150, // multiplier lasts 10 s
   chainMultFactor: 1.5, // score factor on knockouts while active
+
+  // Chain badge
+  chainBadgeSecs: 3, // seconds the white chain-count number stays over the cell of a chain's first bomb
+  chainBadgePx: 32, // px font size of that number
 
   // Chain leader (red ring)
   leaderBountyPoints: 5, // extra score for the player who knocks out the chain leader
