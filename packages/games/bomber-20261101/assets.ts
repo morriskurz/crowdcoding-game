@@ -1502,6 +1502,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     });
   }
 
+  let hudBottom = Math.max(py + 58, narrow ? boardBottom : 0);
   // When the next ring sinks: under the timer, on narrow screens under the scoreboard.
   const live = playing();
   if (live && live.sunk < config.sinkMaxRings && live.sinkIn > 0) {
@@ -1532,22 +1533,30 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     panel(ctx, x - w / 2, y - h / 2, w, h, 0.75);
     ctx.fillStyle = warn ? "#ff5a47" : "#ffffff";
     ctx.fillText(text, x, y + 1);
+    hudBottom = Math.max(hudBottom, y + h / 2);
   }
 
-  // Knocked out: who did it and the respawn countdown.
+  // Knocked out: a slim banner under the rest of the HUD, so the ghost stays in view while its player steers it.
   ctx.textAlign = "center";
   if (me && play && dataOf(me).dead === true) {
     const by = str(dataOf(me).killer, "");
     const left = Math.max(1, Math.ceil(num(dataOf(me).respawn, 0) / config.tickHz));
-    const line1 = by ? `Knocked out by ${name(by)}` : "Knocked out!";
-    ctx.font = "bold 26px system-ui, sans-serif";
-    const bw = Math.min(W - 16, ctx.measureText(line1).width + 48);
-    panel(ctx, W / 2 - bw / 2, H / 2 - 44, bw, 80, 0.65);
-    ctx.fillStyle = "#ff8a8a";
-    ctx.fillText(line1, W / 2, H / 2 - 18, W - 40);
-    ctx.font = "17px system-ui, sans-serif";
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(`Respawn in ${left}…`, W / 2, H / 2 + 16);
+    const armed = num(dataOf(me).revenge, 0) > 0;
+    const info = `${by ? `Knocked out by ${name(by)}` : "Knocked out!"} · Respawn in ${left}`;
+    const hint = armed ? "Move + drop your REVENGE bomb!" : "Revenge bomb placed";
+    const infoFont = "bold 14px system-ui, sans-serif";
+    const hintFont = armed ? "bold 18px system-ui, sans-serif" : "14px system-ui, sans-serif";
+    ctx.font = infoFont;
+    const infoW = ctx.measureText(info).width;
+    ctx.font = hintFont;
+    const bw = Math.min(W - 16, scene.width * fx.camera.zoom, Math.max(infoW, ctx.measureText(hint).width) + 24);
+    const y = hudBottom + 4;
+    panel(ctx, W / 2 - bw / 2, y, bw, 46, 0.5);
+    ctx.fillStyle = armed ? REVENGE_TEXT : "rgba(217,166,255,0.7)";
+    ctx.fillText(hint, W / 2, y + 32, bw - 16);
+    ctx.font = infoFont;
+    ctx.fillStyle = "#ffb0b0";
+    ctx.fillText(info, W / 2, y + 12, bw - 16);
   }
 
   // Results: the round's table.

@@ -917,6 +917,62 @@ describe("ghost revenge", () => {
     expect(texts(1, 1, 4210).map((t) => t.s)).not.toContain("REVENGE!");
   });
 
+  /** The local player's HUD on a `viewW` x `viewH` screen: texts with font size and place, and the panels. */
+  function hud(data: Record<string, unknown>, viewW = 800, viewH = 600, names: Record<string, string> = { k: "Kim" }) {
+    const fx = mockFx(4400);
+    const zoom = Math.min(viewW / (config.cols * config.cell + 24), (viewH - 90) / (config.rows * config.cell + 24));
+    const top = (viewH - config.rows * config.cell * zoom) / 2;
+    Object.assign(fx, { me: "a", names });
+    Object.assign(fx.camera, { viewW, viewH, zoom, worldToScreen: (x: number, y: number) => ({ x: x * zoom, y: top + y * zoom }) });
+    const others = ["b", "c"].map((id) => [id, ent(id, "player", {})]);
+    const round = ent("round", "round", { phase: "play", round: 1, sunk: 0, sinkIn: 300, tiles: ".".repeat(config.cols * config.rows) });
+    onSnapshot(null, { round, a: ent("a", "player", data), ...Object.fromEntries(others) }, fx);
+    const texts: { s: string; y: number; w: number; size: number; style: string }[] = [];
+    const t: Record<string, unknown> = {};
+    const size = () => Number(/(\d+)px/.exec(String(t.font))?.[1]);
+    const ctx: any = new Proxy(t, {
+      get(_t, prop) {
+        if (prop === "measureText") return (s: string) => ({ width: s.length * size() * 0.55 });
+        if (prop === "fillText") return (s: string, _x: number, y: number, max = Infinity) => {
+          texts.push({ s, y, w: Math.min(max, s.length * size() * 0.55), size: size(), style: String(t.fillStyle) });
+        };
+        return () => undefined;
+      },
+    });
+    drawOverlay(ctx, fx);
+    return texts;
+  }
+  const HINT = "Move + drop your REVENGE bomb!";
+  const PLACED = "Revenge bomb placed";
+
+  it("tells the knocked-out local player to drop the revenge bomb, then that it is placed", () => {
+    const armed = hud({ dead: true, killer: "k", respawn: 30, revenge: 30 });
+    expect(armed.find((t) => t.s === HINT)?.style).toBe("#d9a6ff");
+    expect(armed.map((t) => t.s)).toContain("Knocked out by Kim · Respawn in 2");
+    expect(armed.map((t) => t.s)).not.toContain(PLACED);
+    const used = hud({ dead: true, killer: "", respawn: 15, revenge: 0 });
+    expect(used.map((t) => t.s)).toContain("Knocked out! · Respawn in 1");
+    expect(used.map((t) => t.s)).toContain(PLACED);
+    expect(used.map((t) => t.s)).not.toContain(HINT);
+    expect(used.find((t) => t.s === PLACED)!.size).toBeLessThan(armed.find((t) => t.s === HINT)!.size);
+    expect(hud({ dead: false, revenge: 0 }).map((t) => t.s).join("|")).not.toMatch(/revenge|knocked|respawn/i);
+  });
+
+  it("keeps the knocked-out banner in the upper arena, readable and inside its width", () => {
+    for (const [w, h] of [[390, 844], [390, 664], [844, 390], [1280, 720]]) {
+      const zoom = Math.min(w / (config.cols * config.cell + 24), (h - 90) / (config.rows * config.cell + 24));
+      const texts = hud({ dead: true, killer: "k", respawn: 30, revenge: 30 }, w, h, { k: "A very long player name" });
+      const lines = texts.filter((t) => /revenge|knocked/i.test(t.s));
+      expect(lines).toHaveLength(2);
+      for (const l of lines) {
+        expect(l.size).toBeGreaterThanOrEqual(14);
+        expect(l.w).toBeLessThan(Math.min(w, config.cols * config.cell * zoom));
+        expect(l.y + 14).toBeLessThan(h / 2 - config.cell * zoom);
+        for (const o of texts) if (!lines.includes(o) && !/^\d\. |SCORE|^0$/.test(o.s)) expect(Math.abs(o.y - l.y)).toBeGreaterThanOrEqual(14);
+      }
+    }
+  });
+
   it("does not count a revenge bomb as one of the owner's bombs", () => {
     const a = ent("a", "player", { bombs: 1 });
     const ready = (type: string) => {
