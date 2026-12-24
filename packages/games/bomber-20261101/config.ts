@@ -60,11 +60,7 @@ export const config = {
   reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
 
   // Chain leader (red ring)
-  leaderBountyPoints: 5, // extra score for the player who knocks out the chain leader
-  leaderHuntFactor: 2, // knockout score factor for that knocker while the hunt multiplier runs
-  leaderHuntTicks: 150, // hunt multiplier lasts 10 s
-  leaderUnhitTicks: 675, // 45 s as leader without being knocked out earns the bonus
-  leaderUnhitPoints: 2, // score for each such 45 s
+  leaderBountyPoints: 5, // the only leader bonus, paid on top of the knockout's 1 point for knocking out the chain leader (red ring)
 
   // Score burst (particles at the scorer when its score rises)
   scoreBurstCount: 36, // particles for a gain of 1 point

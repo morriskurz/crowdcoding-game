@@ -19,9 +19,7 @@ const WARN_COLOR = "#ff3d14";
 const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
 const DOOMED_FOAM = "#ffffff";
 const FOAM_W = 4; // px
-const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring, hunt badge, event texts
-const LEADER_ARC_COLOR = "#ffe3ea"; // progress to the survival bonus, on the red ring
-const HUNT_ENDING_TICKS = 30; // the hunt badge blinks for the last 2 s
+const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring and event text
 const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
 const REVENGE_DARK = "#2a0a4a";
 const REVENGE_TEXT = "#d9a6ff"; // its text: lighter, to read over a dark outline
@@ -83,7 +81,6 @@ const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn th
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
 const liveBombs = new Map<string, number>(); // bombs on the field by owner id, rebuilt every snapshot
 let leader: string | null = null; // the spectator camera's top scorer
-let chainLeadId: string | null = null; // the chain leader (the bounty target), from the last snapshot: their bombs carry a red mark
 let flashStart = -Infinity;
 const chainHits: Array<{ killer: string; t: number }> = []; // recent chain knockouts: 5 within a second flash the screen
 let latestAt = 0; // fx.time of the last snapshot
@@ -656,16 +653,16 @@ function drawStreakPips(ctx: CanvasRenderingContext2D, x: number, y: number, n: 
   }
 }
 
-/** Red target ring around the chain leader; a bright arc fills it clockwise until the survival bonus is paid. */
+/** Red target ring around the chain leader. */
 function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
   const alpha = d.dead === true ? 0.35 : 1;
   const beat = 0.5 + 0.5 * Math.sin(fx.time * Math.PI * 3); // 1.5 Hz
   const r = e.r + 6 + 1.5 * beat;
-  const ring = (radius: number, color: string, width: number, share = 1) => {
+  const ring = (radius: number, color: string, width: number) => {
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
     ctx.beginPath();
-    ctx.arc(e.x, e.y, radius, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.arc(e.x, e.y, radius, 0, Math.PI * 2);
     ctx.stroke();
   };
   ctx.save();
@@ -678,34 +675,6 @@ function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
   ring(r, "#0b0e14", 7); // dark edge: keeps the red apart from bricks and fire
   ctx.globalAlpha = alpha;
   ring(r, LEADER_COLOR, 4.5);
-  const share = clamp(num(d.leadTicks, 0) / config.leaderUnhitTicks, 0, 1);
-  if (share > 0) ring(r, LEADER_ARC_COLOR, 2.5, share);
-  ctx.restore();
-}
-
-/** Knockouts count double for this player: a red crosshair on the left of the head. */
-function drawHuntBadge(ctx: CanvasRenderingContext2D, e: Entity, hunt: number, fx: Fx): void {
-  const d = dataOf(e);
-  const x = e.x - e.r - (d.shield === true && d.lead === true ? 29 : 22), y = e.y - e.r + 7; // clear of the wider bubble
-  ctx.save();
-  ctx.globalAlpha = hunt >= HUNT_ENDING_TICKS || Math.sin(fx.time * 24) > 0 ? 1 : 0.25;
-  ctx.lineCap = "butt";
-  for (const [color, extra] of [["#0b0e14", 2], [LEADER_COLOR, 0]] as const) {
-    ctx.strokeStyle = ctx.fillStyle = color;
-    ctx.lineWidth = 2.6 + 2 * extra;
-    ctx.beginPath();
-    ctx.arc(x, y, 7, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-      ctx.moveTo(x + dx * 4.5, y + dy * 4.5);
-      ctx.lineTo(x + dx * (11 + extra), y + dy * (11 + extra));
-    }
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x, y, 2 + extra / 2, 0, Math.PI * 2);
-    ctx.fill();
-  }
   ctx.restore();
 }
 
@@ -1128,8 +1097,6 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.arc(e.x + ex + lx * 4.6, e.y - 1.5 + ly * 4.8, 2.4, 0, Math.PI * 2);
     ctx.fill();
   }
-  const hunt = num(d.hunt, 0);
-  if (hunt > 0) drawHuntBadge(ctx, e, hunt, fx);
   if (d.shield === true) drawBubbleRim(ctx, e, d);
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
   drawPips(ctx, e, d);
@@ -1212,32 +1179,6 @@ function drawBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.beginPath();
   ctx.arc(tipX, tipY, 2 + flick, 0, Math.PI * 2);
   ctx.fill();
-  ctx.restore();
-  if (chainLeadId !== null && str(d.owner, "") === chainLeadId) drawLeaderBombMark(ctx, e.x, e.y, r, fx.time);
-}
-
-/** Red crosshair on a bomb of the chain leader: a ring just outside the body and four ticks pointing in. */
-function drawLeaderBombMark(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, time: number): void {
-  const ringR = r + 4 + Math.sin(time * Math.PI * 3); // beats with the leader's own ring
-  ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.setLineDash([]);
-  ctx.lineCap = "butt";
-  // Dark below, red on top: the late fuse glows red as well.
-  for (const [color, width, extra] of [["#0b0e14", 6, 1.5], [LEADER_COLOR, 3, 0]] as const) {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.arc(x, y, ringR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-      const from = ringR + 4 + extra, to = ringR - 8 - extra;
-      ctx.moveTo(x + dx * from, y + dy * from);
-      ctx.lineTo(x + dx * to, y + dy * to);
-    }
-    ctx.stroke();
-  }
   ctx.restore();
 }
 
@@ -1868,7 +1809,7 @@ const GRID_COST = 40; // px a place off the event's axes counts as further away
 const UNSTABLE_COST = 120; // the same for a place that something is about to walk into
 
 /** Importance of the events. The local player's own beat others of the same rank, never those above. */
-const RANK = { winner: 11, bounty: 10, steal: 9, pressure: 8, untouched: 7, chain: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2, bomb: 1 } as const;
+const RANK = { winner: 9, bounty: 8, pressure: 7, chain: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2, bomb: 1 } as const;
 
 interface Point { x: number; y: number }
 export interface Box { x: number; y: number; w: number; h: number }
@@ -1919,8 +1860,7 @@ function recordBody(e: Entity, fx: Fx): void {
     vx = sliding ? (num(d.dx, 0) * C) / config.bombSlideTicksPerCell : 0;
     vy = sliding ? (num(d.dy, 0) * C) / config.bombSlideTicksPerCell : 0;
     const swollen = r * 1.16;
-    const marked = sliding || (chainLeadId !== null && d.owner === chainLeadId);
-    const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === SPILL_BOMB ? SPILL_RING_R + 5 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : swollen + (marked ? 14 : 8);
+    const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === SPILL_BOMB ? SPILL_RING_R + 5 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : swollen + (sliding ? 14 : 8);
     add(side, Math.max(side, swollen * 1.05 + 18), side, side); // the fuse sticks out at the top
     return;
   }
@@ -1939,7 +1879,6 @@ function recordBody(e: Entity, fx: Fx): void {
     const half = ((streak - 1) * STREAK_PIP_GAP) / 2 + STREAK_PIP_R + 2, y = r + streakDrop(d);
     add(half, STREAK_PIP_R + 2 - y, half, y + STREAK_PIP_R + 2);
   }
-  if (num(d.hunt, 0) > 0) add(r + 44, r + 7, 0, 7); // the crosshair left of the head
 }
 
 /** Everything recorded for this frame, on screen. */
@@ -2059,9 +1998,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latestAt = fx.time;
   for (const m of [shoveDirs, splashStart, shatters]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
-  chainLeadId = null;
   for (const e of Object.values(next)) {
-    if (e.kind === "player" && dataOf(e).lead === true) chainLeadId = e.id;
     // Revenge and spilled bombs use up none of the owner's, and the reactor has no owner.
     const type = dataOf(e).type;
     if (e.kind !== "bomb" || type === REVENGE_BOMB || type === REACTOR_BOMB || type === SPILL_BOMB) continue;
@@ -2239,19 +2176,13 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
-      offerText(fx, RANK.bounty, `+${config.leaderBountyPoints} LEADER KO!`, LEADER_COLOR, p.x, p.y, mine || p.id === myHunter);
+      // All the knockout gives: its own point and the bounty.
+      offerText(fx, RANK.bounty, `+${1 + config.leaderBountyPoints} LEADER KO!`, LEADER_COLOR, p.x, p.y, mine || p.id === myHunter);
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
-    if (pr.round === nr.round && num(b.stealSeq, 0) > num(a.stealSeq, 0)) {
-      offerText(fx, RANK.steal, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, p.x, p.y, mine || p.id === myHunter);
-    }
     if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
       offerText(fx, RANK.revenge, "REVENGE!", REVENGE_TEXT, p.x, p.y, mine);
-    }
-    if (num(b.unhitSeq, 0) > num(a.unhitSeq, 0)) {
-      offerText(fx, RANK.untouched, `+${config.leaderUnhitPoints} UNTOUCHED`, "#ff6b81", p.x, p.y, mine);
-      if (mine) fx.sfx.play("powerup");
     }
   }
 }
@@ -2312,8 +2243,6 @@ export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> |
   const due = (ticks: unknown): number => { const t = num(ticks, 0); return t > 0 && t <= ticksLeft ? t : Infinity; };
   const ring = num(rd.sunk, 0) < config.sinkMaxRings ? due(rd.sinkIn) : Infinity;
   if (ring <= config.sinkWarnTicks) return { text: `RING SINKS ${secsOf(ring)}`, color: "#ff5a47", urgent: true };
-  const hunt = num(me?.hunt, 0);
-  if (hunt > 0) return { text: `KO x${config.leaderHuntFactor} · ${secsOf(hunt)}s`, color: "#ff6b81", urgent: false };
   const boost = num(me?.boost, 0);
   if (boost > 0) return { text: `SPEED ${(boost / config.tickHz).toFixed(1)}s`, color: SPEED_COLOR, urgent: false };
   const fuses = due(rd.nextIn);
@@ -2349,7 +2278,6 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const players = Object.values(latest).filter((e) => e.kind === "player");
   const name = (id: string) => fx.names?.[id] ?? "player";
   const score = (e: Entity) => num(dataOf(e).score, 0);
-  const fmt = (s: number) => String(Math.floor(s)); // half points count for the ranking, but read as noise on screen
   const deaths = (e: Entity) => num(dataOf(e).deaths, 0);
   const ranked = [...players].sort((a, b) => score(b) - score(a) || deaths(a) - deaths(b) || (a.id < b.id ? -1 : 1));
   const me = fx.me ? latest[fx.me] : undefined;
@@ -2415,7 +2343,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   if (hasBoard) {
     const { x: bx, y: by, w: bw } = layout.board;
     hudBoard(ctx, bx, by, bw, "", top.map((p, i) => ({
-      name: meBelow && p === me ? `${myRank}. ${name(p.id)}` : name(p.id), value: fmt(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
+      name: meBelow && p === me ? `${myRank}. ${name(p.id)}` : name(p.id), value: String(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
       // The chain leader (the bounty target) wears the same red ring as in the arena.
       icon: dataOf(p).lead === true ? (g, x, y, r) => {
         g.fillStyle = playerColor(p.id);

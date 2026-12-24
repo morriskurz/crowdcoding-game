@@ -1,58 +1,57 @@
 [
   {
     "id": "t1",
-    "title": "kit: scoreboard without a title has no title row",
-    "tier": "opus",
-    "files": [
-      "packages/kit/src/hud.ts",
-      "packages/kit/src/hud.test.ts"
-    ],
-    "estMin": 5,
-    "actualMin": 1.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.2
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "assets: one line at the top says how to win the round",
+    "title": "assets: only the plain red leader ring remains, all other bonus visuals removed",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 15,
-    "actualMin": 3.7,
+    "actualMin": 2.5,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 3.7
+        "minutes": 2.5
+      }
+    ]
+  },
+  {
+    "id": "t2",
+    "title": "rules: the leader bounty is the only bonus; hunt, survival bonus and chain steal removed",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 12,
+    "actualMin": 1.5,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 1.5
       }
     ]
   },
   {
     "id": "t3",
-    "title": "assets: remove the HUD texts that repeat the goal line",
+    "title": "config: drop the values of the removed bonuses",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 8,
-    "actualMin": 2.1,
+    "estMin": 3,
+    "actualMin": 0.8,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.1
+        "minutes": 0.8
       }
     ]
   }

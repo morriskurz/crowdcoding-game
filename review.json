@@ -1,10 +1,10 @@
 {
-  "intent": "Anyone who opens the game reads one short sentence at the top of the screen that tells them how to win the round, and the HUD no longer says the same thing again elsewhere.",
+  "intent": "There is exactly one bonus on top of the 1 point per knockout: knock out the player with the red ring for 5 extra points. The doubled-points hunt, the survival bonus and the stolen chain are gone with everything they drew, so players only have to look for one red ring.",
   "accept": [
-    "One line at the top of the screen, outside the arena, says how to win the round in at most 8 words; all three after shots show it",
-    "The line is there for players, ghosts and spectators, during the round and during the results, always with the same words (test)",
-    "The permanent texts that repeat it are gone: the SCORE title over the scoreboard and the 'Score N · #rank' / 'Round N · bombers' fallback under the clock",
-    "The line covers neither the arena, the clock, the scoreboard, the 'watching' tag nor the connection text, on desktop, stream and phone sizes (test)"
+    "A knockout scores 1 point, knocking out the red-ringed leader scores 5 more, and nothing else ever changes a score: no doubled points after a leader knockout, no points for surviving as leader (rules tests)",
+    "Knocking out the leader no longer adds chain length to the scorer; the leader still loses their chain and the ring moves on",
+    "The red ring on the leader is plain, without a progress arc; no crosshair badge beside a player's head, no red crosshair on bombs, no 'KO x2' countdown in the HUD, no UNTOUCHED or CHAIN STOLEN text",
+    "The leader knockout text shows the full number of points gained (+6), and every score in the state and on the scoreboard is a whole number (test over a simulated round)"
   ],
   "rounds": [
     {
@@ -14,31 +14,32 @@
       "visible": true,
       "criteria": [
         {
-          "text": "One line at the top of the screen, outside the arena, says how to win the round in at most 8 words; all three after shots show it",
+          "text": "A knockout scores 1 point, knocking out the red-ringed leader scores 5 more, and nothing else ever changes a score: no doubled points after a leader knockout, no points for surviving as leader (rules tests)",
           "met": true,
-          "evidence": "after/shot-1, shot-2, shot-3: 'Blow up rivals. Most points wins!' (6 words) in white at the top centre, above the arena edge. rules.ts agrees: the highest data.score wins and knockouts score."
+          "evidence": "rules.ts knockOut: score++ plus leaderBountyPoints only if the victim leads; tickLeader pays nothing. Tests I ran green: 'knocking the leader out gives exactly 6 points', 'the next ordinary knockout right after gives exactly 1', 'surviving as leader is worth nothing', and the whole-round check score"
         },
         {
-          "text": "The line is there for players, ghosts and spectators, during the round and during the results, always with the same words (test)",
+          "text": "Knocking out the leader no longer adds chain length to the scorer; the leader still loses their chain and the ring moves on",
           "met": true,
-          "evidence": "assets.test.ts 'always says how to win in one whole line...' finds GOAL_TEXT exactly once for player, ghost and spectator in play and results on 11 screen sizes; a second test covers the state before the first snapshot. Ran assets.test.ts: 114 passed."
+          "evidence": "rules.ts knockOut: the steal/recordChain block is removed. Test 'knocking the leader out gives exactly 6 points and leaves the scorer's chain alone; the lead passes on' checks scorer chain 1 unchanged, victim chain 0 and lead false, lead moves to b."
         },
         {
-          "text": "The permanent texts that repeat it are gone: the SCORE title over the scoreboard and the 'Score N · #rank' / 'Round N · bombers' fallback under the clock",
+          "text": "The red ring on the leader is plain, without a progress arc; no crosshair badge beside a player's head, no red crosshair on bombs, no 'KO x2' countdown in the HUD, no UNTOUCHED or CHAIN STOLEN text",
           "met": true,
-          "evidence": "SCORE title is in all before shots and in none of the after shots. The score/round fallback is removed from statusLine in the diff; the test 'shows only the clock in the timer panel, and no score or round text' proves it (the shots always have a ring countdown, so they cannot show it)."
+          "evidence": "after/shot-2 and shot-3: bot4 wears a plain red ring and its bomb is a normal bomb; before/shot-2 and shot-3 show the arc on the ring and a red crosshair on that bomb. Not on screen in either clip: head badge, 'KO x2', UNTOUCHED, CHAIN STOLEN; the diff deletes drawHuntBadge, the statusLine hunt entr"
         },
         {
-          "text": "The line covers neither the arena, the clock, the scoreboard, the 'watching' tag nor the connection text, on desktop, stream and phone sizes (test)",
+          "text": "The leader knockout text shows the full number of points gained (+6), and every score in the state and on the scoreboard is a whole number (test over a simulated round)",
           "met": true,
-          "evidence": "after shots at 1280x720: clear of arena, clock, scoreboard and 'watching' tag. The same assets.test.ts test checks the line's box against the arena, both panels, the host's status line, watch chip and Watch button on 11 sizes from 360x640 to 1920x1080. Phone sizes judged from the test only, there ar"
+          "evidence": "assets.ts onSnapshot offers `+${1 + leaderBountyPoints} LEADER KO!`; test expects '+6 LEADER KO!' (no leader knockout occurs in the clip). Whole numbers: the full-round rules test asserts Number.isInteger(score) at every tick, and the board prints String(score) of it."
         }
       ],
       "findings": [
-        "older: player names overlap each other or sit on a neighbouring player when players stand close (shot-3: 'bot7' over 'bot8' beside the reactor, faded names across bot6; shot-1: 'bot3' on bot0's body). The names are drawn by the client renderer and styled by nameStyle in assets.ts; the before shots show the same."
+        "older: name tags overlap when players stand close: 'bot7' and 'bot8' are drawn over each other beside the reactor in shot-3, and 'bot3' lies over bot0's body in shot-1 (same in the before shots). Placement is in nameStyle/placeName in assets.ts.",
+        "minor, not blocking: the comment above drawBubbleRim in assets.ts still mentions 'the x2 on the left', which this feature removed."
       ],
-      "packagesTree": "2143b67f431a4add03e930f83439456c73bd7c13+e646035b3e373c36182511726df86abfc3453bf1",
-      "at": "2026-12-24T12:01:29.329Z"
+      "packagesTree": "95ead841b26f48e6c205c68a6a042fb9790f3b11+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T13:22:07.163Z"
     }
   ]
 }
