@@ -35,5 +35,16 @@
         "minutes": 1.1
       }
     ]
+  },
+  {
+    "id": "t3",
+    "title": "assets: spilled bombs lose their white warning ring, so the knockout ring is the only one",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 10,
+    "done": false
   }
 ]
