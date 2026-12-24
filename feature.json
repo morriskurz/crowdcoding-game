@@ -1,9 +1,9 @@
 {
-  "id": "62",
-  "spec": "Holding bomb placement for 1s plants a Heavy bomb with +2 blast radius and a 5s fuse, shown by a 40px pulsing ring; moving cancels the charge. Applies to all players.",
+  "id": "63",
+  "spec": "All players get one bomb slot: one HUD bomb icon with a 20s recharge ring, max 1 held. Remove the second held-bomb slot and its icon. Bomb recharge stays 20s after blast; max held changes from 2 to 1.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/62-bomber-20261101",
+  "branch": "f/63-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-24T21:47:28.533Z"
+  "updatedAt": "2026-12-24T22:48:28.182Z"
 }

@@ -11,8 +11,9 @@
 // credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part.
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
-// A player starts with one bomb; 20 s after a bomb of theirs blasts they hold a second one until the round ends
-// (a knockout neither takes it away nor stops the countdown).
+// One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
+// is empty and recharges: 20 s later they can drop the next one. Their own knockout neither refills the slot nor stops
+// the recharge, which runs on while they are a ghost. A bomb lost without a blast (sunk, fallen in) leaves the slot full.
 // The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
@@ -28,13 +29,13 @@
 // lead, also as a ghost, until someone has more. Nothing else changes a score.
 // Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It sets bombs off, but
-// they go off for their own owners. No extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
+// they go off for their own owners. It makes no shockwave, and it neither uses the ghost's bomb slot nor starts a recharge.
 // Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
-// Knockout streak: a credited knockout refills the scorer's bombs at once and adds a cell of blast range (up to 5).
+// Knockout streak: a credited knockout refills the scorer's bomb slot at once and adds a cell of blast range (up to 5).
 // The cells earned this way are lost on the scorer's own next knockout; range from pickups stays.
-// Spilled bombs: the bombs a knocked-out player holds but has not placed fall onto their cell, then onto free cells next
-// to it, and blast 0.25 s later at full range; only their own fuse sets them off. They, and every bomb
-// they set off, blast for whoever scored the knockout. The victim keeps their bomb count; the drowned spill nothing.
+// Spilled bomb: the bomb a knocked-out player still has in hand falls onto their cell, or else onto a free cell next to it,
+// and blasts 0.25 s later at full range; only its own fuse sets it off. It, and every bomb it sets off, blasts for
+// whoever scored the knockout. The victim's slot stays full; the drowned, and those with an empty slot, spill nothing.
 // Shield: a broken brick may leave one (20%); uncollected it is gone after 10 s. A player holds at most one, and it takes
 // the next blast for them, whoever's it is: no knockout, only the shield is lost. The sea drowns its carrier all the
 // same. A knockout or a new round takes an unused shield away.
@@ -80,8 +81,8 @@ export interface PlayerData {
   protect: number; // ticks of protection left after a (re)spawn or an absorbed blast (blasts do not hurt)
   range: number; // blast arm length in cells
   koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
-  bombs: number; // bombs held: live bombs allowed at once
-  extraIn: number; // ticks until the extra bomb is earned (0 = no countdown running)
+  bombs: number; // the bomb slot: 1 = full (the bomb is in hand or lies on the field), 0 = empty and recharging; never more
+  extraIn: number; // ticks until the empty slot is full again (0 = not recharging)
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (a bomb needs a fresh press)
   charge: number; // ticks the button has been held for a Heavy bomb, the tick of the drop included (0 = not charging)
@@ -135,7 +136,7 @@ export const HEAVY_BOMB = "heavy";
 /** Dropped by a ghost. Not in BOMB_TYPES, so no living player ever holds it. */
 export const REVENGE_BOMB = "revenge";
 
-/** Falls from a knocked-out player who had bombs left. Not in BOMB_TYPES, so no player ever places one. */
+/** Falls from a knocked-out player who still had their bomb in hand. Not in BOMB_TYPES, so no player ever places one. */
 export const SPILL_BOMB = "spill";
 
 /** The neutral bomb on the centre cell. Not in BOMB_TYPES, so no player ever holds it. */
@@ -646,20 +647,20 @@ function moveGhost(p: Entity<PlayerData>, inp: Input | undefined): void {
   p.vy = p.y - y0;
 }
 
-/** Live bombs that count toward the owner's limit: revenge and spilled bombs do not. */
+/** Live bombs out of the owner's slot: revenge and spilled bombs are not. */
 function liveBombs(w: World, owner: string): number {
   let n = 0;
   for (const b of bodies<BombData>(w, "bomb")) if (b.data.owner === owner && b.data.type !== REVENGE_BOMB && b.data.type !== SPILL_BOMB) n++;
   return n;
 }
 
-/** The type of the bombs this player holds. */
+/** The type of this player's bomb. */
 const bombTypeOf = (d: PlayerData) => BOMB_TYPES.find((t) => t.name === d.bomb) ?? BOMB_TYPES[0];
 
 /** Range of a bomb leaving this player now. The late-round bonus may exceed maxBlastRange on purpose, and never touches the player's own range. */
 const bombRange = (r: RoundData, d: PlayerData) => d.range + bombTypeOf(d).rangeBonus + r.level * config.blastGrowCells;
 
-/** Drops a bomb on the player's cell; false when none lands: one lies there already, or all of theirs are out. */
+/** Drops a bomb on the player's cell; false when none lands: one lies there already, or theirs is out or recharging. */
 function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): boolean {
   const cx = cellOf(p.x), cy = cellOf(p.y);
   const i = idx(cx, cy);
@@ -708,18 +709,15 @@ function dropRevengeBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombD
 }
 
 /**
- * Spills the unplaced bombs of a player being knocked out: one on their own cell, the others next to it. A bomb
- * without open floor to fall on is lost. Call it before the knockout takes the range earned by knockouts away.
+ * Spills the bomb a player being knocked out still has in hand: onto their own cell, or else the first free one next to
+ * it. Without open floor to fall on it is lost. Call it before the knockout takes the range earned by knockouts away.
  */
-function spillBombs(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
+function spillBomb(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
   const px = cellOf(p.x), py = cellOf(p.y);
-  let left = p.data.bombs - liveBombs(w, p.id);
   const here = tileAt(r, px, py);
-  if (left <= 0 || here === WATER || here === CRATER) return; // gone along with the drowned and the fallen
+  if (liveBombs(w, p.id) >= p.data.bombs || here === WATER || here === CRATER) return; // none in hand, or gone along with the drowned and the fallen
   const bombs = bombMap(w);
-  const range = bombRange(r, p.data);
   for (const [dx, dy] of [[0, 0], ...DIRS]) {
-    if (left <= 0) return;
     const cx = px + dx, cy = py + dy;
     if (tileAt(r, cx, cy) !== "." || bombs.has(idx(cx, cy))) continue;
     spawn<BombData>(w, {
@@ -727,28 +725,27 @@ function spillBombs(w: World, r: RoundData, p: Entity<PlayerData>, killer: strin
       x: centre(cx),
       y: centre(cy),
       r: C * 0.38,
-      data: { owner: p.id, rootOwner: killer, fuse: config.spillFuseTicks, fuseMax: config.spillFuseTicks, range, type: SPILL_BOMB, cx, cy },
+      data: { owner: p.id, rootOwner: killer, fuse: config.spillFuseTicks, fuseMax: config.spillFuseTicks, range: bombRange(r, p.data), type: SPILL_BOMB, cx, cy },
     });
-    left--;
+    return;
   }
 }
 
 // --- explosions ----------------------------------------------------------------------------------------
 
-/** A bomb of this player went off: start the countdown to the extra bomb, unless one runs or they hold the max.
- *  Ghosts count too: a bomb may outlive its owner. */
-function startExtraBomb(w: World, owner: string): void {
+/** The bomb of this player went off: their slot is empty and starts to recharge. Ghosts too: a bomb may outlive its owner. */
+function startRecharge(w: World, owner: string): void {
   const p = get<PlayerData>(w, owner);
   if (!p || p.kind !== "player") return;
-  if (p.data.bombs < config.maxBombsHeld && p.data.extraIn === 0) p.data.extraIn = config.extraBombTicks;
+  p.data.bombs = 0;
+  p.data.extraIn = config.extraBombTicks;
 }
 
-/** Counts down to the extra bomb of every player, ghosts included, and hands it over at 0. */
-function tickExtraBombs(w: World): void {
+/** Counts down the recharge of every player, ghosts included, and fills the slot at 0. */
+function tickRecharge(w: World): void {
   for (const p of bodies<PlayerData>(w, "player")) {
     const d = p.data;
-    if (d.extraIn <= 0) continue;
-    if (--d.extraIn === 0) d.bombs = Math.min(config.maxBombsHeld, d.bombs + 1);
+    if (d.extraIn > 0 && --d.extraIn === 0) d.bombs = config.bombsPerPlayer;
   }
 }
 
@@ -902,7 +899,7 @@ function explodeBombs(w: World, r: RoundData): void {
     despawn(w, b.id);
     bombs.delete(idx(b.data.cx, b.data.cy));
     if (b.data.type === REACTOR_BOMB) r.reactorIn = config.reactorRespawnTicks;
-    if (!revenge && b.data.type !== SPILL_BOMB) startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's bomb set it off
+    if (!revenge && b.data.type !== SPILL_BOMB) startRecharge(w, b.data.owner); // the bomb's own owner, also when someone else's bomb set it off
     spawn<BlastData>(w, {
       kind: "blast",
       x: centre(b.data.cx),
@@ -924,7 +921,7 @@ function ageBlasts(w: World): void {
  */
 function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
   const d = p.data;
-  spillBombs(w, r, p, killer); // first: the bombs keep the range the player had
+  spillBomb(w, r, p, killer); // first: the bomb keeps the range the player had
   d.dead = true;
   d.drowned = false;
   d.respawn = config.respawnTicks;
@@ -952,7 +949,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
       k.data.bountySeq++;
     }
     // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
-    k.data.bombs = config.maxBombsHeld;
+    k.data.bombs = config.bombsPerPlayer; // a bomb of theirs still on the field is that bomb: no second one
     k.data.extraIn = 0;
     if (k.data.range < config.koRangeMax) {
       k.data.range++;
@@ -1289,9 +1286,9 @@ export const rules: GameRules = {
     }
     ageBlasts(w);
     agePickups(w); // before explodeBombs: a shield lies there for exactly shieldTicks ticks after its brick broke
-    // Before explodeBombs: a countdown set by a blast this tick first counts down next tick, so the player
-    // holds the extra bomb exactly extraBombTicks ticks after the blast.
-    tickExtraBombs(w);
+    // Before explodeBombs: a recharge started by a blast this tick first counts down next tick, so the player
+    // can drop the next bomb exactly extraBombTicks ticks after the blast.
+    tickRecharge(w);
     // Before explodeBombs too: a new reactor stands exactly reactorRespawnTicks ticks after the old one blew up.
     tickReactor(w, r);
     explodeBombs(w, r);

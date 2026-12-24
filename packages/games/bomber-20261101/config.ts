@@ -19,9 +19,8 @@ export const config = {
   fuseTicks: 45, // 3 s, the same for every bomb a living player drops, all round long; only Heavy bombs differ (heavyFuseTicks)
   blastRange: 2, // cells per arm at round start
   maxBlastRange: 6, // pickups never push the range past this
-  bombsPerPlayer: 1, // bombs a player holds at the start of a round
-  extraBombTicks: 300, // 20 s after a player's bomb blasts they earn one more bomb, kept until the round ends
-  maxBombsHeld: 2, // a player never holds more bombs than this
+  bombsPerPlayer: 1, // the one bomb slot every player has, full at the start of a round
+  extraBombTicks: 300, // 20 s from the blast of a player's bomb until their slot is full again
   blastTicks: 8, // how long a blast burns (and kills) after it goes off
   heavyChargeTicks: 15, // 1 s: keep the button held this long, standing still on the bomb just dropped, and it becomes a Heavy bomb
   heavyFuseTicks: 75, // 5 s, counted from the moment the bomb becomes heavy
@@ -52,7 +51,7 @@ export const config = {
   revengeRange: 0, // blast arm length in cells: 0 = only the bomb's own tile
   ghostSpeed: 6, // px per tick a ghost drifts (over bricks and water too)
 
-  // Spilled bombs (a knocked-out player's unused bombs fall where they were hit)
+  // Spilled bomb (a knocked-out player's unused bomb, only ever one, falls where they were hit)
   spillFuseTicks: 4, // 0.25 s: a spilled bomb blasts this long after the knockout
 
   // Reactor bomb (neutral, sits on the centre cell)

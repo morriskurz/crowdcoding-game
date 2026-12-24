@@ -1,10 +1,10 @@
 {
-  "intent": "Dropping a bomb now has a second option: stay on it and keep the button held for a second, and it becomes a Heavy bomb that reaches 2 cells further but burns for 5 s. A pulsing ring marks it, so everyone knows which crosses to stay well clear of.",
+  "intent": "Every player has exactly one bomb: after it blasts they must wait 20 s, watching a single bomb icon's ring refill, before they can drop the next one. The second bomb and its icon are gone, so every drop is a real decision; a knockout still refills the bomb at once.",
   "accept": [
-    "A player who presses the bomb button and holds it for 1 s without moving gets a Heavy bomb: 2 cells more reach than their normal bomb and a 5 s fuse from that moment (test in rules.test.ts)",
-    "Moving, letting go or being knocked out before the second is over cancels the charge: the bomb stays a normal one with its 3 s fuse; a short tap still drops a normal bomb at once (tests)",
-    "A Heavy bomb is told apart from a normal bomb at a glance by a pulsing ring about 40 px wide around it, and a charging player shows that ring filling up",
-    "Every player can do it, bots included: in a bot-filled match Heavy bombs appear regularly and bots mostly get away from their own"
+    "A player never has more than one bomb: with it on the field or recharging, a press drops nothing, and nothing ever gives a second one",
+    "The bomb is ready again exactly 20 s (300 ticks) after it blasted, or at once when the player scores a knockout; a new round starts with it ready",
+    "Each living player shows exactly one bomb icon above the head: a bomb when ready, a hollow one while it lies on the field, a ring filling clockwise over the 20 s while it recharges",
+    "No trace of a second slot is left: no second icon and no maxBombsHeld setting"
   ],
   "rounds": [
     {
@@ -14,32 +14,33 @@
       "visible": true,
       "criteria": [
         {
-          "text": "A player who presses the bomb button and holds it for 1 s without moving gets a Heavy bomb: 2 cells more reach than their normal bomb and a 5 s fuse from that moment (test in rules.test.ts)",
+          "text": "A player never has more than one bomb: with it on the field or recharging, a press drops nothing, and nothing ever gives a second one",
           "met": true,
-          "evidence": "rules.test.ts \"the button held for 1 s, standing still...\": range blastRange+2, fuse 75 ticks (5 s) from the switch, blast arms 4; 343 tests pass when run"
+          "evidence": "rules.ts startRecharge sets bombs = 0, tickRecharge and knockOut only ever set bombsPerPlayer (1). rules.test.ts 'a press drops nothing 299 ticks after the blast', 'a knockout while the own bomb lies on the field gives no second one' and 'over a whole bot round nobody has more than one bomb' pass (3"
         },
         {
-          "text": "Moving, letting go or being knocked out before the second is over cancels the charge: the bomb stays a normal one with its 3 s fuse; a short tap still drops a normal bomb at once (tests)",
+          "text": "The bomb is ready again exactly 20 s (300 ticks) after it blasted, or at once when the player scores a knockout; a new round starts with it ready",
           "met": true,
-          "evidence": "rules.test.ts heavy bombs: tests for a tap, letting go one tick early, movement input, shove and knockout all end with charge 0 and a normal bomb on its 45-tick fuse"
+          "evidence": "Passing tests in rules.test.ts 'bomb slot': full again exactly 300 ticks after the blast, press works at 300 and not at 299, 'a credited knockout refills it at once', 'a new round starts with a full one'."
         },
         {
-          "text": "A Heavy bomb is told apart from a normal bomb at a glance by a pulsing ring about 40 px wide around it, and a charging player shows that ring filling up",
+          "text": "Each living player shows exactly one bomb icon above the head: a bomb when ready, a hollow one while it lies on the field, a ring filling clockwise over the 20 s while it recharges",
           "met": true,
-          "evidence": "after/shot-2 and shot-3: pink ring with an owner-coloured band on each Heavy bomb, clearly unlike the plain black ones; after/shot-1: ring about 3/4 full around bot7. Diameter 40 px (+-3 px pulse) in config and assets.test.ts"
+          "evidence": "after/shot-3: bot1, bot5, bot0 wear a lit bomb, bot8 (bomb on the field) a hollow ring, bot2, bot4, bot6, bot7, bot9, bot10 one dim bomb with an orange arc from the top; before/shot-3 shows two small pips on the same players. assets.test.ts 'bomb icon' proves one icon per state and the clockwise sha"
         },
         {
-          "text": "Every player can do it, bots included: in a bot-filled match Heavy bombs appear regularly and bots mostly get away from their own",
+          "text": "No trace of a second slot is left: no second icon and no maxBombsHeld setting",
           "met": true,
-          "evidence": "after/shot-2 shows five Heavy bombs, shot-3 four; the after clip has no bot dying to its own. rules.test.ts full rounds: heavy share asserted at 25-55 %, deaths after an own heavy below 15 % of heavies"
+          "evidence": "grep for maxBombsHeld, bombPips, '+1 BOMB', 'SPILL +' and 'extra bomb' in the game directory finds nothing; no after shot shows a second icon."
         }
       ],
       "findings": [
-        "older: a name sits on the bomb its player just left for about 0.1-0.2 s before it fades (bot8 in after/shot-3; the before clip does the same around 6.3 s): placeName in assets.ts should hide a blocked name at once instead of fading it over a bomb",
-        "minor, not blocking: the bomb is drawn over the player who charges on it, so for that second only the name and the filling ring show who it is (bot7 in after/shot-1): drawBomb/drawPlayer in assets.ts could let the charging player show"
+        "not blocking: rounds are much quieter. Rival knockouts per 180 s round in 8 seeded bot-only rounds, before -> after: 8 bots 49.6 -> 10.6 (none of the 8 rounds without one), 12 bots 104.6 -> 42.5. Live rooms are always filled to 8 players, so there is still about one knockout every 17 s, and the 20 s recharge that causes it was asked for. If chat finds it dull, let bots in rules.ts save their one b",
+        "not blocking: the taller bomb icon leaves less room for names, so some vanish where they showed before (bot9 in after/shot-2, visible in before/shot-2). In assets.ts placeName/headTop, let a name in the top row sit beside the icon when there is no room above it.",
+        "older: names of players standing on each other stack over the bricks (bot3 over bot0 in shots 2 and 3, before and after), drawn through nameStyle/placeName in assets.ts."
       ],
-      "packagesTree": "268672d3748f8fa0a00d487567cd9b79b512c84d+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-24T21:46:40.895Z"
+      "packagesTree": "f4c24b27d9d5c52d647f685ebc3d8e7af19ff217+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-24T22:47:32.286Z"
     }
   ]
 }
