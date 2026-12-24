@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entity } from "@tcg/shared";
-import { bombPips, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, torchTimer } from "./assets.js";
+import { bombPips, bombTrail, drawBackground, drawEntity, drawOverlay, nameStyle, onSnapshot, playerColor, slideGuide, torchTimer } from "./assets.js";
 import { config } from "./config.js";
 import { REVENGE_BOMB, ringOf, SPEED_PICKUP, TORCH_PICKUP, WATER } from "./rules.js";
 
@@ -1057,5 +1057,129 @@ describe("ghost revenge", () => {
     };
     expect(ready(REVENGE_BOMB)).toBe(1);
     expect(ready("normal")).toBe(0);
+  });
+});
+
+describe("sliding bombs", () => {
+  const FULL = config.bombSlideTicks;
+  const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+
+  /** Records stroked and filled paths with their style and alpha. */
+  function recCtx() {
+    const paths: { op: string; style: string; alpha: number; pts: number[][] }[] = [];
+    let pts: number[][] = [];
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "beginPath") return () => { pts = []; };
+        if (prop === "moveTo" || prop === "lineTo" || prop === "arc") return (x: number, y: number) => { pts.push([x, y]); };
+        if (prop === "stroke") return () => { paths.push({ op: "stroke", style: String(t.strokeStyle), alpha: Number(t.globalAlpha), pts }); };
+        if (prop === "fill") return () => { paths.push({ op: "fill", style: String(t.fillStyle), alpha: Number(t.globalAlpha), pts }); };
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, paths };
+  }
+  function draw(e: Entity, me = "") {
+    const c = recCtx();
+    const fx = mockFx(5000);
+    fx.me = me;
+    drawEntity(c.ctx, e, fx);
+    return c.paths;
+  }
+  const bomb = (more: Record<string, unknown>) =>
+    ent("b", "bomb", { type: "normal", owner: "a", fuse: 25, fuseMax: 45, cx: 2, cy: 2, dx: 0, dy: 0, slide: 0, ...more });
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("has no trail at rest, without a direction, or before the bomb has moved", () => {
+    expect(bombTrail(0, 0, 0)).toBeNull();
+    expect(bombTrail(1, 0, 0)).toBeNull();
+    expect(bombTrail(0, 0, 20)).toBeNull();
+    expect(bombTrail(1, 0, FULL)).toBeNull();
+  });
+
+  it("trails three streaks behind the bomb, opposite to the slide, outside its body", () => {
+    for (const [dx, dy] of DIRS) {
+      const t = bombTrail(dx, dy, 20, 15, 1.3)!;
+      expect(t).toHaveLength(3);
+      for (const s of t) {
+        expect(Math.hypot(s.x0, s.y0)).toBeGreaterThan(15);
+        expect(s.x0 * dx + s.y0 * dy).toBeLessThan(0);
+        const len = (s.x1 - s.x0) * -dx + (s.y1 - s.y0) * -dy;
+        expect(len).toBeGreaterThan(10);
+        expect(len).toBeLessThanOrEqual(28);
+      }
+    }
+  });
+
+  it("draws streaks behind and a chevron ahead of a sliding bomb only", () => {
+    const paths = (more: Record<string, unknown>) => draw(bomb(more));
+    const sliding = paths({ dx: 1, dy: 0, slide: 20 });
+    const own = sliding.filter((p) => p.style === playerColor("a"));
+    expect(own.length).toBeGreaterThan(0);
+    for (const p of own) for (const [x] of p.pts) expect(x).toBeLessThan(100);
+    const isChevron = (p: { op: string; style: string; pts: number[][] }) => p.op === "stroke" && p.style === "#ffffff" && p.pts.length === 3;
+    const chevron = sliding.find(isChevron)!;
+    expect(chevron.pts[1][0]).toBeGreaterThan(114); // the tip, in front of the 14 px body
+    expect(chevron.pts[1][0]).toBeGreaterThan(chevron.pts[0][0]);
+    for (const rest of [paths({}), paths({ type: REVENGE_BOMB }), paths({ type: REVENGE_BOMB, dx: 1, slide: 20 })]) {
+      expect(rest.some(isChevron)).toBe(false);
+      expect(rest.some((p) => p.style === playerColor("a"))).toBe(false);
+    }
+  });
+
+  it("puffs dust once, where a sliding bomb is stopped early", () => {
+    const puff = (a: Record<string, unknown>, b: Record<string, unknown>, me = "a") => {
+      const fx = mockFx(5000);
+      fx.me = me;
+      onSnapshot({ round: roundEnt(), b: bomb(a) }, { round: roundEnt(), b: bomb(b) }, fx);
+      return { n: fx.particles.emit.mock.calls.length, sounds: fx.sfx.play.mock.calls.length, at: fx.particles.emit.mock.calls[0]?.[0] };
+    };
+    const hit = puff({ dx: 1, slide: 31 }, { slide: 0 });
+    expect(hit).toMatchObject({ n: 1, sounds: 1, at: { x: 114, y: 100 } });
+    expect(hit.at.count).toBeLessThanOrEqual(10);
+    expect(puff({ dx: 1, slide: 31 }, { slide: 0 }, "z")).toMatchObject({ n: 1, sounds: 0 });
+    expect(puff({ dx: 1, slide: 31 }, { dx: 1, slide: 30 }).n).toBe(0); // still sliding
+    expect(puff({ slide: 0 }, { slide: 0 }).n).toBe(0); // at rest already
+    expect(puff({ dx: 1, slide: FULL }, { slide: 0 }).n).toBe(0); // never moved
+    expect(puff({ dx: 1, slide: 1 }, { slide: 0, fuse: 1 }).n).toBe(0); // goes off now
+  });
+
+  const at = (cx: number, cy: number) => cy * config.cols + cx;
+  const floor = (put: Record<number, string> = {}) =>
+    [...".".repeat(config.cols * config.rows)].map((c, i) => put[i] ?? c).join("");
+
+  it("guides at most three cells ahead and stops at a wall, brick, water, bomb or the edge", () => {
+    const none = new Set<number>();
+    expect(slideGuide(floor(), none, 5, 5, 1, 0)).toEqual([[6, 5], [7, 5], [8, 5]]);
+    expect(slideGuide(floor(), none, 5, 5, 0, -1)).toEqual([[5, 4], [5, 3], [5, 2]]);
+    for (const t of ["#", "b", WATER]) expect(slideGuide(floor({ [at(7, 5)]: t }), none, 5, 5, 1, 0)).toEqual([[6, 5]]);
+    expect(slideGuide(floor(), new Set([at(6, 5)]), 5, 5, 1, 0)).toEqual([]);
+    expect(slideGuide(floor(), none, 1, 5, -1, 0)).toEqual([[0, 5]]);
+    expect(slideGuide(floor(), none, 5, 5, 0, 0)).toEqual([]);
+  });
+
+  it("shows the guide to the local player only, while they hold a ready bomb", () => {
+    const a = ent("a", "player", { bombs: 1, fx: 1, fy: 0 });
+    const marks = (me: string, more: Ents = {}, e = a) => {
+      onSnapshot(null, { round: roundEnt(), a: e, ...more }, mockFx(5000));
+      return draw(e, me).filter((p) => p.op === "stroke" && p.style === "#ffffff" && p.pts.length === 3 && p.alpha > 0.2 && p.alpha < 0.4).length;
+    };
+    expect(marks("a")).toBe(3);
+    expect(marks("z")).toBe(0);
+    expect(marks("a", { b: { ...bomb({ cx: 9, cy: 9 }), x: 380, y: 380 } })).toBe(0); // the only bomb is out
+    expect(marks("a", { z: ent("z", "player", {}, 180, 100) })).toBe(1); // a living player stops the bomb
+    expect(marks("a", {}, ent("a", "player", { bombs: 1, dead: true }))).toBe(0);
+  });
+
+  it("puts a white notch on the rim where the player faces, down by default", () => {
+    const tip = (data: Record<string, unknown>) => draw(ent("a", "player", data)).find((p) => p.op === "fill" && p.style === "#ffffff" && p.pts.length === 3)!.pts[1];
+    for (const [dx, dy] of DIRS) expect(tip({ fx: dx, fy: dy })).toEqual([100 + dx * 17, 100 + dy * 17]);
+    expect(tip({})).toEqual([100, 117]);
   });
 });
