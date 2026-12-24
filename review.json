@@ -1,52 +1,10 @@
 {
-  "intent": "Bombs are no longer obstacles you just bump into: walk into a bomb, yours or a rival's, and it shoots three cells ahead of you with a fresh 2 second fuse, so players can clear their escape route or fire bombs at rivals. The neutral reactor in the middle is bolted down and cannot be kicked; the bomb's colour still shows who scores with it.",
+  "intent": "A long chain no longer lasts by itself: 15 seconds after your last knockout it is cut in half, and again every further 15 seconds, so the chain leader has to keep knocking rivals out or loses the lead. A 32px chain badge and the leader's draining red ring show how much time is left.",
   "accept": [
-    "A living player who walks into a bomb (own or rival's, resting or sliding) sends it up to 3 cells in the direction they face, clearly faster than a dropped bomb slides; a wall, brick, water, bomb or player on the way stops it early",
-    "A kick sets that bomb's fuse to 2 seconds, and its fuse display restarts",
-    "The same bomb cannot be kicked again within 0.5 s of a kick, while another bomb can",
-    "A bomb with a closed cell right behind it is not kicked and keeps its fuse, so pushing it against a wall never delays the blast",
-    "A kick is recognisable on the board without any text (impact burst and fast motion streaks), and bots kick bombs too, so it happens in ordinary play"
+    "15 seconds (225 ticks) after a player's last knockout their chain is halved, odd counts rounded down (5 becomes 2, 1 becomes 0), and it halves again every further 15 seconds without a knockout; every credited knockout restarts the 15 seconds (test)",
+    "When halving leaves another player with the longest chain, the lead and its red ring pass to that player in the same tick; a chain halved to 0 never holds the lead (test)",
+    "A 32px chain badge in the HUD, off the arena, shows the chain count, a draining ring and the seconds left; players see their own chain, spectators the chain leader's",
+    "On the field the chain leader's red ring visibly drains with the time left, and the scoreboard marks show the same for every player with a chain, without any new text on the field"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "A living player who walks into a bomb (own or rival's, resting or sliding) sends it up to 3 cells in the direction they face, clearly faster than a dropped bomb slides; a wall, brick, water, bomb or player on the way stops it early",
-          "met": true,
-          "evidence": "rules.ts kickBomb + rules.test.ts 'kicking bombs': 3 cells in 12 ticks in all four directions, rival's and own bombs, resting and sliding, stops at brick/wall/water/bomb/player (dropped bomb: 15 ticks per cell). after/video.mp4 ~14.4-14.7 s: bot4 kicks a bomb left along the bottom row; dust shows wh"
-        },
-        {
-          "text": "A kick sets that bomb's fuse to 2 seconds, and its fuse display restarts",
-          "met": true,
-          "evidence": "rules.ts sets fuse = fuseMax = kickFuseTicks (30 ticks = 2 s); test 'blasts exactly kickFuseTicks after the kick' for long and short fuses. drawBomb derives pulse and red glow from fuse/fuseMax, so the display restarts with it."
-        },
-        {
-          "text": "The same bomb cannot be kicked again within 0.5 s of a kick, while another bomb can",
-          "met": true,
-          "evidence": "rules.test.ts 'nobody kicks the same bomb again for kickCooldownTicks; another bomb can be kicked meanwhile': refused after 7 ticks, allowed after 8 (0.53 s), second bomb kicked on the next tick."
-        },
-        {
-          "text": "A bomb with a closed cell right behind it is not kicked and keeps its fuse, so pushing it against a wall never delays the blast",
-          "met": true,
-          "evidence": "rules.test.ts 'with the cell behind it closed it is no kick: the fuse runs on, however long the push', for brick, wall, water, bomb and player."
-        },
-        {
-          "text": "A kick is recognisable on the board without any text (impact burst and fast motion streaks), and bots kick bombs too, so it happens in ordinary play",
-          "met": true,
-          "evidence": "after/video.mp4: white-yellow star at the kicked side at about 9.3, 14.4, 14.7, 16.5 and 17.4 s, wide streaks in the owner's colour behind the bomb at 14.6 s; no text. All by bots in ordinary play; the bot test requires kicks on over 15% of placed bombs. The three still shots miss the kicks. None in"
-        }
-      ],
-      "findings": [
-        "minor: in a crowded corner the kick star (drawKicks in assets.ts, drawn over the finished frame) covers the kicker's face for about 0.3 s, e.g. bot4 at 14.4 s; a smaller KICK_STAR_R would help. Not blocking.",
-        "older: names of players standing close together overlap (bot3/bot5/bot11 in the lower right; before/shot-3 bot3/bot5), drawn by the name code in assets.ts.",
-        "older: SPILL / CHAIN / LEADER KO texts still sit on the field over bricks (before/shot-3 '+6 LEADER KO', after/shot-3 'SPILL +2'), drawn by drawEventText in assets.ts."
-      ],
-      "packagesTree": "25c2d140fd1cf7aa20c7e62ba02b8ef7de18d4a5+e646035b3e373c36182511726df86abfc3453bf1",
-      "at": "2026-12-24T13:58:45.151Z"
-    }
-  ]
+  "rounds": []
 }

@@ -1,9 +1,9 @@
 {
-  "id": "53",
-  "spec": "Walking into any bomb kicks it 3 tiles in your facing direction. The kicked bomb's fuse resets to 2s. Each bomb has a 0.5s per-bomb cooldown before it can be kicked again.",
+  "id": "55",
+  "spec": "Each player's chain count halves 15s after their last knockout (odd counts round down), with the remaining time ticking down on the 32px chain badge, so leaders must keep engaging.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/53-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T13:59:18.949Z"
+  "branch": "f/55-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T15:21:16.026Z"
 }
