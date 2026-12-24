@@ -398,8 +398,8 @@ describe("chain torch on the players", () => {
     const bounty = ko({ bountySeq: 1 }, 1150, "a");
     expect(y(bounty, "LEADER KO") - y(bounty, "TORCH x2")).toBeGreaterThanOrEqual(24);
     expect(bounty.sounds).toContain("powerup");
-    const bomb = ko({ bombs: 2 }, 1160, "a");
-    expect(y(bomb, "+1 BOMB") - y(bomb, "TORCH x2")).toBeGreaterThanOrEqual(24);
+    const streak = ko({ bombs: 2, koRange: 1 }, 1160, "a");
+    expect(y(streak, "BOMB READY") - y(streak, "TORCH x2")).toBeGreaterThanOrEqual(24);
     expect(change({ a: player(to) }, { a: player(to) }, 1170).all).not.toContain("TORCH x2");
   });
 
@@ -1141,5 +1141,99 @@ describe("sliding bombs", () => {
     const tip = (data: Record<string, unknown>) => draw(ent("a", "player", data)).find((p) => p.op === "fill" && p.style === "#ffffff" && p.pts.length === 3)!.pts[1];
     for (const [dx, dy] of DIRS) expect(tip({ fx: dx, fy: dy })).toEqual([100 + dx * 17, 100 + dy * 17]);
     expect(tip({})).toEqual([100, 117]);
+  });
+});
+
+describe("knockout streak", () => {
+  const HOT = "#ff5a1f";
+
+  /** Records texts and filled arcs of pip size with their place and colour. */
+  function recCtx() {
+    const texts: { s: string; y: number; style: string }[] = [];
+    const pips: { x: number; y: number }[] = [];
+    let cur = { x: 0, y: 0, r: 0 };
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "arc") return (x: number, y: number, r: number) => { cur = { x, y, r }; };
+        if (prop === "fill") return () => { if (cur.r === 3.5 && t.fillStyle === HOT) pips.push({ x: cur.x, y: cur.y }); };
+        if (prop === "fillText") return (s: string, _x: number, y: number) => { texts.push({ s, y, style: String(t.fillStyle) }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, texts, pips };
+  }
+  const player = (data: Record<string, unknown>) => ent("a", "player", data);
+  function pips(data: Record<string, unknown>) {
+    const c = recCtx();
+    drawEntity(c.ctx, player(data), mockFx(1));
+    return c.pips;
+  }
+  /** Popups a spectator sees after player "a" went from one state to the next. */
+  function change(from: Record<string, unknown>, to: Record<string, unknown>, time: number, round = roundEnt()) {
+    const fx = mockFx(time);
+    onSnapshot({ round: roundEnt(), a: player(from) }, { round, a: player(to) }, fx);
+    const c = recCtx();
+    drawOverlay(c.ctx, fx);
+    return { texts: c.texts, all: c.texts.map((t) => t.s).join("|"), find: (part: string) => c.texts.find((t) => t.s.includes(part)) };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("draws one pip per earned cell under a living player, none at 0 or on a ghost", () => {
+    expect(pips({ koRange: 2 })).toEqual([{ x: 95.5, y: 124 }, { x: 104.5, y: 124 }]);
+    expect(pips({ koRange: 3 })).toHaveLength(3);
+    expect(pips({ koRange: 0 })).toHaveLength(0);
+    expect(pips({})).toHaveLength(0);
+    expect(pips({ koRange: 2, dead: true })).toHaveLength(0);
+    expect(pips({ koRange: 2, dead: true, drowned: true })).toHaveLength(0);
+  });
+
+  it("moves the pips out of the leader ring, the chain ring and the x1.5 label", () => {
+    const y = (data: Record<string, unknown>) => pips({ koRange: 1, ...data })[0].y;
+    expect(y({ bonus: 20 })).toBeGreaterThan(y({}));
+    expect(y({ lead: true })).toBeGreaterThanOrEqual(100 + 14 + 11 + 4); // ring's outer edge plus the pip
+    expect(y({ lead: true, mult: 60 })).toBeGreaterThanOrEqual(100 + 14 + 16 + 6 + 4); // label's lower edge plus the pip
+  });
+
+  it("pops up the earned cell for everyone, clear of the popups of the same moment", () => {
+    const from = { ko: 0, koRange: 0, range: 2, bombs: 1, chainSeq: 0, bountySeq: 0 };
+    const hit = change(from, { ko: 1, koRange: 1, range: 3, bombs: 2, chainSeq: 1, chain: 3, bountySeq: 1 }, 6000);
+    const streak = hit.find("BLAST +1 · BOMB READY")!;
+    expect(streak.style).toBe(HOT);
+    expect(hit.find("+1 KO")!.y - streak.y).toBeGreaterThanOrEqual(24);
+    expect(hit.find("3 chain")!.y - streak.y).toBeGreaterThanOrEqual(24);
+    expect(streak.y - hit.find("LEADER KO")!.y).toBeGreaterThanOrEqual(24);
+    expect(change(from, { ...from, ko: 2, koRange: 2, range: 4 }, 6010).all).toContain("BLAST +2 · BOMB READY");
+    expect(change(from, from, 6020).all).not.toContain("BOMB READY");
+  });
+
+  it("says MAX BLAST when a knockout adds no more range", () => {
+    const from = { ko: 3, koRange: 3, range: config.koRangeMax, bombs: 1 };
+    const hit = change(from, { ...from, ko: 4, bombs: 2 }, 6100);
+    expect(hit.find("MAX BLAST · BOMB READY")?.style).toBe(HOT);
+    expect(hit.all).not.toContain("BLAST +");
+    expect(change(from, { ...from, bombs: 2 }, 6110).all).not.toContain("MAX BLAST");
+    expect(change({ ...from, koRange: 2, range: 4 }, { ...from, ko: 4 }, 6120).all).not.toContain("MAX BLAST");
+  });
+
+  it("does not say +1 BOMB on a knockout, but still does for the timer", () => {
+    const from = { ko: 0, koRange: 0, range: 2, bombs: 1 };
+    expect(change(from, { ko: 1, koRange: 1, range: 3, bombs: 2 }, 6200).all).not.toContain("+1 BOMB");
+    expect(change(from, { ...from, bombs: 2 }, 6210).all).toContain("+1 BOMB");
+  });
+
+  it("says STREAK LOST under the KO popup when a player with a streak is knocked out, not on a new round", () => {
+    const from = { koRange: 2, range: 4, deaths: 0, dead: false };
+    const out = { koRange: 0, range: 2, deaths: 1, dead: true };
+    const lost = change(from, out, 6300);
+    expect(lost.find("STREAK LOST")!.y).toBeGreaterThan(lost.find("KO!")!.y + 24);
+    expect(change({ ...from, koRange: 0 }, out, 6310).all).not.toContain("STREAK LOST");
+    const later = ent("round", "round", { phase: "play", round: 2 });
+    expect(change(from, { ...out, deaths: 0, dead: false }, 6320, later).all).not.toContain("STREAK LOST");
   });
 });

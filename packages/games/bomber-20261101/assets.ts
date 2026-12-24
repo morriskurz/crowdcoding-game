@@ -14,6 +14,10 @@ const EMBER_SECS = 0.35; // a torch holder drops an ember this often
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
 const PIP_R = 4.2; // bomb pips above the head
 const PIP_GAP = 12.5;
+const STREAK_COLOR = "#ff5a1f"; // knockout streak: pips under the player and its popups
+const STREAK_LOST_COLOR = "#c98a84";
+const STREAK_PIP_R = 3.5;
+const STREAK_PIP_GAP = 9;
 const WATER_COLOR = "#1d5fa8";
 const WARN_COLOR = "#ff3d14";
 const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
@@ -494,6 +498,33 @@ function drawPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, un
   ctx.restore();
 }
 
+/** Distance from the body's edge to the streak pips: clear of the facing notch and of whichever rings the player wears. */
+function streakDrop(d: Record<string, unknown>): number {
+  if (num(d.mult, 0) > 0) return 28; // under the ring's "x1.5" label
+  if (d.lead === true) return 16;
+  if (num(d.bonus, 0) > 0) return 14;
+  return 10;
+}
+
+/** One hot pip under the player per cell of blast range earned by knockouts; all of them go with the next own knockout. */
+function drawStreakPips(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
+  const n = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
+  if (n === 0) return;
+  const y = e.y + e.r + streakDrop(d);
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = STREAK_COLOR;
+  ctx.strokeStyle = "#0b0e14";
+  ctx.lineWidth = 1.5;
+  for (let i = 0; i < n; i++) {
+    ctx.beginPath();
+    ctx.arc(e.x + (i - (n - 1) / 2) * STREAK_PIP_GAP, y, STREAK_PIP_R, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /** Red target ring around the chain leader; a bright arc fills it clockwise until the survival bonus is paid. */
 function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
   const alpha = d.dead === true ? 0.35 : 1;
@@ -952,6 +983,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (d.torch === true) drawHeldTorch(ctx, e, fx);
   ctx.globalAlpha = 1; // pips stay solid while the body blinks
   drawPips(ctx, e, d);
+  drawStreakPips(ctx, e, d);
   ctx.restore();
 }
 
@@ -1482,17 +1514,25 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       emberAt.set(p.id, fx.time);
       fx.particles.emit({ x: p.x + p.r + 8, y: p.y - 4, count: 2, color: TORCH_COLOR, speed: 45, angle: -Math.PI / 2, spread: 0.8, life: 0.8, size: 2.5, drag: 0.5 });
     }
-    // A torch hands over a bomb too, but has its own popup and flame.
-    const bombUp = pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity) && num(b.torchSeq, 0) <= num(a.torchSeq, 0);
+    if (pr.round === nr.round && b.dead === true && a.dead !== true && num(a.koRange, 0) > 0 && num(b.koRange, 0) === 0) {
+      popup(p.x, p.y + 32, "STREAK LOST", STREAK_LOST_COLOR, fx, 1.2, 14, true); // below the ghost: the KO popups rise above it
+    }
+    const koUp = num(b.ko, 0) > num(a.ko, 0);
+    // A torch and a knockout hand over a bomb too, but have their own popups.
+    const bombUp = !koUp && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity) && num(b.torchSeq, 0) <= num(a.torchSeq, 0);
     if (bombUp) {
       popup(p.x, p.y - 52, "+1 BOMB", "#ffb02e", fx, 1.2, 18, true);
     }
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
     if (gain > 0) scoreFountain(p, gain, fx);
-    if (num(b.ko, 0) > num(a.ko, 0)) {
+    if (koUp) {
       popup(p.x, p.y - 30, `+${num(b.ko, 0) - num(a.ko, 0)} KO`, "#ffd54a", fx);
       if (mine) fx.sfx.play("coin");
+      // Between the chain popup (34) and the leader bounty (84).
+      const cells = num(b.koRange, 0) - num(a.koRange, 0);
+      if (cells > 0) popup(p.x, p.y - 58, `BLAST +${cells} · BOMB READY`, STREAK_COLOR, fx, 1.6, 18, true);
+      else if (num(b.range, 0) >= config.koRangeMax) popup(p.x, p.y - 58, "MAX BLAST · BOMB READY", STREAK_COLOR, fx, 1.6, 18, true);
     }
     if (num(b.chainSeq, 0) > num(a.chainSeq, 0)) {
       const bonus = num(b.bonus, 0);
@@ -1517,7 +1557,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     if (num(b.torchKoSeq, 0) > num(a.torchKoSeq, 0)) {
       // On top of whatever else pops up over this player right now.
-      const up = bounty || unhit ? 112 : bombUp ? 78 : 62;
+      const up = bounty || unhit ? 112 : 84;
       popup(p.x, p.y - up, `TORCH x${config.torchKoFactor} · CHAIN ${num(b.chain, 0)}`, TORCH_COLOR, fx, 2.5, 22, true);
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: TORCH_COLOR, speed: 230, life: 0.9, size: 4, drag: 2 });
       fx.particles.emit({ x: p.x, y: p.y, count: 15, color: TORCH_RING_COLOR, speed: 290, life: 0.9, size: 3, drag: 2 });
