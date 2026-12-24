@@ -3,8 +3,8 @@
 // A dropped bomb lies still on the tile where it was placed and blasts exactly 3 s later, whenever in the round and
 // whoever dropped it: a cross that stops at pillars and breaks the first brick it meets. Nothing moves a bomb. It
 // blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
-// Bombs caught in a blast go off in the same tick (chain reaction); every knockout in a chain is
-// credited to the player whose bomb started it and scores them 1 point, however long the chain.
+// Bombs caught in a blast go off in the same tick (chain reaction); every knockout in one is
+// credited to the player whose bomb started it and scores them 1 point, however many bombs took part.
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // A player starts with one bomb; 20 s after a bomb of theirs blasts they hold a second one until the round ends
@@ -12,21 +12,20 @@
 // The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
-// one cell further away. Shoved into the sea they drown: a knockout for the chain's owner, whose chain grows by 1.
-// A player's chain count is their longest chain of the round: a finished chain counts when it is at least as long, a
-// shorter one changes nothing. Only being knocked out as the leader or a new round takes it away.
-// Chain leader: the player with the longest chain (at least 1; a tie never steals the lead). Whoever knocks the
-// leader out gets 5 points on top of the 1 for the knockout. Any knockout costs the leader their chain, and so the
-// lead; nobody else loses theirs to one. Nothing else changes a score.
+// one cell further away. Shoved into the sea they drown: a knockout for the owner of the bomb that started the chain reaction.
+// KO chain: a player's knockouts of the round, however scored: each counts 1. It only grows; a new round starts it at 0.
+// Leader: the player with the most knockouts (at least 1; a tie never steals the lead). Whoever knocks the leader out
+// gets 5 points on top of the 1 for the knockout, every time. The leader keeps knockouts and lead, also as a ghost,
+// until someone has more. Nothing else changes a score.
 // Revenge bomb: a ghost drifts over everything and may drop one bomb on a free floor cell (a fresh press). It burns
-// only its own cell, and its knockouts go to the rival who knocked the ghost out. It is no part of any chain: no
-// chain length, extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
+// only its own cell, and its knockouts go to the rival who knocked the ghost out. It sets bombs off, but
+// they go off for their own owners. No extra bomb or shockwave comes from it, and it does not use up a bomb of the ghost's.
 // Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
 // Knockout streak: a credited knockout refills the scorer's bombs at once and adds a cell of blast range (up to 5).
 // The cells earned this way are lost on the scorer's own next knockout; range from pickups stays.
 // Spilled bombs: the bombs a knocked-out player holds but has not placed fall onto their cell, then onto free cells next
-// to it, and blast 0.25 s later at full range; only their own fuse sets them off. Each one, and every bomb it sets off,
-// adds 1 to the chain of whoever scored the knockout. The victim keeps their bomb count; the drowned spill nothing.
+// to it, and blast 0.25 s later at full range; only their own fuse sets them off. They, and every bomb
+// they set off, blast for whoever scored the knockout. The victim keeps their bomb count; the drowned spill nothing.
 // Shield: a broken brick may leave one (20%); uncollected it is gone after 10 s. A player holds at most one, and it takes
 // the next blast for them, whoever's it is: no knockout, only the shield is lost. The sea drowns its carrier all the
 // same. A knockout or a new round takes an unused shield away.
@@ -42,17 +41,17 @@
 // lying grow along; revenge and spilled bombs do not, and the reactor grows on its own clock. Fuses stay the same.
 //
 // Reactor: a neutral bomb on the centre cell, with open floor left and right of it. It has no running fuse; its range
-// grows by a cell every 12 s (2 up to 6). Any chain's blast sets it off as one more bomb of that chain, so its
-// knockouts and shockwaves belong to the player who started the chain. A new one appears 25 s later.
+// grows by a cell every 12 s (2 up to 6). A blast sets it off as part of the chain reaction, so its
+// knockouts and shockwaves belong to the player who started that. A revenge bomb does not. A new one appears 25 s later.
 // Set off by a blast of nobody's (golden tile), it is nobody's too.
 // Bots set it off on rivals standing in its cross, and only when they can get out of that cross first.
 //
 // Golden tile: 4 s into a round, and then 15 s after the last one appeared, a golden cell lights up at least 4 steps from
 // every living player (while there is no such cell it waits), for up to 15 s. It is plain floor. Whoever stands on it for
-// 1 s without a break claims it: for 10 s the bombs they drop reach a cell further, and every bomb added to their chain
-// counts twice. A second claim starts the 10 s anew; a knockout ends them. Points stay the same.
+// 1 s without a break claims it: for 10 s the bombs they drop reach a cell further. A second claim
+// starts the 10 s anew; a knockout ends them.
 // Unclaimed it detonates after those 15 s: a cross blast of 2 cells per arm, late in the round too, that belongs to nobody,
-// so nobody scores its knockouts. A player's bomb it sets off starts that player's own chain, as if its fuse had run out;
+// so nobody scores its knockouts. A player's bomb it sets off goes off for that player, as if its fuse had run out;
 // the reactor it sets off is nobody's either. For the last 3 s its cross counts as danger: bots keep out, nobody spawns there.
 // Bots race for the tile while there is time to claim it before that.
 //
@@ -71,7 +70,7 @@ export interface BlockType {
 }
 
 export interface PlayerData {
-  ko: number; // knockouts scored this round
+  ko: number; // knockouts scored this round, shown as the KO chain: +1 each, never lost before the next round; decides the lead
   score: number; // points this round (decides the winner): 1 per knockout, plus the leader bounty
   deaths: number; // times knocked out this round
   dead: boolean; // ghost waiting to respawn
@@ -86,11 +85,7 @@ export interface PlayerData {
   killer: string; // who knocked this player out last ("" = nobody / self)
   home: number; // cell index of the last (re)spawn
   born: number; // tick of the last (re)spawn
-  chain: number; // bomb count of this player's longest chain of the round, extensions included; lost only when knocked out as the leader; decides the lead
-  chainCx: number; // cell of the first bomb of that chain (-1/-1 = no chain); extending the chain keeps it
-  chainCy: number;
-  chainSeq: number; // increments each time chain is recorded or extended, not for a shorter chain (client popup trigger)
-  lead: boolean; // the current chain leader (at most one player)
+  lead: boolean; // has the most knockouts of the round (at most one player); kept through an own knockout
   bountySeq: number; // increments each time this player collects the leader bounty (client popup trigger)
   boost: number; // ticks of speed boost left (0 = none)
   shield: boolean; // holds a shield: the next blast takes it instead of knocking the player out
@@ -99,7 +94,7 @@ export interface PlayerData {
   shoved: number; // ticks left of the push effect after a shockwave moved this player (0 = none)
   revenge: number; // ticks left in which this ghost may place its revenge bomb (0 = none or used)
   revengeSeq: number; // increments each time this player places a revenge bomb (client popup trigger)
-  gold: number; // ticks left of the golden tile's bonus: longer bombs, chain bombs count double (0 = none)
+  gold: number; // ticks left of the golden tile's bonus: longer bombs (0 = none)
   goldHold: number; // ticks in a row this player has stood on the golden tile (claimed at goldCaptureTicks)
   goldSeq: number; // increments each time this player claims a golden tile (client effect trigger)
   fx: number; // facing, for the client's eyes: unit grid direction of the last movement input (exactly one of fx, fy is not 0)
@@ -154,7 +149,7 @@ export const GOLD_BOMB = "gold";
 
 export interface BombData {
   owner: string;
-  rootOwner: string; // owner of the bomb that started the chain this bomb goes off in ("" = nobody)
+  rootOwner: string; // owner of the bomb that started the chain reaction this bomb goes off in ("" = nobody)
   fuse: number; // ticks left
   fuseMax: number;
   range: number;
@@ -165,7 +160,7 @@ export interface BombData {
 }
 
 export interface BlastData {
-  owner: string; // the chain's root owner: credited with knockouts ("" = nobody)
+  owner: string; // the bomb's root owner: credited with knockouts ("" = nobody)
   ticksLeft: number;
   cx: number;
   cy: number;
@@ -173,7 +168,7 @@ export interface BlastData {
   down: number;
   left: number;
   right: number;
-  revenge?: boolean; // from a revenge bomb: burns its own cell only and belongs to no chain
+  revenge?: boolean; // from a revenge bomb: burns its own cell only and passes its owner on to no bomb
   spill?: string; // from a spilled bomb: id of the knocked-out player who dropped it (for the client; burns as any other)
   gold?: boolean; // from an unclaimed golden tile (for the client; burns as any other)
 }
@@ -573,9 +568,6 @@ function clearGold(d: PlayerData): void {
   d.goldHold = 0;
 }
 
-/** What each bomb newly added to this player's chain counts right now. */
-const chainWorth = (d: PlayerData) => (d.gold > 0 ? config.goldChainFactor : 1);
-
 // --- placing players and rounds --------------------------------------------------------------------------
 
 function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
@@ -629,7 +621,6 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.extraIn = 0;
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
-    clearChain(d);
     d.lead = false;
     d.boost = 0;
     d.shield = false;
@@ -832,27 +823,12 @@ function breakBlock(w: World, r: RoundData, cx: number, cy: number): void {
   else if (PICKUP_TYPES.length && roll < config.shieldChance + config.pickupChance) drop({ type: pickWeighted(w, PICKUP_TYPES).name, cx, cy });
 }
 
-/** Records a finished (or extended) chain that now counts n on its owner; the caller weighs new bombs with chainWorth. */
-function recordChain(d: PlayerData, n: number): void {
-  d.chain = n;
-  d.chainSeq++;
-}
-
-function clearChain(d: PlayerData): void {
-  d.chain = 0;
-  d.chainCx = -1;
-  d.chainCy = -1;
-}
-
-/**
- * Hands the lead to the longest chain (at least 1 bomb). The holder keeps it on a tie; otherwise the first
- * player with the max gets it.
- */
+/** Hands the lead to the player with the most knockouts (at least 1). The holder keeps it on a tie; otherwise the first with the max gets it. */
 function tickLeader(w: World): void {
   const all = bodies<PlayerData>(w, "player");
   let max = 0;
-  for (const p of all) if (p.data.chain > max) max = p.data.chain;
-  const leader = max < 1 ? undefined : all.find((p) => p.data.lead && p.data.chain === max) ?? all.find((p) => p.data.chain === max);
+  for (const p of all) if (p.data.ko > max) max = p.data.ko;
+  const leader = max < 1 ? undefined : all.find((p) => p.data.lead && p.data.ko === max) ?? all.find((p) => p.data.ko === max);
   for (const p of all) p.data.lead = p === leader;
 }
 
@@ -862,7 +838,7 @@ interface Shockwave {
   cy: number;
   dx: number;
   dy: number;
-  owner: string; // the chain's root owner ("" = nobody)
+  owner: string; // the bomb's root owner ("" = nobody)
 }
 
 /** Shoves every living player hit by a shockwave, at most once per tick (the first wave that can move them). */
@@ -890,8 +866,6 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
     if (drowns) {
       knockOut(w, r, p, s.owner);
       p.data.drowned = true;
-      const bomber = s.owner !== p.id ? get<PlayerData>(w, s.owner) : undefined;
-      if (bomber && bomber.kind === "player") recordChain(bomber.data, bomber.data.chain + chainWorth(bomber.data));
       return true;
     }
     p.data.shoved = SHOVE_TICKS;
@@ -901,11 +875,10 @@ function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: 
 
 /**
  * Burns down fuses and sets off due bombs. A bomb inside a blast (new or still burning) goes off in the
- * same tick and inherits the chain's root owner; this repeats until no bomb is left to trigger.
- * Revenge bombs go off here too but stay out of the chain bookkeeping. A bomb dropped into a revenge blast goes
- * off as its owner's own chain: credited to the blast's owner, it could replace that player's own chain.
- * The reactor has no fuse to burn down and no owner to fall back on: only a chain's blast sets it off.
- * A spilled bomb is the opposite: only its own fuse sets it off, and its blast extends its root owner's current count.
+ * same tick and inherits the root owner of the bomb that set it off; this repeats until no bomb is left to trigger.
+ * Revenge bombs go off here too, but a bomb set off by a revenge blast keeps its own root owner.
+ * The reactor has no fuse to burn down and no owner to fall back on: only a blast that is no revenge blast sets it off.
+ * A spilled bomb is the opposite: only its own fuse sets it off.
  * `gold` is a golden tile that detonates now. Its blast is nobody's, and so are the reactor it sets off and the spilled
  * bombs of its victims. A bomb set off by a blast of nobody's goes off as if its own fuse had run out.
  */
@@ -913,14 +886,11 @@ function explodeBombs(w: World, r: RoundData, gold?: Entity<GoldData>): void {
   const bombs = bombMap(w);
   const queue: Entity<BombData>[] = [];
   const going = new Set<string>();
-  const first = new Set<string>(); // bombs set off by their own fuse or a blast of nobody's: each starts a chain
-  const spilled = new Map<string, "scored" | "own">(); // spilled bombs and all they set off; "own": the victim's own fault
   for (const b of bodies<BombData>(w, "bomb")) {
     const reactor = b.data.type === REACTOR_BOMB;
     if (!reactor) b.data.fuse--;
     if (b.data.type === SPILL_BOMB) {
       if (b.data.fuse > 0) continue; // the blast that knocked its owner out still burns here
-      spilled.set(b.id, b.data.rootOwner === b.data.owner ? "own" : "scored");
       queue.push(b);
       going.add(b.id);
       continue;
@@ -930,20 +900,14 @@ function explodeBombs(w: World, r: RoundData, gold?: Entity<GoldData>): void {
     const chain = chains.find((e) => e.data.owner) ?? chains[0];
     const burning = reactor ? chain !== undefined : lit.length > 0;
     if (chain?.data.owner) b.data.rootOwner = chain.data.owner;
-    const alone = chain ? !chain.data.owner : b.data.fuse <= 0 && !burning;
-    if (alone && b.data.type !== REVENGE_BOMB) first.add(b.id);
     if (b.data.fuse <= 0 || burning) { queue.push(b); going.add(b.id); }
   }
-  // Last: a bomb that a player's blast reaches in the same tick is part of that player's chain.
+  // Last: a bomb that a player's blast reaches in the same tick goes off for that player.
   if (gold) queue.push({ ...gold, kind: "bomb", data: goldBomb(gold.data) });
   /** Bomb `b` reaches `other`, which goes off too, unless it already does or waits for its own fuse. */
   const setOff = (b: Entity<BombData>, other: Entity<BombData>): void => {
     if (going.has(other.id) || other.data.type === SPILL_BOMB) return;
-    if (b.data.rootOwner) {
-      other.data.rootOwner = b.data.rootOwner;
-      const spill = spilled.get(b.id);
-      if (spill) spilled.set(other.id, spill);
-    } else first.add(other.id); // nobody's blast: `other` keeps its own root owner
+    if (b.data.rootOwner) other.data.rootOwner = b.data.rootOwner; // nobody's blast: `other` keeps its own
     going.add(other.id);
     queue.push(other);
   };
@@ -985,7 +949,7 @@ function explodeBombs(w: World, r: RoundData, gold?: Entity<GoldData>): void {
       bombs.delete(own);
     }
     if (b.data.type === REACTOR_BOMB) r.reactorIn = config.reactorRespawnTicks;
-    if (b.data.owner && !revenge && b.data.type !== SPILL_BOMB) startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's chain set it off
+    if (b.data.owner && !revenge && b.data.type !== SPILL_BOMB) startExtraBomb(w, b.data.owner); // the bomb's own owner, also when someone else's bomb set it off
     spawn<BlastData>(w, {
       kind: "blast",
       x: centre(b.data.cx),
@@ -994,38 +958,6 @@ function explodeBombs(w: World, r: RoundData, gold?: Entity<GoldData>): void {
       data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}), ...(b.data.type === SPILL_BOMB ? { spill: b.data.owner } : {}), ...(golden ? { gold: true } : {}) },
     });
   }
-  // Chain finished: if it is at least as long as the root owner's count, record its size and first bomb's cell (Map keeps insertion order: deterministic).
-  // Bombs that spilled bombs set off count apart (`spill`): they extend the count, whatever it is.
-  const chains = new Map<string, { n: number; cx: number; cy: number; fused: boolean; spill: number; sx: number; sy: number }>();
-  for (const { id, data: b } of queue) {
-    const spill = spilled.get(id);
-    if (!b.rootOwner || b.type === REVENGE_BOMB || spill === "own") continue;
-    let c = chains.get(b.rootOwner);
-    if (!c) chains.set(b.rootOwner, (c = { n: 0, cx: b.cx, cy: b.cy, fused: false, spill: 0, sx: b.cx, sy: b.cy }));
-    if (spill) {
-      if (c.spill++ === 0) { c.sx = b.cx; c.sy = b.cy; }
-      continue;
-    }
-    if (c.n++ === 0) { c.cx = b.cx; c.cy = b.cy; }
-    if (first.has(id)) c.fused = true;
-  }
-  for (const [owner, c] of chains) {
-    const p = get<PlayerData>(w, owner);
-    if (!p || p.kind !== "player") continue;
-    const d = p.data;
-    // Next to a spilled bomb, a bomb caught in an old blast starts no chain of its own: it extends the count too.
-    const finished = c.spill === 0 || c.fused;
-    const n = c.n * chainWorth(d);
-    if (finished && n >= d.chain) {
-      recordChain(d, n);
-      d.chainCx = c.cx;
-      d.chainCy = c.cy;
-    }
-    if (c.spill === 0) continue;
-    recordChain(d, d.chain + (c.spill + (finished ? 0 : c.n)) * chainWorth(d)); // only what is new
-    if (d.chainCx < 0) { d.chainCx = c.sx; d.chainCy = c.sy; }
-  }
-  // After the bookkeeping: a player shoved into the sea extends the count as it stands now.
   shovePlayers(w, r, bombs, waves);
 }
 
@@ -1056,8 +988,8 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   const k = killer !== p.id ? get<PlayerData>(w, killer) : undefined;
   if (k && k.kind === "player") {
     k.data.ko++;
-    k.data.score++; // the length of the chain does not matter
-    if (d.lead) {
+    k.data.score++;
+    if (d.lead) { // as of the last tickLeader: this tick's knockouts do not count yet
       k.data.score += config.leaderBountyPoints;
       k.data.bountySeq++;
     }
@@ -1068,10 +1000,6 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
       k.data.range++;
       k.data.koRange++;
     }
-  }
-  if (d.lead) {
-    clearChain(d);
-    d.lead = false;
   }
 }
 
@@ -1376,7 +1304,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, chain: 0, chainCx: -1, chainCy: -1, chainSeq: 0, gold: 0, goldHold: 0, goldSeq: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, bomb: BOMB_TYPES[0].name, held: false, killer: "", home: -1, born: 0, gold: 0, goldHold: 0, goldSeq: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
