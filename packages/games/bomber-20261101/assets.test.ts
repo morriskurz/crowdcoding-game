@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
-import { bombPips, bombTrail, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { bombPips, bombTrail, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, slideGuide, spectateTarget, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -97,8 +97,7 @@ describe("chain KO effects", () => {
     Object.assign(prev.k.data, { chainSeq: 0 });
     Object.assign(next.k.data, { chainSeq: 1, chainCx: 4, chainCy: 5 });
     onSnapshot(prev, next, fx);
-    const emits: any[] = fx.particles.emit.mock.calls.map(([o]: any[]) => o);
-    expect(emits.map((o) => o.color)).toEqual([playerColor("v0")]); // only the victim's own burst
+    expect(fx.particles.emit).not.toHaveBeenCalled();
     const texts = badgeCtx();
     drawOverlay(texts.ctx, fx);
     const all = texts.texts.map((t) => t.s);
@@ -128,35 +127,94 @@ describe("chain KO effects", () => {
   });
 });
 
-describe("score fountain", () => {
-  /** Fountain emits after player "a" goes from score `from` to `to`, seen by a spectator. */
-  function fountain(from: number, to: number): any[] {
-    const fx = mockFx(300);
-    onSnapshot(
-      { round: roundEnt(), a: ent("a", "player", { score: from }, 220, 180) },
-      { round: roundEnt(), a: ent("a", "player", { score: to }, 220, 180) },
-      fx,
-    );
-    return fx.particles.emit.mock.calls.map(([o]: any[]) => o).filter((o: any) => o.gravity === config.scoreBurstGravity);
+describe("knockout ring", () => {
+  /** Every circle the overlay strokes at `time`. */
+  function circles(time: number) {
+    const out: { x: number; y: number; r: number; style: string; w: number; alpha: number }[] = [];
+    let cur: { x: number; y: number; r: number } | null = null;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "beginPath") return () => { cur = null; };
+        if (prop === "arc") return (x: number, y: number, r: number) => { cur = { x, y, r }; };
+        if (prop === "stroke") return () => { if (cur) out.push({ ...cur, style: String(t.strokeStyle), w: Number(t.lineWidth), alpha: Number(t.globalAlpha) }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    drawOverlay(ctx, mockFx(time));
+    return out;
   }
-  const total = (emits: any[]) => emits.reduce((s, o) => s + o.count, 0);
+  const white = (time: number) => circles(time).filter((c) => c.style === "#ffffff");
+  const results = () => ent("round", "round", { ...(roundEnt().data as object), phase: "results" });
+  const nextRound = (time: number) => onSnapshot({ round: results() }, { round: roundEnt() }, mockFx(time));
+  /** "v" at 220,180 goes from `from` to `to` while "k" stands far away, seen by `me`. */
+  function change(time: number, from: Record<string, unknown>, to: Record<string, unknown>, me = "") {
+    const fx = mockFx(time);
+    fx.me = me;
+    const k = () => ent("k", "player", { deaths: 0 }, 400, 400);
+    onSnapshot({ round: roundEnt(), k: k(), v: ent("v", "player", from, 220, 180) }, { round: roundEnt(), k: k(), v: ent("v", "player", to, 220, 180) }, fx);
+    return fx;
+  }
+  const alive = { deaths: 0 }, dead = { deaths: 1, dead: true, killer: "k" };
+  beforeEach(() => nextRound(300)); // clears what earlier tests left
 
-  it("bursts upward from the scorer in its colour plus gold, for spectators too", () => {
-    const emits = fountain(0, 1);
-    expect(total(emits)).toBe(config.scoreBurstCount);
-    expect(emits.map((o) => o.color).sort()).toEqual([playerColor("a"), "#ffd54a"].sort());
-    for (const o of emits) expect(o).toMatchObject({ x: 220, y: 180, angle: -Math.PI / 2 });
+  it("opens one white ring with a dark edge at the victim, for the victim, the killer and spectators", () => {
+    for (const [i, me] of ["", "v", "k"].entries()) {
+      const at = 310 + i * 10;
+      change(at, alive, dead, me);
+      const all = circles(at + 0.1), ring = all.filter((c) => c.style === "#ffffff");
+      expect(ring, me).toHaveLength(1);
+      expect(ring[0], me).toMatchObject({ x: 220, y: 180, alpha: 1 });
+      expect(all.filter((c) => c.style !== "#ffffff"), me).toEqual([expect.objectContaining({ x: 220, y: 180, r: ring[0].r, style: "#0b0e14" })]);
+      expect(all[0].w).toBeGreaterThan(ring[0].w);
+      change(at + 0.1, dead, dead, me); // the next snapshot starts no other
+      expect(white(at + 0.1), me).toEqual(ring);
+    }
   });
 
-  it("grows with the points gained, up to the cap", () => {
-    expect(total(fountain(0, 3))).toBeGreaterThan(total(fountain(0, 1)));
-    expect(total(fountain(0, 50))).toBe(config.scoreBurstMaxCount);
+  it("gives every victim of one snapshot their own ring", () => {
+    const { prev, next } = scenario(3, 1);
+    onSnapshot(prev, next, mockFx(340));
+    expect(white(340.1).map((c) => c.x)).toEqual([100, 110, 120]);
   });
 
-  it("stays quiet when the score is unchanged or reset, but not when it rises", () => {
-    expect(fountain(4, 4)).toHaveLength(0);
-    expect(fountain(4, 0)).toHaveLength(0);
-    expect(fountain(4, 5)).not.toHaveLength(0);
+  it("grows from about 8 to 24 px and never past it, thins, fades and is gone at 0.4 s", () => {
+    change(350, alive, dead);
+    const life = Array.from({ length: 40 }, (_, i) => white(350 + i * 0.01)[0]);
+    expect(life[0].r).toBeCloseTo(8);
+    expect(life[0].w).toBeCloseTo(5);
+    for (let i = 1; i < life.length; i++) {
+      expect(life[i].r).toBeGreaterThan(life[i - 1].r);
+      expect(life[i].r).toBeLessThanOrEqual(24);
+      expect(life[i].alpha).toBeLessThanOrEqual(life[i - 1].alpha);
+      expect(life[i].w).toBeGreaterThanOrEqual(2);
+    }
+    expect(life[10].r).toBeGreaterThan(16); // fast at first
+    expect(life[30].r).toBeGreaterThan(23);
+    expect(life[39].alpha).toBeLessThan(0.1);
+    expect(circles(350.401)).toEqual([]);
+    expect(circles(350.2)).toEqual([]); // deleted, not just hidden
+  });
+
+  it("emits no particles for a knockout, a score rise or a leader bounty", () => {
+    expect(change(360, alive, dead).particles.emit).not.toHaveBeenCalled();
+    expect(change(361, { score: 0 }, { score: 6 }).particles.emit).not.toHaveBeenCalled();
+    expect(change(362, { score: 0, ko: 0, bountySeq: 0 }, { score: 6, ko: 1, bountySeq: 1 }).particles.emit).not.toHaveBeenCalled();
+    expect(circles(362.1)).toEqual([]); // the victim gets the ring, not the scorer
+  });
+
+  it("leaves a drowned player to the splash", () => {
+    change(370, alive, { ...dead, drowned: true });
+    expect(circles(370.1)).toEqual([]);
+  });
+
+  it("does not reach into the next round", () => {
+    change(380, alive, dead);
+    expect(white(380.1)).toHaveLength(1);
+    nextRound(380.1);
+    expect(circles(380.1)).toEqual([]);
   });
 });
 
@@ -879,12 +937,13 @@ describe("event text", () => {
     expect(words(20331)).toEqual([]);
   });
 
-  it("still plays the sounds and sparks of the events that get no text", () => {
+  it("still plays the sounds of the events that get no text, and the sparks of the winner and the pickup only", () => {
     reset(20340);
     const fx = happen(20340, [event("Kim WINS!"), event("SPEED +30%"), event("SPILL +2"), event("+6 LEADER KO!"), KO, seq("k", { score: 0 }, { score: 6 })]);
     const sounds = fx.sfx.play.mock.calls.map(([n]: any[]) => n), colors = fx.particles.emit.mock.calls.map(([o]: any[]) => o.color);
     for (const n of ["powerup", "pickup", "hurt"]) expect(sounds).toContain(n);
-    for (const c of ["#ffd54a", "#35e0ff", "#ff2d2d", playerColor("b"), playerColor("k")]) expect(colors).toContain(c);
+    for (const c of ["#ffd54a", "#35e0ff"]) expect(colors).toContain(c);
+    for (const c of ["#ff2d2d", playerColor("k")]) expect(colors).not.toContain(c); // no bounty or score burst
     expect(words(20340)).toEqual(["Kim WINS!"]);
   });
 
@@ -1844,7 +1903,7 @@ describe("sliding bombs", () => {
       const textAt = (more: Record<string, unknown>, t: number) => {
         const fx = mockFx(t);
         fx.me = "z";
-        const v = ent("v", "player", { deaths: 0 }, 300, 260), dead = ent("v", "player", { deaths: 1, dead: true, killer: "" }, 300, 260);
+        const v = ent("v", "player", { deaths: 0 }, 300, 260), dead = ent("v", "player", { deaths: 1, dead: true, drowned: true, killer: "" }, 300, 260); // drowned: no knockout ring in the way
         const b = { ...kicked(more), x: 210, y: 220 };
         onSnapshot({ round: roundEnt(), v, b }, { round: roundEnt(), v: dead, b }, fx);
         const c = badgeCtx();
@@ -2185,21 +2244,23 @@ describe("spilled bombs", () => {
   });
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it("swells while its warning ring closes onto it", () => {
+  it("swells as its fuse runs out", () => {
     expect(spillScale(MAX, MAX)).toBeCloseTo(1.15);
     expect(spillScale(0, MAX)).toBeCloseTo(1.3);
-    for (let f = MAX; f > 0; f--) expect(spillRing(f - 1, MAX, 14)).toBeLessThan(spillRing(f, MAX, 14));
-    expect(spillRing(0, MAX, 14)).toBeCloseTo(14 * 1.3);
-    const ring = (fuse: number) => frame([spill({ fuse })]).arcs.find((a) => a.op === "stroke" && a.style === "#ffffff" && a.w === 5)!.r;
-    expect(ring(MAX)).toBeCloseTo(spillRing(MAX, MAX, 14));
-    expect(ring(1)).toBeCloseTo(spillRing(1, MAX, 14));
+    const body = (fuse: number) => frame([spill({ fuse })]).arcs.find((a) => a.op === "fill" && a.style === playerColor("a"))!.r;
+    for (let f = MAX; f > 0; f--) expect(body(f - 1)).toBeGreaterThan(body(f));
+    expect(body(0)).toBeCloseTo(14 * 1.3);
   });
 
-  it("is drawn in the owner's colour with a thick white rim, unlike a normal bomb", () => {
+  it("is drawn in the owner's colour with a thin dark rim and no ring, unlike a normal bomb", () => {
+    for (const time of [0, 0.05]) for (const fuse of [MAX, 1]) { // cool and hot
+      const { arcs } = frame([spill({ fuse })], time);
+      const r = 14 * spillScale(fuse, MAX);
+      expect(arcs.filter((a) => a.op === "stroke" && a.r > 0)).toEqual([{ op: "stroke", style: "#0b0e14", r: expect.closeTo(r), w: 3 }]);
+      for (const a of arcs) expect(a.r).toBeLessThanOrEqual(r + 0.01); // nothing around it
+    }
     const { arcs } = frame([spill()]);
-    const body = arcs.find((a) => a.op === "fill" && a.style === playerColor("a"))!;
-    expect(body.r).toBeCloseTo(14 * 1.15);
-    expect(arcs.some((a) => a.op === "stroke" && a.style === "#ffffff" && a.r === body.r && a.w >= 3)).toBe(true);
+    expect(arcs.find((a) => a.op === "fill" && a.style === playerColor("a"))!.r).toBeCloseTo(14 * 1.15);
     const normal = frame([spill({ type: "normal" })]).arcs;
     expect(normal.some((a) => a.style === playerColor("a"))).toBe(false);
     // Without an owner: the normal bomb's dark body.
@@ -2254,20 +2315,38 @@ describe("spilled bombs", () => {
 
   const boom = (more: Record<string, unknown> = {}) =>
     ent("z", "blast", { owner: "k", ticksLeft: config.blastTicks, cx: 2, cy: 2, up: 1, down: 2, left: 0, right: 3, spill: "a", ...more });
-  /** The outline of the cross and the shockwave (r > 0) in the victim's colour. */
+  /** The outline of the cross in the victim's colour; a circle would have r > 0. */
   const inColor = (c: ReturnType<typeof recCtx>) => c.arcs.filter((a) => a.op === "stroke" && a.style === playerColor("a") && a.w >= 5);
 
-  it("warns with a white ring and the owner's colour on a dark disc, over fire and never in red", () => {
+  it("lies over fire in the owner's colour with a dark edge, never ringed in red or white", () => {
     const { arcs } = frame([spill(), boom({ spill: undefined })]);
-    const ring = arcs.findIndex((a) => a.op === "stroke" && a.style === "#ffffff" && a.w === 5);
-    const inner = arcs.find((a) => a.op === "stroke" && a.style === playerColor("a"))!;
-    expect(arcs.some((a) => a.op === "stroke" && a.style === RED)).toBe(false);
-    expect(inner.r).toBeLessThan(arcs[ring].r);
-    expect(inner.w).toBeLessThan(5);
-    expect(arcs.some((a) => a.op === "fill" && a.style === "#0b0e14" && a.r >= spillRing(MAX, MAX, 14) + 2.5)).toBe(true);
+    const body = arcs.findIndex((a) => a.op === "fill" && a.style === playerColor("a"));
+    expect(arcs.some((a) => a.op === "stroke" && (a.style === RED || a.style === "#ffffff"))).toBe(false);
+    expect(arcs[body + 1]).toEqual({ op: "stroke", style: "#0b0e14", r: arcs[body].r, w: 3 });
     // The blast comes later in the frame's entity list and is still under the bomb.
     expect(arcs.findIndex((a) => a.style === "#ff4d1a")).toBeGreaterThanOrEqual(0);
-    expect(ring).toBeGreaterThan(arcs.map((a) => a.style).lastIndexOf("#fff3b0"));
+    expect(body).toBeGreaterThan(arcs.map((a) => a.style).lastIndexOf("#fff3b0"));
+  });
+
+  it("leaves the knockout ring as the only ring, over the victim's bomb and under the crosses", () => {
+    const T = 9900;
+    const v = (more: Record<string, unknown>) => ent("a", "player", { deaths: 0, ...more }, 100, 100);
+    const k = ent("k", "player", { deaths: 0 }, 400, 400);
+    onSnapshot({ round: roundEnt(), k, a: v({}) }, { round: roundEnt(), k, a: v({ deaths: 1, dead: true, killer: "k" }), s: spill() }, mockFx(T));
+    const c = recCtx();
+    const fx = mockFx(T + 1 / 14); // not in a hot flash
+    drawEntity(c.ctx, boom(), fx); // before the bomb in the list, still drawn last
+    drawEntity(c.ctx, spill(), fx);
+    drawOverlay(c.ctx, fx);
+    const rings = c.arcs.filter((a) => a.op === "stroke" && a.style === "#ffffff" && a.r > 0);
+    expect(rings).toHaveLength(1);
+    expect(rings[0].r).toBeLessThanOrEqual(24);
+    const bomb = c.arcs.findIndex((a) => a.op === "fill" && a.style === playerColor("a") && a.r > 0);
+    const ring = c.arcs.indexOf(rings[0]);
+    const cross = c.arcs.findIndex((a) => a.op === "stroke" && a.style === "#0b0e14" && a.w === 11);
+    expect(bomb).toBeGreaterThanOrEqual(0);
+    expect(ring).toBeGreaterThan(bomb);
+    expect(cross).toBeGreaterThan(ring);
   });
 
   it("blasts white-hot in the victim's colour over normal fire, not in orange", () => {
@@ -2276,22 +2355,20 @@ describe("spilled bombs", () => {
     const line = arcs.findIndex((a) => a.op === "stroke" && a.style === playerColor("a") && a.r === 0);
     expect(core).toBeGreaterThan(arcs.map((a) => a.style).lastIndexOf("#fff3b0"));
     expect(line).toBeGreaterThan(core);
-    expect(inColor({ arcs } as ReturnType<typeof recCtx>).some((a) => a.r > 0)).toBe(true);
     expect(frame([boom()]).arcs.some((a) => a.style === "#ff4d1a")).toBe(false);
     expect(inColor(frame([boom({ spill: undefined })]))).toEqual([]);
   });
 
-  it("leaves a fading cross and a growing shockwave after the blast is gone, for a moment, and not into the next round", () => {
+  it("leaves a fading cross without any circle after the blast is gone, for a moment, and not into the next round", () => {
     const start = (t: number) => {
       onSnapshot({ round: roundEnt() }, { round: roundEnt(), z: boom() }, mockFx(t));
-      return Math.max(...inColor(frame([boom()], t + 0.13)).map((a) => a.r)); // drawn a little after its snapshot
+      return frame([boom()], t + 0.13).arcs; // drawn a little after its snapshot
     };
-    const first = start(9800);
-    const later = inColor(frame([], 9800.13 + 0.55));
-    expect(later.some((a) => a.r === 0)).toBe(true);
-    const wave = Math.max(...later.map((a) => a.r));
-    expect(wave).toBeGreaterThan(first);
-    expect(wave).toBeGreaterThan(3.5 * config.cell); // past the tip of the longest arm
+    const early = start(9800), late = frame([], 9800.13 + 0.55).arcs;
+    for (const arcs of [early, late]) {
+      expect(inColor({ arcs } as ReturnType<typeof recCtx>)).toHaveLength(1);
+      expect(arcs.filter((a) => a.r > 0)).toEqual([]);
+    }
     expect(inColor(frame([], 9800.13 + 0.65))).toEqual([]);
 
     start(9810);

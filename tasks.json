@@ -1,7 +1,26 @@
 [
   {
     "id": "t1",
-    "title": "config: kick distance, speed, fuse and cooldown",
+    "title": "assets: one white 24 px blast ring per knockout replaces spill shockwave, knockout sparks and score fountain",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 15,
+    "actualMin": 4.6,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 4.6
+      }
+    ]
+  },
+  {
+    "id": "t2",
+    "title": "config: delete the unused score burst settings",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
@@ -18,59 +37,21 @@
     ]
   },
   {
-    "id": "t2",
-    "title": "rules: walking into a bomb kicks it 3 cells, resets its fuse to 2 s, 0.5 s cooldown per bomb + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 18,
-    "actualMin": 4.3,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.3
-      }
-    ]
-  },
-  {
     "id": "t3",
-    "title": "rules: bots kick bombs out of their way and at rivals + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 18,
-    "actualMin": 4.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.4
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: kick impact burst, fast streaks behind a kicked bomb, thump sound",
+    "title": "assets: spilled bombs lose their white warning ring, so the knockout ring is the only one",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 4.4,
+    "estMin": 10,
+    "actualMin": 5.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 4.4
+        "minutes": 5.1
       }
     ]
   }

@@ -1,52 +1,92 @@
 {
-  "intent": "Bombs are no longer obstacles you just bump into: walk into a bomb, yours or a rival's, and it shoots three cells ahead of you with a fresh 2 second fuse, so players can clear their escape route or fire bombs at rivals. The neutral reactor in the middle is bolted down and cannot be kicked; the bomb's colour still shows who scores with it.",
+  "intent": "A blast knockout is told by one small effect instead of three: a white ring (24 px radius, just outside the 15 px body) pops where the player was hit and is gone after 0.4 s. The spark burst at the victim, the coloured particle fountain at the scorer and the big coloured shockwave of spilled bombs no longer exist, so the board is calmer.",
   "accept": [
-    "A living player who walks into a bomb (own or rival's, resting or sliding) sends it up to 3 cells in the direction they face, clearly faster than a dropped bomb slides; a wall, brick, water, bomb or player on the way stops it early",
-    "A kick sets that bomb's fuse to 2 seconds, and its fuse display restarts",
-    "The same bomb cannot be kicked again within 0.5 s of a kick, while another bomb can",
-    "A bomb with a closed cell right behind it is not kicked and keeps its fuse, so pushing it against a wall never delays the blast",
-    "A kick is recognisable on the board without any text (impact burst and fast motion streaks), and bots kick bombs too, so it happens in ordinary play"
+    "Every blast knockout shows exactly one white ring at the knocked-out player's position that reaches a 24 px radius and is gone after 0.4 s, for players and spectators alike",
+    "A knockout emits no particles any more: no sparks in the victim's colour and no red sparks for a leader knockout",
+    "A rising score emits no particle fountain, and its scoreBurst* settings are deleted from config.ts",
+    "Spilled bombs still blast with their cross in the victim's colour, but without the expanding shockwave ring",
+    "Knockout sounds, screen shake, event texts and the water splash of a drowned player are unchanged; a drowned player gets no white ring"
   ],
   "rounds": [
     {
-      "verdict": "pass",
-      "score": 4,
+      "verdict": "fix",
+      "score": 3,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "A living player who walks into a bomb (own or rival's, resting or sliding) sends it up to 3 cells in the direction they face, clearly faster than a dropped bomb slides; a wall, brick, water, bomb or player on the way stops it early",
-          "met": true,
-          "evidence": "rules.ts kickBomb + rules.test.ts 'kicking bombs': 3 cells in 12 ticks in all four directions, rival's and own bombs, resting and sliding, stops at brick/wall/water/bomb/player (dropped bomb: 15 ticks per cell). after/video.mp4 ~14.4-14.7 s: bot4 kicks a bomb left along the bottom row; dust shows wh"
+          "text": "Every blast knockout shows exactly one white ring at the knocked-out player's position that reaches a 24 px radius and is gone after 0.4 s, for players and spectators alike",
+          "met": false,
+          "evidence": "The code draws one ring per victim, 8 to 24 px, gone at 0.4 s, for victim, killer and spectator (assets.test.ts 'knockout ring', passing). On screen it does not show as one ring: the spilled bomb has its own white closing ring and white rim at the same spot. after/video 9.56-9.80 s and ko/after 11.6"
         },
         {
-          "text": "A kick sets that bomb's fuse to 2 seconds, and its fuse display restarts",
+          "text": "A knockout emits no particles any more: no sparks in the victim's colour and no red sparks for a leader knockout",
           "met": true,
-          "evidence": "rules.ts sets fuse = fuseMax = kickFuseTicks (30 ticks = 2 s); test 'blasts exactly kickFuseTicks after the kick' for long and short fuses. drawBomb derives pulse and red glow from fuse/fuseMax, so the display restarts with it."
+          "evidence": "Both emits deleted in assets.ts onSnapshot; test 'emits no particles for a knockout, a score rise or a leader bounty' passes. Particles still seen near victims come from the blasts."
         },
         {
-          "text": "The same bomb cannot be kicked again within 0.5 s of a kick, while another bomb can",
+          "text": "A rising score emits no particle fountain, and its scoreBurst* settings are deleted from config.ts",
           "met": true,
-          "evidence": "rules.test.ts 'nobody kicks the same bomb again for kickCooldownTicks; another bomb can be kicked meanwhile': refused after 7 ticks, allowed after 8 (0.53 s), second bomb kicked on the next tick."
+          "evidence": "before/video 9.6-9.9 s has a blue and gold fountain at the scorer, after/video has none at the same time; no scoreBurst or scoreFountain left in the game directory."
         },
         {
-          "text": "A bomb with a closed cell right behind it is not kicked and keeps its fuse, so pushing it against a wall never delays the blast",
+          "text": "Spilled bombs still blast with their cross in the victim's colour, but without the expanding shockwave ring",
           "met": true,
-          "evidence": "rules.test.ts 'with the cell behind it closed it is no kick: the fuse runs on, however long the push', for brick, wall, water, bomb and player."
+          "evidence": "before/video 9.88-10.2 s has a large olive circle around the cross, after/video has the same olive-edged cross and no circle; test 'leaves a fading cross without any circle' passes."
         },
         {
-          "text": "A kick is recognisable on the board without any text (impact burst and fast motion streaks), and bots kick bombs too, so it happens in ordinary play",
+          "text": "Knockout sounds, screen shake, event texts and the water splash of a drowned player are unchanged; a drowned player gets no white ring",
           "met": true,
-          "evidence": "after/video.mp4: white-yellow star at the kicked side at about 9.3, 14.4, 14.7, 16.5 and 17.4 s, wide streaks in the owner's colour behind the bomb at 14.6 s; no text. All by bots in ordinary play; the bot test requires kicks on over 15% of placed bombs. The three still shots miss the kicks. None in"
+          "evidence": "The diff leaves the sfx, shake, offerText and splash calls alone; the ring is guarded by b.drowned !== true; test 'leaves a drowned player to the splash' passes. SPILL, CHAIN and LEADER KO texts appear in the after clips. By design the texts now also avoid the ring's area."
         }
       ],
       "findings": [
-        "minor: in a crowded corner the kick star (drawKicks in assets.ts, drawn over the finished frame) covers the kicker's face for about 0.3 s, e.g. bot4 at 14.4 s; a smaller KICK_STAR_R would help. Not blocking.",
-        "older: names of players standing close together overlap (bot3/bot5/bot11 in the lower right; before/shot-3 bot3/bot5), drawn by the name code in assets.ts.",
-        "older: SPILL / CHAIN / LEADER KO texts still sit on the field over bricks (before/shot-3 '+6 LEADER KO', after/shot-3 'SPILL +2'), drawn by drawEventText in assets.ts."
+        "The knockout ring cannot be told apart from the spilled bomb's warning: drawSpillBomb in assets.ts draws a white closing ring (5 px) and a white rim (4 px) around the same point while drawKoRings opens a third white ring between them. This is the normal case: in simulated bot rounds (4 seeds, about 980 blast knockouts) about 99 % of victims had a spilled bomb within 44 px. Fix in assets.ts: make t",
+        "Minor: the knockout ring's grey, half-faded remainder lies on the white spill cross for about 0.1 s after the bomb blasts (ko/after 11.96-12.04 s). In drawOverlay in assets.ts draw it under the spill crosses but still over the spill warning; calling drawKoRings before all of drawSpills would hide the ring under the warning's dark disc.",
+        "older: player names overlap each other and bodies (bot7/bot8 and bot0/bot3 in shots 1 to 3, same in the before shots): name tags in assets.ts."
       ],
-      "packagesTree": "25c2d140fd1cf7aa20c7e62ba02b8ef7de18d4a5+e646035b3e373c36182511726df86abfc3453bf1",
-      "at": "2026-12-24T13:58:45.151Z"
+      "packagesTree": "91a74ae3605f36c8849642917a1fdd87d77cb256+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T14:46:26.972Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "Every blast knockout shows exactly one white ring at the knocked-out player's position that reaches a 24 px radius and is gone after 0.4 s, for players and spectators alike",
+          "met": true,
+          "evidence": "Preview after/video 9.52-9.80 s: bot10 and bot11 fall together and each gets one white ring, two offset rings for two victims, with no warning rings around them (before/video shows a closing ring, a rim and a dark disc there). ko3/after 11.68-11.92 s: a single victim shows a single ring. Tests 'open"
+        },
+        {
+          "text": "A knockout emits no particles any more: no sparks in the victim's colour and no red sparks for a leader knockout",
+          "met": true,
+          "evidence": "Both emits are deleted in assets.ts onSnapshot; test 'emits no particles for a knockout, a score rise or a leader bounty' passes. Sparks still seen nearby come from blasts."
+        },
+        {
+          "text": "A rising score emits no particle fountain, and its scoreBurst* settings are deleted from config.ts",
+          "met": true,
+          "evidence": "before/video 9.6-9.9 s shows a blue fountain at the scorer, after/video shows none at the same moment; grep finds no scoreBurst or scoreFountain in the game directory."
+        },
+        {
+          "text": "Spilled bombs still blast with their cross in the victim's colour, but without the expanding shockwave ring",
+          "met": true,
+          "evidence": "before/video 9.8-10.4 s has a large olive circle growing around the cross; after/video has the same olive-edged cross and no circle. Test 'leaves a fading cross without any circle' passes."
+        },
+        {
+          "text": "Knockout sounds, screen shake, event texts and the water splash of a drowned player are unchanged; a drowned player gets no white ring",
+          "met": true,
+          "evidence": "The diff leaves the sfx, shake, offerText and splash calls alone and guards the ring with b.drowned !== true; test 'leaves a drowned player to the splash' passes. SPILL, CHAIN and LEADER KO texts appear in the after clips."
+        }
+      ],
+      "findings": [
+        "Minor, not blocking: under the ring a spilled bomb reads as a flashing coloured ball, because the ring covers its small white cap for most of the 0.25 s fuse. If touched again, give drawSpillBomb in assets.ts a fuse spark like the normal bomb's, not another ring.",
+        "Minor, not blocking: crosses are now drawn over spilled bombs (drawOverlay in assets.ts: drawSpillBombs, drawKoRings, drawSpillCrosses), so a live spilled bomb beside a fresh cross can be partly covered (ko3/after about 39.8 s, blue bomb at the end of a white arm). Before, bombs lay on top.",
+        "older: player names overlap each other and bodies (bot7/bot8 and bot0/bot3 in shots 1 to 3, same in the before shots): name tags in assets.ts."
+      ],
+      "packagesTree": "e3edf472b3e54166ba4ae13cf60c465a97764fab+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T14:53:49.624Z"
     }
   ]
 }
