@@ -1,9 +1,9 @@
 {
-  "id": "37",
-  "spec": "Eliminated players get one 1-tile revenge bomb, placeable within 3s of death; knockouts from it credit the chain starter (the player who eliminated them).",
+  "id": "38",
+  "spec": "Placed bombs slide 1 tile/s in the placer's facing direction for 3s, stopping at walls or players; chain credit unchanged.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/37-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-24T00:41:10.415Z"
+  "branch": "f/38-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-24T00:59:52.666Z"
 }
