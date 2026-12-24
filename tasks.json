@@ -65,7 +65,15 @@
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 15,
-    "done": false
+    "actualMin": 8,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 8
+      }
+    ]
   },
   {
     "id": "t5",
