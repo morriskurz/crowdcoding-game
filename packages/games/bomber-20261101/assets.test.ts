@@ -678,6 +678,48 @@ describe("HUD layout", () => {
     expect(hudLayout(2560, 1080).timer.y).toBe(8); // the column is far right of it
   });
 
+  it("keeps a place for the chain badge clear of everything else, and changes no other panel when it appears", () => {
+    const more = [[375, 667], [390, 664], [412, 915], [667, 375], [932, 430], [2560, 1080]];
+    for (const [W, H] of [...SCREENS, ...more]) {
+      const where = `${W}x${H}`;
+      const l = hudLayout(W, H), c = l.chain;
+      expect(c.h, where).toBeGreaterThanOrEqual(config.chainBadgePx);
+      expect(c.w, where).toBeGreaterThanOrEqual(144);
+      expect(c.x, where).toBeGreaterThanOrEqual(0);
+      expect(c.y, where).toBeGreaterThanOrEqual(0);
+      expect(c.x + c.w, where).toBeLessThanOrEqual(W);
+      expect(c.y + c.h, where).toBeLessThanOrEqual(H);
+      const r = Math.max(34, Math.min(46, Math.min(W, H) * 0.1)), pad = Math.max(24, Math.min(W, H) * 0.06);
+      const others: Record<string, Box> = {
+        arena: l.arena, goal: l.goal,
+        timer: { ...l.timer, h: 54 },
+        board: { ...l.board, h: 10 + l.board.rows * (l.mode === "stack" ? 20 : 24) },
+        "status line": { x: 0, y: 0, w: 400, h: 24 },
+        "watch chip": { x: W - 210, y: 0, w: 210, h: 36 },
+        "watch chip on touch": { x: 0, y: 0, w: 218, h: 36 },
+        "Watch button": { x: W - 108, y: 12, w: 96, h: 34 },
+        joystick: { x: pad, y: H - pad - 124, w: 112, h: 112 },
+        action: { x: W - pad - 2 * r, y: H - pad - 12 - 2 * r, w: 2 * r, h: 2 * r },
+      };
+      for (const [k, o] of Object.entries(others)) expect(hit(c, o), `${where} ${k}`).toBe(false);
+      if (l.mode === "stack" && W < 500) expect(hit(l.arena, others.joystick), `${where} arena under the joystick`).toBe(false);
+
+      const at = { chain: 12, chainIn: 225 };
+      const off = frame(W, H), on = frame(W, H, {}, "p1", at);
+      expect(on.boxes.slice(0, 2), where).toEqual(off.boxes);
+      expect(on.arena, where).toEqual(off.arena);
+      expect(on.boxes, where).toHaveLength(3);
+      const b = on.boxes[2];
+      expect(b.x >= c.x && b.y >= c.y && b.x + b.w <= c.x + c.w && b.y + b.h <= c.y + c.h, where).toBe(true);
+      const text = on.texts.find((t) => t.s === "12 → 6 in 15s")!;
+      expect(text.px, where).toBeGreaterThanOrEqual(11);
+      expect(text.box.x + text.box.w, where).toBeLessThanOrEqual(c.x + c.w);
+      expect(text.x, where).toBeGreaterThan(c.x + config.chainBadgePx);
+    }
+    // Phones held upright keep the arena as wide as the screen.
+    for (const [W, H] of [[390, 844], [360, 640], [375, 667]]) expect(hudLayout(W, H).arena.w).toBeCloseTo(W - 8);
+  });
+
   it("always shows the local player's own row, with the rank when it is further down", () => {
     const rows = (W: number, H: number, me: string) => frame(W, H, {}, me).texts.map((t) => /^(?:\d\. )?Pla/.exec(t.s) && t.s).filter(Boolean) as string[];
     expect(rows(1280, 720, "p7")).toHaveLength(5);
@@ -1535,6 +1577,119 @@ describe("chain leader", () => {
       expect(left.style === RED).toBe(lead);
       expect(track.style).not.toBe(left.style);
     }
+  });
+
+  describe("badge in the HUD", () => {
+    interface Mark { x: number; y: number; r: number; span: number; w: number; style: string; scale: number }
+    /** The badge's texts, discs (filled) and rings (stroked) for players a (local unless `me` says otherwise) and b. */
+    function badge(a: Record<string, unknown>, o: { me?: string; b?: Record<string, unknown>; phase?: string; time?: number } = {}) {
+      const time = o.time ?? 3060;
+      const fx = mockFx(time);
+      Object.assign(fx, { me: o.me ?? "a", names: { a: "Ann", b: "Bob" } });
+      const round = roundEnt();
+      Object.assign(round.data as object, { phase: o.phase ?? "play" });
+      onSnapshot(null, { round, a: player(a), b: ent("b", "player", o.b ?? {}) }, fx);
+      return overlay(fx);
+    }
+    function overlay(fx: any) {
+      const texts: { s: string; style: string }[] = [], discs: Mark[] = [], rings: Mark[] = [];
+      let arc = { x: 0, y: 0, r: 0, span: 0 }, at = { x: 0, y: 0, scale: 1 };
+      const stack: typeof at[] = [];
+      const ctx: any = new Proxy({} as Record<string, unknown>, {
+        get(t, prop) {
+          if (prop === "save") return () => { stack.push({ ...at }); };
+          if (prop === "restore") return () => { at = stack.pop()!; };
+          if (prop === "translate") return (x: number, y: number) => { at.x += x; at.y += y; };
+          if (prop === "scale") return (s: number) => { at.scale *= s; };
+          if (prop === "beginPath") return () => { arc = { x: 0, y: 0, r: 0, span: 0 }; };
+          if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { arc = { x: at.x + x, y: at.y + y, r, span: to - from }; };
+          if (prop === "fill") return () => { if (arc.r > 10) discs.push({ ...arc, w: 0, style: String(t.fillStyle), scale: at.scale }); };
+          if (prop === "stroke") return () => { if (arc.r > 10) rings.push({ ...arc, w: Number(t.lineWidth), style: String(t.strokeStyle), scale: at.scale }); };
+          if (prop === "fillText") return (s: string) => { texts.push({ s, style: String(t.fillStyle) }); };
+          if (prop === "measureText") return (s: string) => ({ width: s.length * 7 });
+          return () => undefined;
+        },
+      });
+      drawOverlay(ctx, fx);
+      return { texts, said: texts.map((t) => t.s), discs, rings };
+    }
+    const drains = (said: string[]) => said.filter((s) => s.includes("→"));
+
+    it("is a dark disc 32 px across whose rim drains, red for the leader and white for others", () => {
+      for (const lead of [false, true]) {
+        const { discs, rings } = badge({ chain: 4, chainIn: FULL / 4, lead });
+        const { chain: box } = hudLayout(800, 1000);
+        expect(discs).toHaveLength(1);
+        expect(discs[0].r * 2).toBe(32);
+        expect([discs[0].x - 16 >= box.x, discs[0].x + 16 <= box.x + box.w, discs[0].y - 16 >= box.y, discs[0].y + 16 <= box.y + box.h]).toEqual([true, true, true, true]);
+        const [track, left] = rings;
+        for (const r of rings) expect((r.r + r.w / 2) * 2).toBe(32);
+        expect(track.span).toBeCloseTo(2 * Math.PI);
+        expect(left.span).toBeCloseTo(Math.PI / 2);
+        expect(left.style).toBe(lead ? RED : "#ffffff");
+      }
+    });
+
+    it("says the local player's count and what is left of it when, rounded down", () => {
+      const { said } = badge({ chain: 4, chainIn: 9 * config.tickHz });
+      expect(said).toContain("4");
+      expect(said).toContain("Your chain");
+      expect(said).toContain("4 → 2 in 9s");
+      expect(drains(badge({ chain: 5, chainIn: 8 * config.tickHz + 1 }).said)).toEqual(["5 → 2 in 9s"]);
+      expect(drains(badge({ chain: 1, chainIn: 1 }).said)).toEqual(["1 → 0 in 1s"]);
+    });
+
+    it("turns to the urgent colour for the last 3 s", () => {
+      const color = (secs: number) => badge({ chain: 4, chainIn: secs * config.tickHz }).texts.find((t) => t.s.includes("→"))!.style;
+      expect(color(4)).toBe(color(15));
+      expect(color(3)).not.toBe(color(4));
+    });
+
+    it("shows spectators the leader's chain, with the name in their colour", () => {
+      const { texts, said } = badge({ chain: 2, chainIn: 30 }, { me: "", b: { chain: 6, chainIn: 150, lead: true } });
+      expect(drains(said)).toEqual(["6 → 3 in 10s"]);
+      expect(said).not.toContain("Your chain");
+      const i = said.lastIndexOf("Bob");
+      expect(texts[i].style).toBe(playerColor("b"));
+      expect(said[i + 1]).toBe(" chain");
+    });
+
+    it("is not there without a chain, nor in the results", () => {
+      const b = { chain: 6, chainIn: 150, lead: true };
+      for (const r of [
+        badge({ chain: 0, chainIn: 0 }, { b }), // a player sees only their own
+        badge({ chain: 0 }, { me: "" }),
+        badge({ chain: 4, chainIn: 90, lead: true }, { phase: "results" }),
+        badge({}, { me: "", b, phase: "results" }),
+      ]) {
+        expect(drains(r.said)).toEqual([]);
+        expect(r.discs).toHaveLength(0);
+      }
+    });
+
+    it("pulses for 0.4 s when the chain is halved, never larger than at rest, with a sound for its player only", () => {
+      const go = (from: Record<string, unknown>, to: Record<string, unknown>, time: number, me = "a") => {
+        const fx = mockFx(time);
+        fx.me = me;
+        onSnapshot({ round: roundEnt(), a: player(from) }, { round: roundEnt(), a: player({ lead: true, ...to }) }, fx);
+        const scale = (after: number) => { fx.time = time + after; return overlay(fx).discs.map((d) => d.scale); };
+        return { scales: [scale(0), scale(0.2), scale(0.41)].map((s) => Math.min(...s)), max: Math.max(...scale(0.1)), blips: fx.sfx.play.mock.calls.filter(([n]: any[]) => n === "blip").length };
+      };
+      const halved = go({ chain: 4, chainSeq: 1, chainIn: 1 }, { chain: 2, chainSeq: 1, chainIn: FULL }, 3100);
+      expect(halved.scales[0]).toBeLessThan(0.8);
+      expect(halved.scales[1]).toBeGreaterThan(halved.scales[0]);
+      expect(halved.scales[2]).toBe(1);
+      expect(halved.max).toBeLessThanOrEqual(1);
+      expect(halved.blips).toBe(1);
+      const watched = go({ chain: 4, chainSeq: 1 }, { chain: 2, chainSeq: 1 }, 3110, "");
+      expect(watched.scales[0]).toBeLessThan(0.8);
+      expect(watched.blips).toBe(0);
+      // A new, shorter chain is no halving, and neither is a death.
+      for (const to of [{ chain: 2, chainSeq: 2 }, { chain: 2, chainSeq: 1, deaths: 1, dead: true }]) {
+        const r = go({ chain: 4, chainSeq: 1, deaths: 0 }, to, 3120);
+        expect([r.scales[0], r.blips]).toEqual([1, 0]);
+      }
+    });
   });
 
   it("draws nothing red around the leader's bombs", () => {
