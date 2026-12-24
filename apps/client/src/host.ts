@@ -82,10 +82,11 @@ function showArchived(title: string, prototype = false): void {
   document.getElementById("archived-title")!.textContent = title ? `: ${title}` : "";
   // A game vote prototype: one of the games chat can vote in as next week's game.
   if (prototype) {
-    document.getElementById("archived-label")!.textContent = "game vote prototype";
+    document.getElementById("archived-label")!.textContent = "Candidate";
     document.getElementById("archived-vote")!.hidden = false;
   }
-  archivedBadge.hidden = false;
+  // Embedded in the stream overlay the badge stays away: the overlay labels the game itself.
+  archivedBadge.hidden = window.top !== window;
 }
 
 const ws = connect(roomName, (snap) => {

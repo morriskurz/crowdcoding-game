@@ -1,7 +1,7 @@
 // Territory renderer: land grid (pre-rendered to a 1 px/cell canvas, drawn scaled), trails, heads,
 // capture waves, kill feed, HUD and the spectator camera. Client-only state lives here and is fed by
 // snapshots; it never feeds back into the game.
-import { clamp, drawGlow, makeCanvas, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { isNarrow, clamp, drawCrown, drawGlow, hudBoard, hudTimer, makeCanvas, outlined, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 import { DIRS, MAX_SLOTS, NEUTRAL, PICKUP_TYPES, ROCK, ROUND_ID, WORLD_PX, boosting, decodeLand, own, trailCells, type PlayerData, type RoundData } from "./rules.js";
@@ -9,7 +9,7 @@ import { DIRS, MAX_SLOTS, NEUTRAL, PICKUP_TYPES, ROCK, ROUND_ID, WORLD_PX, boost
 const C = config.cell;
 const GOAL = "Leave your land, loop back to claim. Touch a trail to kill its owner.";
 
-export const scene: Scene = { width: WORLD_PX, height: WORLD_PX, background: "#070a12", zoom: 1.5 };
+export const scene: Scene = { width: WORLD_PX, height: WORLD_PX, background: "#08090f", zoom: 1.5 };
 
 type Ents = Record<string, Entity>;
 type P = Entity<PlayerData>;
@@ -29,15 +29,16 @@ function hslRgb(h: number, s: number, l: number): [number, number, number] {
   const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
   return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
 }
-interface Colors { land: [number, number, number]; lip: [number, number, number]; css: string; head: string; trail: string; dark: string; name: string }
+interface Colors { land: [number, number, number]; lip: [number, number, number]; css: string; edge: string; head: string; trail: string; dark: string; name: string }
 const COLORS: Colors[] = [];
 for (let s = 0; s < MAX_SLOTS; s++) {
   const h = hueOf(s);
   const l = LIGHT[s % LIGHT.length];
   COLORS.push({
-    land: hslRgb(h, 0.66, l),
-    lip: hslRgb(h, 0.55, l * 0.58),
-    css: `hsl(${h} 66% ${Math.round(l * 100)}%)`,
+    land: hslRgb(h, 0.72, l * 0.88),
+    lip: hslRgb(h, 0.6, l * 0.4),
+    css: `hsl(${h} 72% ${Math.round(l * 100)}%)`,
+    edge: `hsl(${h} 95% ${Math.round(58 + l * 24)}%)`,
     head: `hsl(${h} 85% 62%)`,
     trail: `hsl(${h} 90% 72%)`,
     dark: `hsl(${h} 55% 26%)`,
@@ -163,21 +164,37 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const r = round;
   if (!r) return;
   const x0 = r.off * C, y0 = r.off * C, S = r.side * C;
-  // Floor with a subtle grid (only the visible part).
-  ctx.fillStyle = "#121827";
-  ctx.fillRect(x0, y0, S, S);
+  // Keep the camera on the map: only a thin margin of the outside is ever visible.
+  const pad = C * 3;
+  const topPad = Math.max(pad, 74 / fx.camera.zoom);
+  const left = isNarrow(fx.camera.viewW, fx.camera.viewH) ? pad : 210 / fx.camera.zoom; // room for the board
+  fx.camera.bounds = { x: x0 - left, y: y0 - topPad, w: S + left + pad, h: S + topPad + pad };
   const tl = fx.camera.screenToWorld(0, 0), br = fx.camera.screenToWorld(fx.camera.viewW, fx.camera.viewH);
+  // Outside: faint diagonal hatching, so the edge of the map reads as an edge.
+  ctx.strokeStyle = "rgba(139,140,255,0.07)";
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  const hh = br.y - tl.y;
+  for (let x = Math.floor((tl.x - hh) / 22) * 22; x < br.x; x += 22) { ctx.moveTo(x, br.y); ctx.lineTo(x + hh, tl.y); }
+  ctx.stroke();
+  // Floor with a subtle grid (only the visible part).
+  ctx.fillStyle = "#10131f";
+  ctx.fillRect(x0, y0, S, S);
   const gx0 = Math.max(0, Math.floor((tl.x - x0) / C)), gx1 = Math.min(r.side, Math.ceil((br.x - x0) / C));
   const gy0 = Math.max(0, Math.floor((tl.y - y0) / C)), gy1 = Math.min(r.side, Math.ceil((br.y - y0) / C));
-  ctx.fillStyle = "#172036";
-  for (let y = gy0; y < gy1; y++) for (let x = gx0 + ((y + gx0) & 1); x < gx1; x += 2) ctx.fillRect(x0 + x * C, y0 + y * C, C, C);
-  // Land: lip (3D edge) then the top surface.
+  ctx.fillStyle = "#363d63";
+  for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) {
+    const d = x % 4 === 0 && y % 4 === 0 ? 3 : 1.5;
+    ctx.fillRect(x0 + x * C - d / 2, y0 + y * C - d / 2, d, d);
+  }
+  // Land: lip (3D edge), the top surface, then a checker sheen and a bright neon border per owner.
   rebuildLand(r);
   if (landCanvas && lipCanvas) {
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(lipCanvas as CanvasImageSource, x0, y0 + 4, S, S);
+    ctx.drawImage(lipCanvas as CanvasImageSource, x0, y0 + 6, S, S);
     ctx.drawImage(landCanvas as CanvasImageSource, x0, y0, S, S);
     ctx.imageSmoothingEnabled = true;
+    drawLandDetail(ctx, r, x0, y0, gx0, gx1, gy0, gy1);
   }
   // Own capture waiting for the server: the claimed cells already show.
   if (ghost) {
@@ -205,12 +222,12 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.globalAlpha = 1;
   }
   // Map border.
-  ctx.strokeStyle = "rgba(140,170,255,0.55)";
+  ctx.strokeStyle = "rgba(139,140,255,0.14)";
+  ctx.lineWidth = 14;
+  ctx.strokeRect(x0 - 4, y0 - 4, S + 8, S + 8);
+  ctx.strokeStyle = "#8b8cff";
   ctx.lineWidth = 3;
   ctx.strokeRect(x0 - 2, y0 - 2, S + 4, S + 4);
-  ctx.strokeStyle = "rgba(140,170,255,0.15)";
-  ctx.lineWidth = 10;
-  ctx.strokeRect(x0 - 7, y0 - 7, S + 14, S + 14);
   // Trails of every living player (heads are drawn as entities on top).
   for (const p of playersOf(latest)) {
     const d = p.data;
@@ -223,11 +240,54 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
 }
 
+/** Checker sheen on owned cells and a glowing line where an owner's land ends (visible cells only, one path per owner). */
+function drawLandDetail(ctx: CanvasRenderingContext2D, r: RoundData, x0: number, y0: number, gx0: number, gx1: number, gy0: number, gy1: number): void {
+  const side = r.side;
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= side || y >= side ? NEUTRAL : grid[y * side + x]);
+  const edges = new Map<number, number[]>();
+  ctx.beginPath();
+  for (let y = gy0; y < gy1; y++) {
+    for (let x = gx0; x < gx1; x++) {
+      const v = grid[y * side + x];
+      if (v === NEUTRAL || v === ROCK) continue;
+      const px = x0 + x * C, py = y0 + y * C;
+      if ((x + y) & 1) ctx.rect(px, py, C, C);
+      const t = at(x, y - 1) !== v, b = at(x, y + 1) !== v, l = at(x - 1, y) !== v, rr = at(x + 1, y) !== v;
+      if (!t && !b && !l && !rr) continue;
+      let e = edges.get(v);
+      if (!e) { e = []; edges.set(v, e); }
+      // Inset by the line's half width, so neighbours' borders sit side by side.
+      const i = 1.25;
+      if (t) e.push(px + (l ? i : -i), py + i, px + C - (rr ? i : -i), py + i);
+      if (b) e.push(px + (l ? i : -i), py + C - i, px + C - (rr ? i : -i), py + C - i);
+      if (l) e.push(px + i, py + (t ? i : -i), px + i, py + C - (b ? i : -i));
+      if (rr) e.push(px + C - i, py + (t ? i : -i), px + C - i, py + C - (b ? i : -i));
+    }
+  }
+  ctx.fillStyle = "rgba(255,255,255,0.055)";
+  ctx.fill();
+  ctx.lineCap = "round";
+  for (const [v, e] of edges) {
+    const fade = fadeOf(v - 1);
+    ctx.beginPath();
+    for (let k = 0; k < e.length; k += 4) { ctx.moveTo(e[k], e[k + 1]); ctx.lineTo(e[k + 2], e[k + 3]); }
+    ctx.strokeStyle = colorOf(v - 1).edge;
+    ctx.globalAlpha = 0.16 * fade;
+    ctx.lineWidth = 9;
+    ctx.stroke();
+    ctx.globalAlpha = fade;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.lineCap = "butt";
+}
+
 /** Trail polyline: exit cell, turn cells, the head's cell, then the head itself (it may be between cells). */
 function drawTrail(ctx: CanvasRenderingContext2D, r: RoundData, t: readonly number[], head: number, hx: number, hy: number, col: Colors, fx: Fx, mine: boolean): void {
   ctx.save();
-  ctx.lineCap = "square";
-  ctx.lineJoin = "miter";
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
   ctx.beginPath();
   ctx.moveTo(cx(r, t[0]), cy(r, t[0]));
   for (let i = 1; i < t.length; i++) ctx.lineTo(cx(r, t[i]), cy(r, t[i]));
@@ -235,6 +295,11 @@ function drawTrail(ctx: CanvasRenderingContext2D, r: RoundData, t: readonly numb
   ctx.lineTo(hcx, hcy);
   // The head is on the line from its cell along its heading; snap tiny interpolation drift onto it.
   if (Math.abs(hx - hcx) < 0.5 || Math.abs(hy - hcy) < 0.5) ctx.lineTo(hx, hy);
+  ctx.strokeStyle = col.trail;
+  ctx.globalAlpha = 0.2;
+  ctx.lineWidth = C * 1.15;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
   ctx.strokeStyle = col.dark;
   ctx.lineWidth = C * 0.62;
   ctx.stroke();
@@ -252,34 +317,6 @@ function drawTrail(ctx: CanvasRenderingContext2D, r: RoundData, t: readonly numb
 
 // --- entities --------------------------------------------------------------------------------------------
 
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, rr: number): void {
-  const k = Math.max(0, Math.min(rr, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + k, y);
-  ctx.arcTo(x + w, y, x + w, y + h, k);
-  ctx.arcTo(x + w, y + h, x, y + h, k);
-  ctx.arcTo(x, y + h, x, y, k);
-  ctx.arcTo(x, y, x + w, y, k);
-  ctx.closePath();
-}
-
-function drawCrown(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
-  ctx.fillStyle = "#ffd23a";
-  ctx.strokeStyle = "#9a6b00";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(x - s, y);
-  ctx.lineTo(x - s, y - s * 0.9);
-  ctx.lineTo(x - s * 0.5, y - s * 0.4);
-  ctx.lineTo(x, y - s * 1.2);
-  ctx.lineTo(x + s * 0.5, y - s * 0.4);
-  ctx.lineTo(x + s, y - s * 0.9);
-  ctx.lineTo(x + s, y);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-}
-
 function drawPlayer(ctx: CanvasRenderingContext2D, e: P, fx: Fx): void {
   const d = e.data;
   if (!d || typeof d.s !== "number") return;
@@ -290,7 +327,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: P, fx: Fx): void {
   if (!isAlive(d)) return;
   const dir = DIRS[d.d] ?? DIRS[1];
   const boost = boosting(d);
-  const s = C * 1.18;
+  const s = C * 1.5; // drawn larger than its cell, so it reads on stream
   ctx.save();
   if (boost) {
     drawGlow(ctx, e.x, e.y, C * 2.2, col.trail, 0.7);
@@ -302,26 +339,34 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: P, fx: Fx): void {
   const sy = dir[1] ? (boost ? 1.25 : 1.08) : boost ? 0.85 : 0.95;
   const w = s * sx, h = s * sy;
   ctx.fillStyle = "rgba(0,0,0,0.35)";
-  roundRect(ctx, e.x - w / 2, e.y - h / 2 + 4, w, h, 5);
+  roundRect(ctx, e.x - w / 2, e.y - h / 2 + 5, w, h, 8);
   ctx.fill();
   ctx.fillStyle = col.head;
-  roundRect(ctx, e.x - w / 2, e.y - h / 2, w, h, 5);
+  roundRect(ctx, e.x - w / 2, e.y - h / 2, w, h, 8);
   ctx.fill();
-  ctx.lineWidth = mine ? 3 : 2;
-  ctx.strokeStyle = mine ? "#ffffff" : col.dark;
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = "rgba(10,6,40,0.28)";
+  ctx.fillRect(e.x - w / 2, e.y + h * 0.24, w, h * 0.3);
+  ctx.fillStyle = "rgba(255,255,255,0.45)";
+  ctx.fillRect(e.x - w / 2, e.y - h / 2, w, h * 0.16);
+  ctx.restore();
+  roundRect(ctx, e.x - w / 2, e.y - h / 2, w, h, 8);
+  ctx.lineWidth = mine ? 3 : 2.5;
+  ctx.strokeStyle = mine ? "#ffffff" : "#0c0f1c";
   ctx.stroke();
   // Eyes look where it is heading.
-  const ex = dir[0] * 3, ey = dir[1] * 3;
+  const ex = dir[0] * 4, ey = dir[1] * 4;
   const px = -dir[1], py = dir[0];
   for (const k of [-1, 1]) {
-    const x = e.x + ex + px * k * 4, y = e.y + ey + py * k * 4;
+    const x = e.x + ex + px * k * 5.2, y = e.y + ey + py * k * 5.2;
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
-    ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+    ctx.arc(x, y, 4.3, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = "#0b0e14";
     ctx.beginPath();
-    ctx.arc(x + dir[0] * 1.3, y + dir[1] * 1.3, 1.7, 0, Math.PI * 2);
+    ctx.arc(x + dir[0] * 1.6, y + dir[1] * 1.6, 2.3, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
@@ -331,7 +376,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: P, fx: Fx): void {
     ctx.setLineDash([4, 4]);
     ctx.lineDashOffset = -fx.time * 20;
     ctx.beginPath();
-    ctx.arc(e.x, e.y, C * 1.05, 0, Math.PI * 2);
+    ctx.arc(e.x, e.y, C * 1.3, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -340,7 +385,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: P, fx: Fx): void {
     drawCrown(ctx, e.x, e.y - h / 2 - 6 - Math.abs(Math.sin(fx.time * 3)) * 4, 13);
   } else if (e.id === leader && round?.phase === "play") {
     drawGlow(ctx, e.x, e.y - C, 16, "#ffd23a", 0.35);
-    drawCrown(ctx, e.x, e.y - h / 2 - 3 + Math.sin(fx.time * 4) * 1.2, 7);
+    drawCrown(ctx, e.x, e.y - h / 2 - 1 + Math.sin(fx.time * 4) * 1.2, 9, 0);
   }
   ctx.restore();
 }
@@ -364,7 +409,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
 export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
   const d = pd(e);
   if (!d) return { alpha: 0.3 };
-  return { color: colorOf(d.s).name, alpha: isAlive(d) ? 1 : 0.3, dy: -4, size: 12 };
+  return { color: "#ffffff", alpha: isAlive(d) ? 1 : 0.3, dy: e.id === leader ? -18 : -8, size: 12 };
 }
 
 /** Own (predicted) player: a capture shows at once, before the server's land arrives. */
@@ -539,28 +584,13 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
 
 // --- HUD -------------------------------------------------------------------------------------------------
 
-function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha = 0.55): void {
-  ctx.fillStyle = `rgba(6,9,18,${alpha})`;
-  roundRect(ctx, x, y, w, h, 8);
-  ctx.fill();
-}
-
-function textOutline(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, maxW?: number): void {
-  ctx.lineJoin = "round";
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = "rgba(0,0,0,0.85)";
-  ctx.strokeText(text, x, y, maxW);
-  ctx.fillStyle = color;
-  ctx.fillText(text, x, y, maxW);
-}
-
 const touchUI = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
 function drawMinimap(ctx: CanvasRenderingContext2D, fx: Fx, x: number, y: number, size: number): void {
   const r = round;
   if (!r || !landCanvas) return;
   panel(ctx, x - 4, y - 4, size + 8, size + 8, 0.6);
-  ctx.fillStyle = "#121827";
+  ctx.fillStyle = "#10131f";
   ctx.fillRect(x, y, size, size);
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(landCanvas as CanvasImageSource, x, y, size, size);
@@ -586,7 +616,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const W = fx.camera.viewW, H = fx.camera.viewH;
   const r = round;
   if (!r) return;
-  const narrow = W < 700;
+  const narrow = isNarrow(W, H);
   const touch = touchUI();
   const list = playersOf(latest).filter((p) => p.data && typeof p.data.s === "number");
   const ranked = [...list].sort((a, b) => num(b.data.n) - num(a.data.n) || num(b.data.k) - num(a.data.k) || (a.id < b.id ? -1 : 1));
@@ -626,8 +656,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const s = fx.camera.worldToScreen(p.x, p.y);
     const pop = age < 0.12 ? 0.6 + (age / 0.12) * 0.5 : age < 0.22 ? 1.1 - ((age - 0.12) / 0.1) * 0.1 : 1;
     ctx.globalAlpha = clamp((p.life - age) / 0.4, 0, 1);
-    ctx.font = `bold ${Math.round(p.size * pop)}px system-ui, sans-serif`;
-    textOutline(ctx, p.text, s.x, s.y - age * 26, p.color);
+    ctx.font = `bold ${Math.round(p.size * pop)}px Geist, system-ui, sans-serif`;
+    outlined(ctx, p.text, s.x, s.y - age * 26, p.color);
   }
   ctx.globalAlpha = 1;
 
@@ -637,63 +667,37 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "ROUND OVER";
   const myRank = me ? ranked.indexOf(me) + 1 : 0;
   const sub = md ? `You ${fmtPct(pct(num(md.n)))}  ·  #${myRank} of ${ranked.length}  ·  ${num(md.k)} kills` : `Round ${r.round}  ·  ${ranked.length} players`;
-  ctx.font = "14px system-ui, sans-serif";
-  const pw = Math.max(150, ctx.measureText(sub).width + 28);
-  panel(ctx, W / 2 - pw / 2, py, pw, 54);
-  ctx.font = "bold 24px system-ui, sans-serif";
-  ctx.fillStyle = play && secs <= 10 ? (Math.floor(fx.time * 4) % 2 ? "#ff6b6b" : "#ffffff") : "#ffffff";
-  ctx.fillText(timer, W / 2, py + 18);
-  ctx.font = "14px system-ui, sans-serif";
-  ctx.fillStyle = md ? colorOf(md.s).name : "rgba(255,255,255,0.8)";
-  ctx.fillText(sub, W / 2, py + 41);
+  hudTimer(ctx, W / 2, py, timer, sub, { urgent: play && secs <= 10 && Math.floor(fx.time * 4) % 2 === 0, subColor: md ? colorOf(md.s).name : undefined });
 
   // Top 3 by land.
   if (play && ranked.length) {
-    const top = ranked.slice(0, 3);
-    const bx = 8, by = narrow ? py + 62 : 30;
-    const bw = narrow ? Math.min(170, W * 0.44) : 210;
-    panel(ctx, bx, by, bw, 24 + top.length * 22);
-    ctx.textAlign = "left";
-    ctx.font = "bold 11px system-ui, sans-serif";
-    ctx.fillStyle = "rgba(255,255,255,0.6)";
-    ctx.fillText("MOST LAND", bx + 10, by + 12);
-    ctx.font = "14px system-ui, sans-serif";
-    top.forEach((p, i) => {
-      const y = by + 32 + i * 22;
-      const col = colorOf(p.data.s);
-      ctx.fillStyle = col.css;
-      ctx.fillRect(bx + 10, y - 6, 12, 12);
-      if (i === 0) drawCrown(ctx, bx + 16, y - 7, 5);
-      ctx.fillStyle = p.id === fx.me ? "#ffffff" : col.name;
-      ctx.textAlign = "left";
-      ctx.fillText(nameOf(fx, p.id), bx + 30, y, bw - 90);
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(fmtPct(pct(num(p.data.n))), bx + bw - 10, y);
-    });
+    hudBoard(ctx, 8, narrow ? py + 62 : 44, narrow ? Math.min(176, W * 0.45) : 196, "MOST LAND", ranked.slice(0, 3).map((p, i) => ({
+      name: nameOf(fx, p.id), value: fmtPct(pct(num(p.data.n))), color: colorOf(p.data.s).css, me: p.id === fx.me, leader: i === 0,
+      icon: (c: CanvasRenderingContext2D, x: number, y: number, k: number) => { c.fillStyle = colorOf(p.data.s).css; roundRect(c, x - k, y - k + 1, k * 2, k * 2, 3); c.fill(); },
+    })), narrow);
   }
 
   // Kill feed: top right on desktop, under the top 3 on phones.
   {
     const live = feed.filter((f) => fx.time - f.t0 < 6).slice(narrow ? -2 : -4);
-    const fx0 = narrow ? 8 : W - 8, fy = narrow ? py + 62 + 24 + 3 * 22 + 8 : 30;
-    ctx.font = "13px system-ui, sans-serif";
+    const fx0 = narrow ? 8 : W - 8, fy = narrow ? py + 62 + 31 + 3 * 20 + 8 : 40;
+    ctx.font = "13px Geist, system-ui, sans-serif";
     live.forEach((f, i) => {
-      const text = f.killerName ? `${f.killerName}  ✂  ${f.victimName}` : `${f.victimName} hit own trail`;
+      const text = f.killerName ? `${f.killerName} cut ${f.victimName}` : `${f.victimName} hit own trail`;
       const w = Math.min(narrow ? W * 0.6 : 300, ctx.measureText(text).width + 20);
-      const y = fy + i * 24;
+      const y = fy + i * 26;
       ctx.globalAlpha = clamp((6 - (fx.time - f.t0)) / 0.5, 0, 1);
-      panel(ctx, narrow ? fx0 : fx0 - w, y, w, 20, 0.5);
+      panel(ctx, narrow ? fx0 : fx0 - w, y, w, 22, 0.7);
       ctx.textAlign = "center";
       ctx.fillStyle = f.killerName ? colorOf(f.killer).name : "#ff9a9a";
-      ctx.fillText(text, (narrow ? fx0 : fx0 - w) + w / 2, y + 10, w - 10);
+      ctx.fillText(text, (narrow ? fx0 : fx0 - w) + w / 2, y + 11, w - 10);
     });
     ctx.globalAlpha = 1;
   }
 
   // Minimap: everyone's land at a glance (bottom right on desktop, top right on phones).
   if (narrow) drawMinimap(ctx, fx, W - 94, py + 66, 86);
-  else drawMinimap(ctx, fx, W - 168, H - 168, 156);
+  else drawMinimap(ctx, fx, W - 142, H - 142, 130);
 
   // Boost: cooldown ring around the touch button, or a bar at the bottom on desktop.
   if (md && isAlive(md) && play) {
@@ -712,9 +716,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.beginPath();
       ctx.arc(ax, ay, rr + 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
       ctx.stroke();
-      ctx.font = "bold 12px system-ui, sans-serif";
+      ctx.font = "bold 12px Geist, system-ui, sans-serif";
       ctx.textAlign = "center";
-      textOutline(ctx, ready ? "BOOST" : `${Math.ceil(num(md.cd) / config.tickHz)}s`, ax, ay - rr - 18, ready ? "#7dffb0" : "#ffd166");
+      outlined(ctx, ready ? "BOOST" : `${Math.ceil(num(md.cd) / config.tickHz)}s`, ax, ay - rr - 18, ready ? "#7dffb0" : "#ffd166");
     } else {
       const bw = 180, bx = W / 2 - bw / 2, by = H - 34;
       panel(ctx, bx - 6, by - 8, bw + 12, 30, 0.55);
@@ -722,7 +726,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fillRect(bx, by + 8, bw, 6);
       ctx.fillStyle = ready ? "#7dffb0" : "#ffd166";
       ctx.fillRect(bx, by + 8, bw * frac, 6);
-      ctx.font = "bold 11px system-ui, sans-serif";
+      ctx.font = "bold 11px Geist, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.fillStyle = ready ? "#7dffb0" : "rgba(255,255,255,0.7)";
       ctx.fillText(ready ? "SPACE: BOOST READY" : `BOOST IN ${Math.ceil(num(md.cd) / config.tickHz)}s`, W / 2, by + 1);
@@ -736,11 +740,11 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.globalAlpha = clamp(Math.min(age * 3, (7 - Math.max(0, Math.min(fx.time - roundStartTime, 7))) * 2 + (md && fx.time - mySpawnTime < 5 ? 1 : 0)), 0, 1);
     ctx.textAlign = "center";
     const lines = narrow ? ["Leave your land, loop back to claim.", "Touch a trail to kill its owner."] : [GOAL];
-    ctx.font = `bold ${narrow ? 16 : 20}px system-ui, sans-serif`;
+    ctx.font = `bold ${narrow ? 16 : 20}px Geist, system-ui, sans-serif`;
     const bw = Math.min(W - 16, Math.max(...lines.map((l) => ctx.measureText(l).width)) + 36);
     const by = narrow ? H * 0.4 : H * 0.22;
     panel(ctx, W / 2 - bw / 2, by - 22, bw, 22 + lines.length * 26, 0.7);
-    lines.forEach((l, i) => textOutline(ctx, l, W / 2, by + i * 26, "#ffffff", W - 24));
+    lines.forEach((l, i) => outlined(ctx, l, W / 2, by + i * 26, "#ffffff", 4, W - 24));
     ctx.globalAlpha = 1;
   }
 
@@ -749,13 +753,13 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const f = feed.slice().reverse().find((x) => x.victim === md.s);
     const line = f && f.killerName ? `Cut by ${f.killerName}` : "You hit your own trail!";
     const left = Math.max(1, Math.ceil(num(md.rt) / config.tickHz));
-    ctx.font = "bold 26px system-ui, sans-serif";
+    ctx.font = "bold 26px Geist, system-ui, sans-serif";
     const bw = Math.min(W - 16, ctx.measureText(line).width + 48);
     const dy = H * 0.68;
     panel(ctx, W / 2 - bw / 2, dy - 44, bw, 82, 0.7);
     ctx.fillStyle = "#ff8a8a";
     ctx.fillText(line, W / 2, dy - 18, W - 40);
-    ctx.font = "16px system-ui, sans-serif";
+    ctx.font = "16px Geist, system-ui, sans-serif";
     ctx.fillStyle = "#ffffff";
     ctx.fillText(`Respawn in ${left}…`, W / 2, dy + 16);
   }
@@ -773,14 +777,14 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     panel(ctx, bx, by, bw, bh, 0.8);
     const bounce = Math.abs(Math.sin(fx.time * 3)) * 4;
     drawCrown(ctx, W / 2, by + 34 - bounce, 16);
-    ctx.font = `bold ${narrow ? 22 : 28}px system-ui, sans-serif`;
-    textOutline(ctx, title, W / 2, by + 58, wEnt ? colorOf(wEnt.data.s).name : "#ffd54a", bw - 20);
-    ctx.font = "bold 11px system-ui, sans-serif";
+    ctx.font = `bold ${narrow ? 22 : 28}px Geist, system-ui, sans-serif`;
+    outlined(ctx, title, W / 2, by + 58, wEnt ? colorOf(wEnt.data.s).name : "#ffd54a", 5, bw - 20);
+    ctx.font = "bold 11px Geist, system-ui, sans-serif";
     ctx.fillStyle = "rgba(255,255,255,0.6)";
     ctx.textAlign = "right";
     ctx.fillText("LAND", bx + bw - 70, by + 88);
     ctx.fillText("KILLS", bx + bw - 16, by + 88);
-    ctx.font = "15px system-ui, sans-serif";
+    ctx.font = "15px Geist, system-ui, sans-serif";
     rows.forEach((p, i) => {
       const y = by + 110 + i * 26;
       const col = colorOf(p.data.s);
@@ -796,7 +800,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fillText(String(num(p.data.k)), bx + bw - 16, y);
     });
     ctx.textAlign = "center";
-    ctx.font = "13px system-ui, sans-serif";
+    ctx.font = "13px Geist, system-ui, sans-serif";
     ctx.fillStyle = "rgba(255,255,255,0.7)";
     ctx.fillText(`New map in ${secs}…`, W / 2, by + bh - 12);
   }

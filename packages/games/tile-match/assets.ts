@@ -1,10 +1,10 @@
 // Tile match visuals, sound and HUD. Client only: everything here is drawn from the snapshots, never game state.
-import { clamp, drawGlow, ease, pulse, tween, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { isNarrow, clamp, drawCrown, drawGlow, ease, hudBoard, hudTimer, outlined, panel, pulse, roundRect, tween, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 import { COLORS, FEATURE_TYPES, FEAT_FIELDS, POP_FIELDS, RELOCATE_AT, ROUND_ID, TILE_KINDS, groupSizes, groupsOf, type PlayerData, type RoundData, type TileColor } from "./rules.js";
 
-export const scene: Scene = { width: config.sceneW, height: config.sceneH, background: "#070912", zoom: 1 };
+export const scene: Scene = { width: config.sceneW, height: config.sceneH, background: "#08090f", zoom: 1 };
 
 type Ents = Record<string, Entity>;
 
@@ -52,21 +52,6 @@ function hexOf(e: Entity): string {
 const isPlayer = (e: Entity | undefined): e is Entity => !!e && e.kind === "player";
 const popped = (e: Entity) => num(dataOf(e).d, 0) > 0;
 
-function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.lineTo(x + w - rr, y);
-  ctx.arcTo(x + w, y, x + w, y + rr, rr);
-  ctx.lineTo(x + w, y + h - rr);
-  ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
-  ctx.lineTo(x + rr, y + h);
-  ctx.arcTo(x, y + h, x, y + h - rr, rr);
-  ctx.lineTo(x, y + rr);
-  ctx.arcTo(x, y, x + rr, y, rr);
-  ctx.closePath();
-}
-
 /** The shape icon of a colour, centred at (x, y), `s` = half size. */
 function shapePath(ctx: CanvasRenderingContext2D, shape: TileColor["shape"] | "spark", x: number, y: number, s: number): void {
   ctx.beginPath();
@@ -87,32 +72,51 @@ function shapePath(ctx: CanvasRenderingContext2D, shape: TileColor["shape"] | "s
   }
 }
 
-/** A tile (body + icon), used for players and HUD icons. `size` = half the side. */
-function drawTile(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, col: TileColor, wild: boolean, time: number): void {
-  roundRectPath(ctx, x - size, y - size, size * 2, size * 2, size * 0.42);
-  if (wild) {
+/**
+ * A tile: a chunky block with its colour's shape as an inlay. `size` = half the side.
+ * `face` gives players a pair of eyes inside the shape, looking along (lx, ly); HUD icons go without.
+ */
+function drawTile(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, col: TileColor, wild: boolean, time: number, face?: { lx: number; ly: number; shut: boolean; wide: boolean }): void {
+  const rad = size * 0.42;
+  const paint = (): string | CanvasGradient => {
+    if (!wild) return col.hex;
     const g = ctx.createLinearGradient(x - size, y - size, x + size, y + size);
     const shift = (time * 0.4) % 1;
     RAINBOW.forEach((c, i) => g.addColorStop((i / RAINBOW.length + shift) % 1, c));
-    ctx.fillStyle = g;
-  } else ctx.fillStyle = col.hex;
+    return g;
+  };
+  // Side of the block (darker), then its top face.
+  const depth = size * 0.26;
+  roundRect(ctx, x - size, y - size, size * 2, size * 2 + depth, rad);
+  ctx.fillStyle = paint();
   ctx.fill();
-  // Bevel: light top, dark bottom.
-  const hl = ctx.createLinearGradient(x, y - size, x, y + size);
-  hl.addColorStop(0, "rgba(255,255,255,0.45)");
-  hl.addColorStop(0.45, "rgba(255,255,255,0.05)");
-  hl.addColorStop(1, "rgba(0,0,0,0.28)");
-  ctx.fillStyle = hl;
+  ctx.fillStyle = "rgba(10,6,40,0.5)";
   ctx.fill();
-  ctx.lineWidth = Math.max(1.5, size * 0.1);
-  ctx.strokeStyle = "rgba(0,0,0,0.45)";
+  ctx.lineWidth = Math.max(1.5, size * 0.14);
+  ctx.strokeStyle = "#0a0c18";
   ctx.stroke();
-  shapePath(ctx, wild ? "spark" : col.shape, x, y + size * 0.02, size * 0.52);
-  ctx.fillStyle = "rgba(10,12,24,0.62)";
+  roundRect(ctx, x - size, y - size, size * 2, size * 2, rad);
+  ctx.fillStyle = paint();
   ctx.fill();
-  ctx.lineWidth = Math.max(1, size * 0.07);
-  ctx.strokeStyle = "rgba(255,255,255,0.55)";
-  ctx.stroke();
+  // Light top edge.
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = "rgba(255,255,255,0.35)";
+  ctx.fillRect(x - size, y - size, size * 2, size * 0.18);
+  ctx.restore();
+  // The shape, pale so it reads on every colour (and for colour-blind viewers).
+  shapePath(ctx, wild ? "spark" : col.shape, x, y + size * 0.04, size * (face ? 0.78 : 0.62));
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  ctx.fill();
+  if (!face) return;
+  const ey = y + size * (col.shape === "triangle" && !wild ? 0.26 : 0.06) + face.ly * size * 0.09;
+  ctx.fillStyle = "#12142a";
+  for (const s of [-1, 1]) {
+    const ex = x + s * size * 0.22 + face.lx * size * 0.12;
+    ctx.beginPath();
+    ctx.ellipse(ex, ey, size * 0.115 * (face.wide ? 1.3 : 1), face.shut ? size * 0.03 : size * 0.18 * (face.wide ? 1.2 : 1), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 // --- camera ---------------------------------------------------------------------------------------------
@@ -124,8 +128,8 @@ function spectating(fx: Fx): boolean {
 /** Zoom at which the whole arena fits on screen, leaving room for the top-3 panel and the bottom line. */
 function arenaFit(fx: Fx, r: RoundData): number {
   const W = fx.camera.viewW;
-  const side = W >= 700 ? 2 * 196 : 0;
-  return Math.min((W - side) / (r.w + 20), (fx.camera.viewH - 110) / (r.h + 40));
+  const side = isNarrow(W, fx.camera.viewH) ? 0 : 200;
+  return Math.min((W - side) / (r.w + 20), (fx.camera.viewH - 104) / (r.h + 24));
 }
 
 function setCamera(fx: Fx, r: RoundData): void {
@@ -134,51 +138,92 @@ function setCamera(fx: Fx, r: RoundData): void {
   if (spectating(fx)) {
     // Stream: the whole arena when it fits at a readable size, else a close follow of the action.
     const fit = arenaFit(fx, r);
-    zoom = fit >= 0.72 ? Math.min(fit, 1.5) : clamp(Math.min(W / 1100, H / 680), 0.6, 1.2);
-  } else if (W < 700) {
+    zoom = fit >= 0.5 ? Math.min(fit, 1.5) : clamp(Math.min(W / 1100, H / 680), 0.6, 1.2);
+  } else if (isNarrow(W, H)) {
     // Phone portrait: tiles big enough to read and touch; the arena scrolls, arrows point to tiles off screen.
     zoom = clamp(W / 480, 0.7, 0.9);
   } else zoom = clamp(Math.min(W / 900, H / 600), 0.6, 1.3);
   fx.camera.zoom = zoom;
   // Let the camera scroll far enough that the arena edges clear the HUD (top bar, bottom panel / touch controls).
   const pad = 40 / zoom;
-  const narrow = W < 700;
+  const narrow = isNarrow(W, H);
   const top = (narrow ? 190 : 70) / zoom;
   const bottom = (spectating(fx) ? 60 : narrow ? 250 : 120) / zoom;
-  fx.camera.bounds = { x: r.x - pad, y: r.y - top, w: r.w + pad * 2, h: r.h + top + bottom };
+  // Wide screens: the arena moves right when that keeps it clear of the top-3 board.
+  const left = !narrow && r.w * zoom + 210 <= W ? 200 / zoom : 0;
+  fx.camera.bounds = { x: r.x - pad - left, y: r.y - top, w: r.w + pad * 2 + left, h: r.h + top + bottom };
 }
 
 // --- world ----------------------------------------------------------------------------------------------
+
+/** Adds one rounded square to the current path (no beginPath, so a whole board is one fill). */
+function slotPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, k: number): void {
+  ctx.moveTo(x + k, y);
+  ctx.arcTo(x + w, y, x + w, y + w, k);
+  ctx.arcTo(x + w, y + w, x, y + w, k);
+  ctx.arcTo(x, y + w, x, y, k);
+  ctx.arcTo(x, y, x + w, y, k);
+  ctx.closePath();
+}
+
+/** Beams between touching tiles of one colour: a pair reads as one thing waiting for a third. */
+function drawLinks(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const ps = Object.values(latest).filter((e) => isPlayer(e) && !popped(e) && (sizes.get(e.id) ?? 1) >= 2);
+  ctx.lineCap = "round";
+  for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+    const a = ps[i], b = ps[j];
+    if (!wildOf(a) && !wildOf(b) && num(dataOf(a).c, 0) !== num(dataOf(b).c, 0)) continue;
+    if (Math.hypot(a.x - b.x, a.y - b.y) > a.r + b.r + config.touchSlop + 6) continue;
+    const hex = wildOf(a) ? hexOf(b) : hexOf(a);
+    ctx.strokeStyle = hex;
+    ctx.globalAlpha = 0.3 + 0.25 * pulse(fx.time, 0.7);
+    ctx.lineWidth = a.r * 2.7;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
 
 export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const r = roundOf();
   if (!r) return;
   setCamera(fx, r);
   const squeeze = r.phase === "play" && r.ticksLeft < config.squeezeSeconds * config.tickHz;
-  // Floor: a board of soft cells.
-  ctx.fillStyle = "#121731";
+  // Floor: a board of inset slots, lighter toward the middle.
+  const g0 = ctx.createRadialGradient(r.x + r.w / 2, r.y + r.h / 2, 20, r.x + r.w / 2, r.y + r.h / 2, r.w * 0.62);
+  g0.addColorStop(0, "#1f2450");
+  g0.addColorStop(1, "#121530");
+  ctx.fillStyle = g0;
   ctx.fillRect(r.x, r.y, r.w, r.h);
-  const cell = 44;
-  ctx.fillStyle = "#161c3b";
-  const cx0 = Math.floor(r.x / cell), cy0 = Math.floor(r.y / cell);
-  for (let cy = cy0; cy * cell < r.y + r.h; cy++) {
-    for (let cx = cx0; cx * cell < r.x + r.w; cx++) {
-      if ((cx + cy) % 2) continue;
-      const x = Math.max(r.x, cx * cell), y = Math.max(r.y, cy * cell);
-      const x1 = Math.min(r.x + r.w, cx * cell + cell), y1 = Math.min(r.y + r.h, cy * cell + cell);
-      if (x1 > x && y1 > y) ctx.fillRect(x, y, x1 - x, y1 - y);
-    }
-  }
-  // Walls.
-  const wallColor = squeeze ? (pulse(fx.time, 0.6) > 0.5 ? "#ff5a5a" : "#ff9a5a") : "#6c7bff";
   ctx.save();
-  ctx.shadowColor = wallColor;
-  ctx.shadowBlur = squeeze ? 26 : 14;
-  ctx.strokeStyle = wallColor;
-  ctx.lineWidth = 6;
-  roundRectPath(ctx, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 14);
+  ctx.beginPath();
+  ctx.rect(r.x, r.y, r.w, r.h);
+  ctx.clip();
+  const cell = 55;
+  const mx = r.x + r.w / 2, my = r.y + r.h / 2;
+  const nx = Math.ceil(r.w / 2 / cell), ny = Math.ceil(r.h / 2 / cell);
+  ctx.beginPath();
+  for (let cy = -ny; cy < ny; cy++) for (let cx = -nx; cx < nx; cx++) {
+    const x = mx + cx * cell, y = my + cy * cell;
+    if (!fx.camera.visible(x + cell / 2, y + cell / 2, cell)) continue;
+    slotPath(ctx, x + 3, y + 3, cell - 6, 10);
+  }
+  ctx.fillStyle = "rgba(8,10,28,0.42)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(139,140,255,0.1)";
+  ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.restore();
+  // Walls.
+  const wallColor = squeeze ? (pulse(fx.time, 0.6) > 0.5 ? "#ff5a5a" : "#ff9a5a") : "#8b8cff";
+  ctx.strokeStyle = wallColor;
+  for (const [w, al] of [[squeeze ? 40 : 28, 0.1], [16, 0.2], [6, 1]]) {
+    ctx.globalAlpha = al;
+    ctx.lineWidth = w;
+    roundRect(ctx, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 14);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  drawLinks(ctx, fx);
   // Features (bumpers).
   for (let i = 0; i + FEAT_FIELDS <= r.feats.length; i += FEAT_FIELDS) {
     const t = FEATURE_TYPES[r.feats[i]];
@@ -241,7 +286,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   // Shadow.
   ctx.fillStyle = "rgba(0,0,0,0.35)";
   ctx.beginPath();
-  ctx.ellipse(e.x, e.y + r * 0.9, r * 0.85, r * 0.3, 0, 0, Math.PI * 2);
+  ctx.ellipse(e.x, e.y + r * 1.25, r * 1.05, r * 0.4, 0, 0, Math.PI * 2);
   ctx.fill();
   // Squash and stretch: stretch along a lunge, wobble while stunned, a bounce after joining a group.
   ctx.translate(e.x, e.y);
@@ -259,11 +304,12 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     const k = Math.sin(t * Math.PI * 2) * 0.16 * (1 - t);
     ctx.scale(1 + k, 1 - k);
   }
-  drawTile(ctx, 0, 0, r * 0.94, col, wild, fx.time);
+  const blink = (fx.time * 0.6 + (e.id.charCodeAt(e.id.length - 1) % 17) / 17 * 4) % 4 < 0.12;
+  drawTile(ctx, 0, 0, r * 1.02, col, wild, fx.time, { lx: clamp(e.vx / 5, -1, 1), ly: clamp(e.vy / 5, -1, 1), shut: blink || m < 0, wide: g >= 2 || m > 0 });
   if (me) {
     ctx.lineWidth = 3;
     ctx.strokeStyle = "#ffffff";
-    roundRectPath(ctx, -r - 3, -r - 3, r * 2 + 6, r * 2 + 6, r * 0.5);
+    roundRect(ctx, -r - 4, -r - 4, r * 2 + 8, r * 2 + 13, r * 0.55);
     ctx.stroke();
   }
   ctx.restore();
@@ -279,21 +325,21 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   }
   // Rainbow (wild) tiles say what they are.
   if (wild && !prot) {
-    ctx.font = "900 10px system-ui, sans-serif";
+    ctx.font = "900 10px Geist, system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.lineWidth = 3;
     ctx.strokeStyle = "rgba(0,0,0,0.8)";
-    ctx.strokeText("MATCHES ANY", e.x, e.y + r + (g >= 2 ? 20 : 9));
+    ctx.strokeText("MATCHES ANY", e.x, e.y + r + (g >= 2 ? 26 : 15));
     ctx.fillStyle = "#ffffff";
-    ctx.fillText("MATCHES ANY", e.x, e.y + r + (g >= 2 ? 20 : 9));
+    ctx.fillText("MATCHES ANY", e.x, e.y + r + (g >= 2 ? 26 : 15));
   }
   // Group pips under the tile: ●●○ = two of three, one more pops it.
   if (g >= 2 && !prot) {
     const n = Math.max(config.popMin, g);
     const gap = 9;
     for (let i = 0; i < n; i++) {
-      const px = e.x + (i - (n - 1) / 2) * gap, py = e.y + r + 9;
+      const px = e.x + (i - (n - 1) / 2) * gap, py = e.y + r + 14;
       ctx.beginPath();
       ctx.arc(px, py, 3.4, 0, Math.PI * 2);
       ctx.fillStyle = i < g ? hex : "rgba(0,0,0,0.5)";
@@ -331,28 +377,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.setLineDash([]);
   }
   // Leader crown.
-  if (e.id === leaderId && num(d.score, 0) > 0) drawCrown(ctx, e.x, e.y - r - 4 + Math.sin(fx.time * 4) * 1.5, 0.75);
-  ctx.restore();
-}
-
-function drawCrown(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(s, s);
-  ctx.fillStyle = "#ffd23a";
-  ctx.strokeStyle = "#8a5a00";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-16, 0);
-  ctx.lineTo(-16, -14);
-  ctx.lineTo(-8, -6);
-  ctx.lineTo(0, -20);
-  ctx.lineTo(8, -6);
-  ctx.lineTo(16, -14);
-  ctx.lineTo(16, 0);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  if (e.id === leaderId && num(d.score, 0) > 0) drawCrown(ctx, e.x, e.y - r - 1 + Math.sin(fx.time * 4) * 1.5, 13, 0.3);
   ctx.restore();
 }
 
@@ -364,7 +389,7 @@ export function nameStyle(e: Entity, _name: string, fx: Fx): NameStyle {
   const d = dataOf(e);
   if (num(d.d, 0) > 0) return { alpha: 0.3, size: 11, dy: 0 };
   const lead = e.id === leaderId && num(d.score, 0) > 0;
-  return { color: e.id === fx.me ? "#ffffff" : "rgba(235,240,255,0.85)", alpha: 1, dy: lead ? -14 : -2, size: e.id === fx.me ? 14 : 12 };
+  return { color: e.id === fx.me ? "#ffffff" : "#ffffff", alpha: 1, dy: lead ? -20 : -2, size: e.id === fx.me ? 14 : 12 };
 }
 
 // --- snapshot effects -----------------------------------------------------------------------------------
@@ -502,7 +527,7 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
   }
   const t = actionTarget(tiles, r, fx);
   // The whole arena fits on screen: keep it all in view (every pop is visible), name who is in the action.
-  if (arenaFit(fx, r) >= 0.72) return { x: r.x + r.w / 2, y: r.y + r.h / 2, focus: t?.focus };
+  if (arenaFit(fx, r) >= 0.5) return { x: r.x + r.w / 2, y: r.y + r.h / 2, focus: t?.focus };
   return t;
 }
 
@@ -543,26 +568,11 @@ function centreOf(ms: Entity[], focus: string): { x: number; y: number; focus: s
 
 // --- HUD ------------------------------------------------------------------------------------------------
 
-function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha = 0.62): void {
-  ctx.fillStyle = `rgba(6,8,20,${alpha})`;
-  roundRectPath(ctx, x, y, w, h, 10);
-  ctx.fill();
-}
-
-function textOutlined(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, maxW?: number): void {
-  ctx.lineJoin = "round";
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = "rgba(0,0,0,0.85)";
-  ctx.strokeText(text, x, y, maxW);
-  ctx.fillStyle = color;
-  ctx.fillText(text, x, y, maxW);
-}
-
 export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const r = roundOf();
   if (!r) return;
   const W = fx.camera.viewW, H = fx.camera.viewH;
-  const narrow = W < 700;
+  const narrow = isNarrow(W, H);
   const name = (id: string) => fx.names?.[id] ?? "player";
   const list = Object.values(latest).filter(isPlayer);
   const score = (e: Entity) => num(dataOf(e).score, 0);
@@ -595,8 +605,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const s = cam.worldToScreen(p.x, p.y);
     const pop = age < 0.15 ? 0.6 + (age / 0.15) * 0.6 : 1.2 - Math.min(0.2, (age - 0.15) * 0.8);
     ctx.globalAlpha = clamp((p.life - age) / 0.4, 0, 1);
-    ctx.font = `900 ${Math.round(p.size * pop)}px system-ui, sans-serif`;
-    textOutlined(ctx, p.text, s.x, s.y - age * 34, p.color);
+    ctx.font = `900 ${Math.round(p.size * pop)}px Geist, system-ui, sans-serif`;
+    outlined(ctx, p.text, s.x, s.y - age * 34, p.color);
   }
   ctx.globalAlpha = 1;
 
@@ -609,40 +619,14 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const squeeze = play && r.ticksLeft < config.squeezeSeconds * config.tickHz;
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "ROUND OVER";
   const sub = squeeze ? "WALLS CLOSING IN!" : `Round ${r.round} · ${list.length} tiles · ${r.colors} colours`;
-  ctx.font = "bold 13px system-ui, sans-serif";
-  const tw = Math.max(150, ctx.measureText(sub).width + 30);
-  panel(ctx, W / 2 - tw / 2, top, tw, 54);
-  ctx.font = "bold 26px system-ui, sans-serif";
-  ctx.fillStyle = play && secs <= 10 ? "#ff8a8a" : "#ffffff";
-  ctx.fillText(timer, W / 2, top + 19);
-  ctx.font = "bold 13px system-ui, sans-serif";
-  ctx.fillStyle = squeeze ? (pulse(fx.time, 0.5) > 0.5 ? "#ff6b6b" : "#ffb36b") : "rgba(255,255,255,0.7)";
-  ctx.fillText(sub, W / 2, top + 42);
+  hudTimer(ctx, W / 2, top, timer, sub, { urgent: play && secs <= 10, accent: squeeze ? "#ff7a45" : undefined, subColor: squeeze ? (pulse(fx.time, 0.5) > 0.5 ? "#ff6b6b" : "#ffb36b") : undefined });
 
   // Top 3 (top left; below the timer on phones).
   if (play && ranked.length) {
-    const rows = ranked.slice(0, 3);
-    const bx = 8, by = narrow ? top + 62 : 30;
-    const bw = narrow ? 168 : 186;
-    const rowH = narrow ? 21 : 25;
-    panel(ctx, bx, by, bw, rows.length * rowH + 26);
-    ctx.textAlign = "left";
-    ctx.font = "bold 11px system-ui, sans-serif";
-    ctx.fillStyle = "rgba(255,255,255,0.6)";
-    ctx.fillText("TOP SCORES", bx + 10, by + 12);
-    rows.forEach((p, i) => {
-      const y = by + 28 + i * rowH;
-      if (!popped(p)) drawTile(ctx, bx + 18, y, 7, colorOf(p), wildOf(p), fx.time);
-      ctx.font = `${narrow ? 13 : 15}px system-ui, sans-serif`;
-      ctx.textAlign = "left";
-      ctx.fillStyle = p.id === fx.me ? "#ffe066" : "#ffffff";
-      ctx.fillText(`${i + 1}. ${name(p.id)}`, bx + 32, y, bw - 80);
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#ffe066";
-      ctx.font = `bold ${narrow ? 13 : 15}px system-ui, sans-serif`;
-      ctx.fillText(String(score(p)), bx + bw - 10, y);
-    });
-    ctx.textAlign = "center";
+    hudBoard(ctx, 8, narrow ? top + 62 : 44, narrow ? 168 : 180, "TOP SCORES", ranked.slice(0, 3).map((p) => ({
+      name: name(p.id), value: String(score(p)), color: hexOf(p), me: p.id === fx.me, dim: popped(p),
+      icon: (c: CanvasRenderingContext2D, x: number, y: number, k: number) => drawTile(c, x, y - 1, k + 0.5, colorOf(p), wildOf(p), fx.time),
+    })), narrow);
   }
 
   if (play) {
@@ -656,12 +640,12 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       const y = narrow ? Math.min(H / 2 + 80, H - 270) : H * 0.3; // phone: between my tile (centre) and my panel
       const l1 = "Touch 2 other tiles of YOUR colour to POP them!";
       const l2 = "Whoever completes the trio scores 3 · Shove others away";
-      ctx.font = `900 ${narrow ? 18 : 30}px system-ui, sans-serif`;
+      ctx.font = `900 ${narrow ? 18 : 30}px Geist, system-ui, sans-serif`;
       const bw = Math.min(W - 16, ctx.measureText(l1).width + 40);
       panel(ctx, W / 2 - bw / 2, y - 30, bw, narrow ? 64 : 78, 0.72);
-      textOutlined(ctx, l1, W / 2, y - 6, "#ffffff", W - 30);
-      ctx.font = `bold ${narrow ? 13 : 18}px system-ui, sans-serif`;
-      textOutlined(ctx, l2, W / 2, y + (narrow ? 20 : 28), "#ffe066", W - 30);
+      outlined(ctx, l1, W / 2, y - 6, "#ffffff", 5, W - 30);
+      ctx.font = `bold ${narrow ? 13 : 18}px Geist, system-ui, sans-serif`;
+      outlined(ctx, l2, W / 2, y + (narrow ? 20 : 28), "#ffe066", 5, W - 30);
       ctx.globalAlpha = 1;
     }
   } else drawResults(ctx, fx, r, ranked, narrow, top);
@@ -705,9 +689,9 @@ function drawArrows(ctx: CanvasRenderingContext2D, fx: Fx, me: Entity, list: Ent
     ctx.rotate(-ang);
     drawTile(ctx, -Math.cos(ang) * 8, -Math.sin(ang) * 8, 9, colorOf(o), wildOf(o), fx.time);
     if (pair) {
-      ctx.font = "bold 11px system-ui, sans-serif";
+      ctx.font = "bold 11px Geist, system-ui, sans-serif";
       ctx.textAlign = "center";
-      textOutlined(ctx, "PAIR", -Math.cos(ang) * 8, -Math.sin(ang) * 8 + 18, "#ffffff");
+      outlined(ctx, "PAIR", -Math.cos(ang) * 8, -Math.sin(ang) * 8 + 18, "#ffffff");
     }
     ctx.restore();
   }
@@ -741,7 +725,7 @@ function drawMePanel(ctx: CanvasRenderingContext2D, fx: Fx, me: Entity, ranked: 
   ctx.strokeStyle = hex;
   ctx.globalAlpha = 0.6 + 0.4 * flash;
   ctx.lineWidth = 2 + flash * 3;
-  roundRectPath(ctx, bx, by, bw, bh, 10);
+  roundRect(ctx, bx, by, bw, bh, 10);
   ctx.stroke();
   ctx.globalAlpha = 1;
   const icon = narrow ? 20 : 25;
@@ -749,18 +733,18 @@ function drawMePanel(ctx: CanvasRenderingContext2D, fx: Fx, me: Entity, ranked: 
   const iy = by + bh / 2;
   if (!out) drawTile(ctx, ix, iy, icon * (1 + flash * 0.25), col, wild, fx.time);
   ctx.textAlign = "left";
-  ctx.font = `900 ${narrow ? 20 : 26}px system-ui, sans-serif`;
-  textOutlined(ctx, out ? line1 : `${line1} ${wild ? "✦" : col.glyph}`, ix + icon + 12, by + bh * 0.34, out ? "#ffe066" : hex, bw - icon * 2 - 120);
-  ctx.font = `bold ${narrow ? 12 : 14}px system-ui, sans-serif`;
+  ctx.font = `900 ${narrow ? 20 : 26}px Geist, system-ui, sans-serif`;
+  outlined(ctx, out ? line1 : `${line1} ${wild ? "✦" : col.glyph}`, ix + icon + 12, by + bh * 0.34, out ? "#ffe066" : hex, 5, bw - icon * 2 - 120);
+  ctx.font = `bold ${narrow ? 12 : 14}px Geist, system-ui, sans-serif`;
   ctx.fillStyle = "rgba(255,255,255,0.9)";
   ctx.fillText(line2, ix + icon + 12, by + bh * 0.72, bw - icon * 2 - 40 - (narrow ? 0 : 90));
   // Score + shove readiness on the right.
   if (!narrow) {
     ctx.textAlign = "right";
-    ctx.font = "900 26px system-ui, sans-serif";
+    ctx.font = "900 26px Geist, system-ui, sans-serif";
     ctx.fillStyle = "#ffe066";
     ctx.fillText(String(num(d.score, 0)), bx + bw - 14, by + 26);
-    ctx.font = "bold 12px system-ui, sans-serif";
+    ctx.font = "bold 12px Geist, system-ui, sans-serif";
     ctx.fillStyle = "rgba(255,255,255,0.7)";
     ctx.fillText(`#${rank} of ${ranked.length}`, bx + bw - 14, by + 48);
   }
@@ -772,25 +756,25 @@ function drawMePanel(ctx: CanvasRenderingContext2D, fx: Fx, me: Entity, ranked: 
   const sy = narrow ? H - 88 : by - 30;
   panel(ctx, sx, sy, sw, 22, 0.6);
   ctx.fillStyle = ready ? "#7dffb0" : "rgba(255,255,255,0.35)";
-  roundRectPath(ctx, sx + 3, sy + 3, (sw - 6) * (1 - cd / config.shoveCooldownTicks), 16, 6);
+  roundRect(ctx, sx + 3, sy + 3, (sw - 6) * (1 - cd / config.shoveCooldownTicks), 16, 6);
   ctx.fill();
   ctx.textAlign = "center";
-  ctx.font = "bold 12px system-ui, sans-serif";
+  ctx.font = "bold 12px Geist, system-ui, sans-serif";
   ctx.fillStyle = ready ? "#06210f" : "#ffffff";
   ctx.fillText(ready ? (narrow ? "SHOVE READY" : "SHOVE READY (Space)") : "recharging…", W / 2, sy + 11.5);
   if (narrow) {
     ctx.textAlign = "right";
-    ctx.font = "900 20px system-ui, sans-serif";
-    textOutlined(ctx, `${num(d.score, 0)} pts`, W - 12, top + 62 + 14, "#ffe066");
-    ctx.font = "bold 11px system-ui, sans-serif";
-    textOutlined(ctx, `#${rank} of ${ranked.length}`, W - 12, top + 62 + 34, "#ffffff");
+    ctx.font = "900 20px Geist, system-ui, sans-serif";
+    outlined(ctx, `${num(d.score, 0)} pts`, W - 12, top + 62 + 14, "#ffe066");
+    ctx.font = "bold 11px Geist, system-ui, sans-serif";
+    outlined(ctx, `#${rank} of ${ranked.length}`, W - 12, top + 62 + 34, "#ffffff");
   }
 }
 
 function drawLegend(ctx: CanvasRenderingContext2D, fx: Fx, r: RoundData, narrow: boolean): void {
   const W = fx.camera.viewW, H = fx.camera.viewH;
-  const text = "3 same-colour tiles touching = POP · the one who completes the trio scores 3";
-  ctx.font = `bold ${narrow ? 12 : 15}px system-ui, sans-serif`;
+  const text = "3 of a colour touching = POP · completing it scores 3";
+  ctx.font = `bold ${narrow ? 12 : 15}px Geist, system-ui, sans-serif`;
   const tw = ctx.measureText(text).width;
   const chips = r.colors * 30;
   const bw = Math.min(W - 16, tw + chips + 50);
@@ -813,11 +797,11 @@ function drawResults(ctx: CanvasRenderingContext2D, fx: Fx, r: RoundData, ranked
   const bh = 130 + rows.length * 28;
   const bx = W / 2 - bw / 2, by = Math.max(top + 64, H / 2 - bh / 2);
   panel(ctx, bx, by, bw, bh, 0.82);
-  if (r.winner) drawCrown(ctx, W / 2, by + 36 + Math.sin(fx.time * 3) * 2, 1.4);
+  if (r.winner) drawCrown(ctx, W / 2, by + 36 + Math.sin(fx.time * 3) * 2, 22);
   ctx.textAlign = "center";
-  ctx.font = `900 ${narrow ? 24 : 32}px system-ui, sans-serif`;
-  textOutlined(ctx, title, W / 2, by + 62 + pulse(fx.time, 1.2) * 2, "#ffd54a", bw - 24);
-  ctx.font = "bold 12px system-ui, sans-serif";
+  ctx.font = `900 ${narrow ? 24 : 32}px Geist, system-ui, sans-serif`;
+  outlined(ctx, title, W / 2, by + 62 + pulse(fx.time, 1.2) * 2, "#ffd54a", 5, bw - 24);
+  ctx.font = "bold 12px Geist, system-ui, sans-serif";
   ctx.fillStyle = "rgba(255,255,255,0.6)";
   ctx.textAlign = "right";
   ctx.fillText("POINTS", bx + bw - 80, by + 92);
@@ -825,18 +809,18 @@ function drawResults(ctx: CanvasRenderingContext2D, fx: Fx, r: RoundData, ranked
   rows.forEach((p, i) => {
     const y = by + 116 + i * 28;
     ctx.textAlign = "left";
-    ctx.font = "16px system-ui, sans-serif";
+    ctx.font = "16px Geist, system-ui, sans-serif";
     ctx.fillStyle = p.id === fx.me ? "#ffe066" : "#ffffff";
     ctx.fillText(`${i + 1}. ${name(p.id)}`, bx + 20, y, bw - 170);
     ctx.textAlign = "right";
-    ctx.font = "bold 16px system-ui, sans-serif";
+    ctx.font = "bold 16px Geist, system-ui, sans-serif";
     ctx.fillStyle = "#ffe066";
     ctx.fillText(String(num(dataOf(p).score, 0)), bx + bw - 80, y);
     ctx.fillStyle = "rgba(255,255,255,0.8)";
     ctx.fillText(String(num(dataOf(p).t, 0)), bx + bw - 18, y);
   });
   ctx.textAlign = "center";
-  ctx.font = "13px system-ui, sans-serif";
+  ctx.font = "13px Geist, system-ui, sans-serif";
   ctx.fillStyle = "rgba(255,255,255,0.7)";
   ctx.fillText(`Next round in ${Math.max(1, Math.ceil(r.ticksLeft / config.tickHz))}…`, W / 2, by + bh - 14);
 }

@@ -19,6 +19,7 @@ function base(url: URL): string[] {
     `connect-src 'self' ${ws}`,
     "img-src 'self' blob: data:",
     "style-src 'self'",
+    "font-src 'self'",
     "media-src 'self' blob:",
     "base-uri 'none'",
     "form-action 'none'",

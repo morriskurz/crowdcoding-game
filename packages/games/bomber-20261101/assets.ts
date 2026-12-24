@@ -1,4 +1,4 @@
-import { clamp, drawGlow, pulse, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { ColorSlots, PLAYER_COLORS, clamp, drawGlow, hudBoard, hudTimer, isNarrow, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 import { REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, TORCH_PICKUP, warnedRing, WATER, type RoundData } from "./rules.js";
@@ -20,7 +20,7 @@ const STREAK_TEXT = "#ffd23a"; // its popup
 const STREAK_LOST_COLOR = "#c98a84";
 const STREAK_PIP_R = 7;
 const STREAK_PIP_GAP = 17;
-const WATER_COLOR = "#1d5fa8";
+const WATER_COLOR = "#123f78";
 const WARN_COLOR = "#ff3d14";
 const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
 const DOOMED_FOAM = "#ffffff";
@@ -65,7 +65,7 @@ const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles
 export const scene: Scene = {
   width: COLS * C,
   height: ROWS * C,
-  background: "#0a0d1a",
+  background: "#08090f",
   zoom: 1.2,
 };
 
@@ -73,8 +73,10 @@ type Ents = Record<string, Entity>;
 
 // Client-only effect state, fed by snapshots (never game state).
 let latest: Ents = {};
-interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; layer?: Layer; lift?: number }
+interface Popup { x: number; y: number; text: string; color: string; t0: number; life?: number; size?: number; outline?: boolean; layer?: Layer; lift?: number; push?: number }
 type Layer = "top" | "spill"; // `top` popups stay put, over the ghost markers and the rising ones; `spill` ones rise, over everything in the arena
+const POPUP_RISE = 28; // px per second
+const popupFont = (p: Popup): string => `bold ${p.size ?? 17}px Geist, system-ui, sans-serif`;
 const popups: Popup[] = [];
 interface SpillBlast { x: number; y: number; up: number; down: number; left: number; right: number; color: string }
 const spillGlows = new Map<string, SpillBlast & { t0: number; shown: boolean }>(); // by blast id; outlives the blast. Starts when the blast is first drawn: entities lag behind the snapshots
@@ -108,34 +110,12 @@ function dataOf(e: Entity | undefined): Record<string, unknown> {
   return (e?.data as Record<string, unknown> | undefined) ?? {};
 }
 
-export function playerColor(id: string): string {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return `hsl(${(h >>> 0) % 360} 85% 62%)`;
-}
-
-function trailColor(id: string): string {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return `hsl(${(h >>> 0) % 360} 90% 80%)`;
-}
+// Everyone in the room gets a different color (while there are enough).
+// No oranges: those are bricks and fire.
+const slots = new ColorSlots(PLAYER_COLORS.filter((c) => c !== "#ffb02e" && c !== "#ff7a45" && c !== "#e2a878"));
+export const playerColor = (id: string): string => slots.of(id);
 
 const centre = (c: number) => c * C + C / 2;
-
-function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
-  ctx.beginPath();
-  ctx.moveTo(x + rr, y);
-  ctx.lineTo(x + w - rr, y);
-  ctx.arcTo(x + w, y, x + w, y + rr, rr);
-  ctx.lineTo(x + w, y + h - rr);
-  ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
-  ctx.lineTo(x + rr, y + h);
-  ctx.arcTo(x, y + h, x, y + h - rr, rr);
-  ctx.lineTo(x, y + rr);
-  ctx.arcTo(x, y, x + rr, y, rr);
-  ctx.closePath();
-}
 
 function tilesOf(round: Entity | undefined): string {
   const t = dataOf(round).tiles;
@@ -144,46 +124,89 @@ function tilesOf(round: Entity | undefined): string {
 
 // --- world -----------------------------------------------------------------------------------------------
 
-function drawWall(ctx: CanvasRenderingContext2D, x: number, y: number, outer: boolean): void {
-  ctx.fillStyle = outer ? "#1e2540" : "#2c3557";
-  ctx.fillRect(x, y, C, C);
-  ctx.fillStyle = outer ? "#283154" : "#3d4877";
-  ctx.fillRect(x + 3, y + 3, C - 6, C - 6);
-  ctx.fillStyle = "rgba(255,255,255,0.12)";
-  ctx.fillRect(x + 3, y + 3, C - 6, 3);
-  ctx.fillStyle = "rgba(0,0,0,0.3)";
-  ctx.fillRect(x + 3, y + C - 6, C - 6, 3);
+// Blocks are sprites, rendered once at 2x: a top face, its side below it (light comes from above).
+const SPRITE = 2;
+type Sprite = ReturnType<typeof makeSprite>;
+const LIFT = 7; // px of side face under a block's top
+
+function sprite(draw: (g: CanvasRenderingContext2D) => void): Sprite {
+  return makeSprite(C * SPRITE, C * SPRITE, (g) => { g.scale(SPRITE, SPRITE); draw(g as CanvasRenderingContext2D); });
 }
 
-function drawBrick(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-  ctx.fillStyle = "#7a3b1d";
-  ctx.fillRect(x + 1, y + 1, C - 2, C - 2);
-  ctx.fillStyle = "#b8612e";
-  const rowH = (C - 2) / 3;
-  for (let r = 0; r < 3; r++) {
-    const off = r % 2 === 0 ? 0 : (C - 2) / 4;
-    const by = y + 1 + r * rowH;
-    for (let bx = -off; bx < C - 2; bx += (C - 2) / 2) {
-      const x0 = Math.max(0, bx) + x + 1;
-      const x1 = Math.min(C - 2, bx + (C - 2) / 2) + x + 1;
-      ctx.fillRect(x0 + 1, by + 1, Math.max(0, x1 - x0 - 2), rowH - 2);
-    }
-  }
-  ctx.fillStyle = "rgba(255,220,180,0.18)";
-  ctx.fillRect(x + 2, y + 2, C - 4, 2);
+function block(g: CanvasRenderingContext2D, side: string, top0: string, top1: string, rad: number): void {
+  roundRect(g, 1, 1, C - 2, C - 2, rad);
+  g.fillStyle = side;
+  g.fill();
+  roundRect(g, 1, 1, C - 2, C - 2 - LIFT, rad);
+  const grad = g.createLinearGradient(0, 0, 0, C - LIFT);
+  grad.addColorStop(0, top0);
+  grad.addColorStop(1, top1);
+  g.fillStyle = grad;
+  g.fill();
 }
+
+let art: { floor: Sprite[]; wall: Sprite; pillar: Sprite; brick: Sprite } | null = null;
+function tileArt(): NonNullable<typeof art> {
+  if (art) return art;
+  const floor = ["#222b52", "#1e2649"].map((c) => sprite((g) => {
+    g.fillStyle = "#161c38";
+    g.fillRect(0, 0, C, C);
+    roundRect(g, 1, 1, C - 2, C - 2, 5);
+    g.fillStyle = c;
+    g.fill();
+  }));
+  const wall = sprite((g) => {
+    g.fillStyle = "#0e1126";
+    g.fillRect(0, 0, C, C);
+    block(g, "#1b1f42", "#3d4488", "#30366f", 5);
+  });
+  const pillar = sprite((g) => {
+    g.fillStyle = "#161c38";
+    g.fillRect(0, 0, C, C);
+    block(g, "#2c2f6b", "#8b90e8", "#6a70cc", 8);
+    // Inset plate and a light top edge.
+    roundRect(g, 8, 7, C - 16, C - 16 - LIFT, 5);
+    g.fillStyle = "rgba(24,22,80,0.28)";
+    g.fill();
+    g.fillStyle = "rgba(255,255,255,0.4)";
+    roundRect(g, 7, 2.5, C - 14, 2, 1);
+    g.fill();
+  });
+  const brick = sprite((g) => {
+    g.fillStyle = "#161c38";
+    g.fillRect(0, 0, C, C);
+    block(g, "#8a3212", "#ff9a4d", "#e87430", 6);
+    // Mortar lines on the top face, joints staggered.
+    g.strokeStyle = "rgba(110,34,8,0.6)";
+    g.lineWidth = 2;
+    const h = (C - 2 - LIFT) / 3;
+    g.beginPath();
+    for (let r = 1; r < 3; r++) { g.moveTo(1, 1 + r * h); g.lineTo(C - 1, 1 + r * h); }
+    for (let r = 0; r < 3; r++) for (const u of r % 2 ? [0.28, 0.72] : [0.5]) { g.moveTo(C * u, 1 + r * h); g.lineTo(C * u, 1 + (r + 1) * h); }
+    g.stroke();
+    g.fillStyle = "rgba(255,240,210,0.5)";
+    roundRect(g, 6, 2.5, C - 12, 2, 1);
+    g.fill();
+  });
+  art = { floor, wall, pillar, brick };
+  return art;
+}
+
+/** Wide screens put the HUD in a column left of the arena, so the arena can use the full height. */
+const HUD_COL = 208;
+const wideLayout = (W: number, H: number): boolean => !isNarrow(W, H) && W >= (H - 16) * (scene.width / scene.height) + HUD_COL;
 
 /** The sea: one flat colour, a slow swell per cell and two drifting wave strokes per cell. */
 function drawWater(ctx: CanvasRenderingContext2D, cells: ReadonlyArray<readonly [number, number]>, time: number): void {
   ctx.fillStyle = WATER_COLOR;
   for (const [cx, cy] of cells) ctx.fillRect(cx * C, cy * C, C + 1, C + 1); // overlap: no seams (the sand covers the rest)
   ctx.save();
-  ctx.fillStyle = "#4a97dc";
+  ctx.fillStyle = "#2f74bd";
   for (const [cx, cy] of cells) {
     ctx.globalAlpha = 0.13 + 0.13 * Math.sin(time * 1.3 + cx * 0.9 + cy * 1.4);
     ctx.fillRect(cx * C, cy * C, C, C);
   }
-  ctx.globalAlpha = 0.6;
+  ctx.globalAlpha = 0.32;
   ctx.strokeStyle = "#a9d8ff";
   ctx.lineWidth = 2;
   ctx.lineCap = "round";
@@ -285,21 +308,29 @@ function drawSinkWarning(ctx: CanvasRenderingContext2D, time: number): void {
 }
 
 export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  // Fit the whole arena on screen, leaving room for the HUD at the top.
-  fx.camera.zoom = clamp(Math.min(fx.camera.viewW / (scene.width + 24), (fx.camera.viewH - 90) / (scene.height + 24)), 0.4, 3);
+  // Fit the whole arena on screen, leaving room for the HUD at the top (or left, on wide screens).
+  const W = fx.camera.viewW, H = fx.camera.viewH;
+  if (wideLayout(W, H)) {
+    const z = clamp((H - 16) / scene.height, 0.4, 3);
+    fx.camera.zoom = z;
+    fx.camera.bounds = { x: -HUD_COL / z, y: 0, w: scene.width + HUD_COL / z, h: scene.height };
+  } else {
+    fx.camera.zoom = clamp(Math.min(W / (scene.width + 24), (H - 90) / (scene.height + 24)), 0.4, 3);
+    fx.camera.bounds = { x: 0, y: 0, w: scene.width, h: scene.height };
+  }
+  // A soft light behind the arena.
+  drawGlow(ctx, scene.width / 2, scene.height / 2, scene.width, "#4a3fb0", 0.3, 1);
+  const a = tileArt();
   const tiles = tilesOf(latest["round"]);
   const sea: Array<[number, number]> = [];
   for (let cy = 0; cy < ROWS; cy++) {
     for (let cx = 0; cx < COLS; cx++) {
       const x = cx * C, y = cy * C;
       const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0 && !(cy === REACTOR_CY && Math.abs(cx - REACTOR_CX) <= 1)) ? "#" : ".";
-      if (t === WATER) sea.push([cx, cy]);
-      else if (t === "#") drawWall(ctx, x, y, cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1);
-      else {
-        ctx.fillStyle = (cx + cy) % 2 === 0 ? "#2f6b3a" : "#2a6234";
-        ctx.fillRect(x, y, C, C);
-        if (t !== ".") drawBrick(ctx, x, y);
-      }
+      if (t === WATER) { sea.push([cx, cy]); continue; }
+      const outer = cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1;
+      const img = t === "#" ? (outer ? a.wall : a.pillar) : t === "." ? a.floor[(cx + cy) % 2] : a.brick;
+      ctx.drawImage(img as CanvasImageSource, x, y, C + 0.3, C + 0.3);
     }
   }
   if (sea.length) {
@@ -340,11 +371,12 @@ function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   trails.set(id, pts);
   const line = [...pts, { x: e.x, y: e.y, t: fx.time }];
   if (line.length < 2) return;
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = trailColor(id);
+  ctx.lineWidth = 5;
+  ctx.lineCap = "round";
+  ctx.strokeStyle = playerColor(id);
   for (let i = 0; i < line.length - 1; i++) {
     const age = fx.time - line[i].t;
-    const alpha = Math.max(0, 0.6 * (1 - age / 2));
+    const alpha = Math.max(0, 0.35 * (1 - age / 2));
     if (alpha <= 0) continue;
     ctx.globalAlpha = alpha;
     ctx.beginPath();
@@ -604,7 +636,7 @@ function drawLeaderRing(ctx: CanvasRenderingContext2D, e: Entity, d: Record<stri
 function drawHuntBadge(ctx: CanvasRenderingContext2D, e: Entity, hunt: number, fx: Fx): void {
   ctx.save();
   ctx.globalAlpha = hunt >= HUNT_ENDING_TICKS || Math.sin(fx.time * 24) > 0 ? 1 : 0.25;
-  ctx.font = "bold 17px system-ui, sans-serif";
+  ctx.font = "bold 17px Geist, system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
@@ -632,7 +664,7 @@ function drawHeldTorch(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.strokeStyle = "#2a0d04";
   ctx.lineWidth = 3;
   drawFlame(ctx, x, y, 16, 20, 0, fx.time, true);
-  ctx.font = "bold 15px system-ui, sans-serif";
+  ctx.font = "bold 15px Geist, system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineWidth = 4.5;
@@ -682,7 +714,7 @@ function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string,
     }
     if (str(d.killer, "")) {
       ctx.globalAlpha = clamp((1 - t) * 3, 0, 1);
-      ctx.font = "bold 17px system-ui, sans-serif";
+      ctx.font = "bold 17px Geist, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.lineJoin = "round";
@@ -909,7 +941,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
       ctx.fill();
     }
     ctx.globalAlpha = 1;
-    ctx.font = "bold 12px system-ui, sans-serif";
+    ctx.font = "bold 12px Geist, system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#ff3bd4";
@@ -928,19 +960,29 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.beginPath();
   ctx.ellipse(e.x, e.y + r * 0.85, r * 0.8, r * 0.3, 0, 0, Math.PI * 2);
   ctx.fill();
-  const g = ctx.createRadialGradient(e.x - r * 0.35, e.y - r * 0.35, r * 0.1, e.x, e.y, r);
-  g.addColorStop(0, "#ffffff");
-  g.addColorStop(0.25, color);
-  g.addColorStop(1, color);
-  ctx.fillStyle = g;
+  // Body: flat color, shaded lower side, a highlight, a dark outline (white for you).
+  const br = r * 1.12;
+  ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
+  ctx.arc(e.x, e.y, br, 0, Math.PI * 2);
   ctx.fill();
-  if (e.id === fx.me) {
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-  }
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = "rgba(20,8,60,0.32)";
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, br * 1.1, 0, Math.PI * 2);
+  ctx.arc(e.x - br * 0.18, e.y - br * 0.24, br * 1.02, 0, Math.PI * 2, true);
+  ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,0.55)";
+  ctx.beginPath();
+  ctx.ellipse(e.x - br * 0.42, e.y - br * 0.58, br * 0.28, br * 0.14, -0.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, br, 0, Math.PI * 2);
+  ctx.strokeStyle = e.id === fx.me ? "#ffffff" : "#0b0d1a";
+  ctx.lineWidth = e.id === fx.me ? 3 : 2.5;
+  ctx.stroke();
   if (protect > 0) {
     ctx.strokeStyle = "#bdf4ff";
     ctx.lineWidth = 2;
@@ -961,7 +1003,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.arc(e.x, e.y, d.lead === true ? r + 1 : r + 6 + Math.sin(fx.time * 5) * 1.2, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1;
-    ctx.font = "bold 12px system-ui, sans-serif";
+    ctx.font = "bold 12px Geist, system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#ffd54a";
@@ -970,7 +1012,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
   // Eyes and a notch on the rim show the facing: a dropped bomb slides that way.
   const face = facing(d);
-  const lx = face.dx * 4, ly = face.dy * 4;
+  const lx = face.dx, ly = face.dy;
   const tip = r + 3, base = r - 5; // the tip ends below the bomb pips
   ctx.beginPath();
   ctx.moveTo(e.x + face.dx * base - face.dy * 6, e.y + face.dy * base + face.dx * 6);
@@ -983,10 +1025,14 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.stroke();
   ctx.fillStyle = "#ffffff";
   ctx.fill();
-  ctx.fillStyle = "#0b0e14";
-  for (const ex of [-4.5, 4.5]) {
+  for (const ex of [-5.2, 5.2]) {
+    ctx.fillStyle = "#ffffff";
     ctx.beginPath();
-    ctx.arc(e.x + ex + lx, e.y - 2 + ly, 2.2, 0, Math.PI * 2);
+    ctx.ellipse(e.x + ex + lx * 3, e.y - 1.5 + ly * 3, 4.3, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#0b0d1a";
+    ctx.beginPath();
+    ctx.arc(e.x + ex + lx * 4.6, e.y - 1.5 + ly * 4.8, 2.4, 0, Math.PI * 2);
     ctx.fill();
   }
   const hunt = num(d.hunt, 0);
@@ -1144,7 +1190,7 @@ function drawReactorReach(ctx: CanvasRenderingContext2D, tiles: string): void {
 
 /** A bold number with a dark outline, centred on (x, y). */
 function reactorNumber(ctx: CanvasRenderingContext2D, n: number, x: number, y: number, px: number): void {
-  ctx.font = `bold ${px}px system-ui, sans-serif`;
+  ctx.font = `bold ${px}px Geist, system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
@@ -1397,7 +1443,7 @@ function drawSpillBlasts(ctx: CanvasRenderingContext2D, list: ReadonlyArray<{ bl
     crossPath(ctx, blast);
     ctx.stroke();
   }
-  for (const { blast, t } of list) {
+  for (const { blast, t } of list.slice(-3)) { // the newest: more shockwaves at once hide the arena
     const end = (Math.max(blast.up, blast.down, blast.left, blast.right) + 1.2) * C; // past the tips
     const radius = C * 0.5 + (end - C * 0.5) * (1 - (1 - t) ** 2);
     for (const [color, w, alpha] of [[SPILL_DARK, 9, 0.6], [blast.color, 5, 1]] as const) {
@@ -1441,7 +1487,7 @@ function drawRevengeBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): voi
   for (const [share, color] of [[1, "#8a1fe0"], [0.8, "#d65cff"], [0.52, REVENGE_LIGHT]] as const) {
     const w = share === 1 ? C : C * share * (0.5 + 0.5 * life) * wob; // the edge keeps to the cell: that is what burns
     ctx.fillStyle = color;
-    roundRectPath(ctx, e.x - w / 2, e.y - w / 2, w, w, share === 1 ? 7 : w * 0.4);
+    roundRect(ctx, e.x - w / 2, e.y - w / 2, w, w, share === 1 ? 7 : w * 0.4);
     ctx.fill();
   }
   ctx.restore();
@@ -1460,9 +1506,9 @@ function drawBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   for (const [share, color] of layers) {
     const w = C * share * (0.55 + 0.45 * life) * wob;
     ctx.fillStyle = color;
-    roundRectPath(ctx, cx - left * C - w / 2, cy - w / 2, (left + right) * C + w, w, w / 2);
+    roundRect(ctx, cx - left * C - w / 2, cy - w / 2, (left + right) * C + w, w, w / 2);
     ctx.fill();
-    roundRectPath(ctx, cx - w / 2, cy - up * C - w / 2, w, (up + down) * C + w, w / 2);
+    roundRect(ctx, cx - w / 2, cy - up * C - w / 2, w, (up + down) * C + w, w / 2);
     ctx.fill();
   }
   ctx.restore();
@@ -1473,7 +1519,7 @@ function drawPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const s = C * 0.62;
   drawGlow(ctx, e.x, e.y + bob, s, "#ffb238", 0.4 + 0.2 * pulse(fx.time, 1));
   ctx.save();
-  roundRectPath(ctx, e.x - s / 2, e.y - s / 2 + bob, s, s, 6);
+  roundRect(ctx, e.x - s / 2, e.y - s / 2 + bob, s, s, 6);
   ctx.fillStyle = "#3b1d63";
   ctx.fill();
   ctx.strokeStyle = "#ffcf5a";
@@ -1489,7 +1535,7 @@ function drawPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 9px system-ui, sans-serif";
+  ctx.font = "bold 9px Geist, system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText("+1", e.x + 6, e.y + 6 + bob);
@@ -1641,10 +1687,10 @@ export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
   if (dead && num(d.revenge, 0) > 0) {
     // Above the bomb the ghost holds.
     const gap = d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP;
-    return { color: playerColor(e.id), alpha: 0.9, dy: -(gap + 2 * REVENGE_ICON_R + REVENGE_FUSE_H + 3), size: 12 };
+    return { color: "#ffffff", alpha: 0.9, dy: -(gap + 2 * REVENGE_ICON_R + REVENGE_FUSE_H + 3), size: 13 };
   }
   // The renderer's baseline is 6 px above the head; a living player's name sits on top of the bomb pips.
-  return { color: playerColor(e.id), alpha: dead ? 0.4 : 1, dy: dead ? -2 : -(headroom(d) + 2 * PIP_R), size: 12 };
+  return { color: "#ffffff", alpha: dead ? 0.4 : 1, dy: dead ? -2 : -(headroom(d) + 2 * PIP_R), size: 13 };
 }
 
 // --- snapshot effects ------------------------------------------------------------------------------------
@@ -1659,8 +1705,14 @@ function spillPopup(victim: Entity | undefined, bombs: readonly Entity[], color:
   const at = victim ?? bombs[0];
   const x = centre(Math.floor(at.x / C)), y = centre(Math.floor(at.y / C)) - 48;
   const near = popups.filter((p) => p.layer === "spill" && fx.time - p.t0 < 1 && Math.abs(p.x - x) < 4 * C && Math.abs(p.y - y) < C);
+  // Two at a time in one place: a third takes over from the oldest instead of growing a tower of texts.
+  let lift = SPILL_TEXT_LIFT + 32 * near.length;
+  if (near.length >= 2) {
+    lift = near[0].lift ?? lift;
+    popups.splice(popups.indexOf(near[0]), 1);
+  }
   popup(x, y, `SPILL +${bombs.length}`, color, fx, 1.8, 28, true, "spill");
-  popups[popups.length - 1].lift = SPILL_TEXT_LIFT + 32 * near.length;
+  popups[popups.length - 1].lift = lift;
 }
 
 /** The bomb count of a finished chain, on the cell of its first bomb. */
@@ -1693,6 +1745,7 @@ function scoreFountain(p: Entity, gain: number, fx: Fx): void {
 
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
+  slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
   for (const m of [shoveDirs, splashStart, emberAt]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   liveBombs.clear();
@@ -1722,7 +1775,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     for (let i = 0; i < t1.length; i++) {
       if (t0[i] === t1[i] || t1[i] !== ".") continue;
       const x = centre(i % COLS), y = centre(Math.floor(i / COLS));
-      fx.particles.emit({ x, y, count: 14, color: "#b8612e", speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
+      fx.particles.emit({ x, y, count: 14, color: "#ff9a4d", speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
     }
   }
 
@@ -1906,7 +1959,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (num(b.torchKoSeq, 0) > num(a.torchKoSeq, 0)) {
       // On top of whatever else pops up over this player right now.
       const up = steal ? 136 : bounty || unhit ? 112 : 84;
-      popup(p.x, p.y - up, `TORCH x${config.torchKoFactor} · CHAIN ${num(b.chain, 0)}`, TORCH_COLOR, fx, 2.5, 22, true);
+      popup(p.x, p.y - up, `TORCH x${config.torchKoFactor} · CHAIN ${num(b.chain, 0)}`, TORCH_COLOR, fx, 1.8, 22, true);
       fx.particles.emit({ x: p.x, y: p.y, count: 40, color: TORCH_COLOR, speed: 230, life: 0.9, size: 4, drag: 2 });
       fx.particles.emit({ x: p.x, y: p.y, count: 15, color: TORCH_RING_COLOR, speed: 290, life: 0.9, size: 3, drag: 2 });
       if (mine) fx.sfx.play("powerup");
@@ -1949,14 +2002,49 @@ export function spectateTarget(list: readonly Entity[], _names: Readonly<Record<
 
 // --- HUD -------------------------------------------------------------------------------------------------
 
-function panel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha = 0.6): void {
-  ctx.fillStyle = `rgba(0,0,0,${alpha})`;
-  roundRectPath(ctx, x, y, w, h, 8);
-  ctx.fill();
+const POPUP_GAP = 25; // px between two popups of the same moment
+const POPUP_MAX_PUSH = 80; // px a popup may move up to find a free place
+
+/**
+ * Keeps popups readable where many things happen at once: a new popup removes older ones it would cover,
+ * and those of the same moment stack upwards.
+ */
+function declutterPopups(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const z = fx.camera.zoom;
+  const placed: Array<{ x: number; y: number; w: number; t0: number }> = [];
+  // "SPILL +N" keeps its place: rising popups that would run into it go.
+  for (const p of popups) if (p.layer === "spill") {
+    ctx.font = popupFont(p);
+    placed.push({ x: p.x * z, y: p.y * z - (fx.time - p.t0) * POPUP_RISE - (p.lift ?? 0), w: ctx.measureText(p.text).width, t0: -1 });
+  }
+  const order = popups.filter((p) => !p.layer).sort((a, b) => b.t0 - a.t0 || b.y - a.y);
+  for (const p of order) {
+    ctx.font = popupFont(p);
+    const w = ctx.measureText(p.text).width;
+    const rise = (fx.time - p.t0) * POPUP_RISE;
+    const hit = () => placed.find((q) => Math.abs(q.x - p.x * z) < (q.w + w) / 2 + 4 && Math.abs(q.y - (p.y * z - rise - (p.push ?? 0))) < POPUP_GAP);
+    let q = hit();
+    while (q && q.t0 === p.t0 && (p.push ?? 0) < POPUP_MAX_PUSH) {
+      p.push = p.y * z - rise - q.y + POPUP_GAP;
+      q = hit();
+    }
+    if (q) popups.splice(popups.indexOf(p), 1);
+    else placed.push({ x: p.x * z, y: p.y * z - rise - (p.push ?? 0), w, t0: p.t0 });
+  }
+  // The large ones that stay put ("BLAST +1", "REVENGE!"): the newest one wins its place.
+  const still = popups.filter((p) => p.layer).sort((a, b) => b.t0 - a.t0);
+  const kept: Array<{ x: number; y: number; w: number; layer?: Layer }> = [];
+  for (const p of still) {
+    ctx.font = popupFont(p);
+    const w = ctx.measureText(p.text).width;
+    const x = p.x * z, y = p.y * z - (p.lift ?? 0);
+    if (kept.some((q) => q.layer === p.layer && Math.abs(q.x - x) < (q.w + w) / 2 && Math.abs(q.y - y) < POPUP_GAP)) popups.splice(popups.indexOf(p), 1);
+    else kept.push({ x, y, w, layer: p.layer });
+  }
 }
 
 /** Top edge of the timer panel (58 px high): below the host's status line on narrow screens. */
-const timerTop = (fx: Fx) => (fx.camera.viewW < 700 ? 62 : 8);
+const timerTop = (fx: Fx) => (isNarrow(fx.camera.viewW, fx.camera.viewH) ? 62 : 8);
 
 /** Popups float up from where they happened and fade; `top` ones stay where they are; those of a layer fade late. */
 function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void {
@@ -1967,15 +2055,17 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void 
     const left = 1 - age / (p.life ?? 1.4);
     const s = fx.camera.worldToScreen(p.x, p.y);
     ctx.globalAlpha = clamp(layer ? left * 2.5 : left, 0, 1);
-    let py = s.y - (layer === "top" ? 0 : age * 28) - (p.lift ?? 0);
+    let py = s.y - (layer === "top" ? 0 : age * POPUP_RISE + (p.push ?? 0)) - (p.lift ?? 0);
     if (layer === "spill") {
       // Never under the timer and the sink countdown nor cut off at the side: it names what just happened.
-      const free = Math.max(timerTop(fx) + 98, fx.camera.worldToScreen(0, C).y) + 16;
+      const wide = wideLayout(fx.camera.viewW, fx.camera.viewH); // there the HUD is left of the arena
+      const free = Math.max(wide ? 0 : timerTop(fx) + 98, fx.camera.worldToScreen(0, C).y) + 16;
       const lift = p.lift ?? 0;
       if (s.y - lift < free + 28) py = fx.camera.worldToScreen(p.x, p.y + 48).y + 74 + (lift - SPILL_TEXT_LIFT) - age * 14; // top rows: under the bomb instead
-      s.x = clamp(s.x, 72, Math.max(72, fx.camera.viewW - 72));
+      const minX = (wide ? fx.camera.worldToScreen(0, 0).x : 0) + 72;
+      s.x = clamp(s.x, minX, Math.max(minX, fx.camera.viewW - 72));
     }
-    ctx.font = `bold ${p.size ?? 17}px system-ui, sans-serif`;
+    ctx.font = popupFont(p);
     if (p.outline) {
       ctx.lineJoin = "round";
       ctx.lineWidth = layer ? 6 : 5;
@@ -1992,7 +2082,7 @@ function drawPopups(ctx: CanvasRenderingContext2D, fx: Fx, layer?: Layer): void 
 
 /** Chain numbers: plain white, still, solid until they fade at the end. */
 function drawChainBadges(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  ctx.font = `bold ${config.chainBadgePx}px system-ui, sans-serif`;
+  ctx.font = `bold ${config.chainBadgePx}px Geist, system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
@@ -2034,14 +2124,14 @@ export function pressureTimer(level: number, fuseTicks: number, nextIn: number, 
 
 /** The font size at which `text` is at most `maxW` wide, `px` if it already is. */
 function fitPx(ctx: CanvasRenderingContext2D, text: string, px: number, maxW: number): number {
-  ctx.font = `bold ${px}px system-ui, sans-serif`;
+  ctx.font = `bold ${px}px Geist, system-ui, sans-serif`;
   const w = ctx.measureText(text).width;
   return w > maxW ? Math.max(1, Math.floor((px * maxW) / w)) : px;
 }
 
 /** One centred, outlined line; shrunk to fit the screen. */
 function centreText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, px: number, maxW: number, color: string, alpha: number): void {
-  ctx.font = `bold ${fitPx(ctx, text, px, maxW)}px system-ui, sans-serif`;
+  ctx.font = `bold ${fitPx(ctx, text, px, maxW)}px Geist, system-ui, sans-serif`;
   ctx.globalAlpha = clamp(alpha, 0, 1);
   ctx.lineJoin = "round";
   ctx.lineWidth = px > 30 ? 5 : 3;
@@ -2061,6 +2151,7 @@ function drawPressureNews(ctx: CanvasRenderingContext2D, rd: RoundData, fx: Fx, 
   const age = fx.time - pressureStart;
   if (!(rd.level > 0) || typeof rd.fuse !== "number" || age < 0 || age >= config.pressureFlashSeconds) return;
   const W = fx.camera.viewW, H = fx.camera.viewH;
+  const bottom = Math.min(area.bottom, H / 2 - pressurePx(W, H) * 0.5 - 20); // above the centre timer's caption
   const alpha = PRESSURE_NEWS_ALPHA * clamp((config.pressureFlashSeconds - age) / PRESSURE_FADE_SECS, 0, 1);
   const blast = pressureBlast(rd.level);
   const fuse = fuseText(rd.fuse);
@@ -2068,10 +2159,11 @@ function drawPressureNews(ctx: CanvasRenderingContext2D, rd: RoundData, fx: Fx, 
   const more = blast > 0 ? `BLAST +${blast}` : fuse;
   const oneLine = H < 500; // no height for two
   const text = oneLine ? `${head} ${more}` : head;
-  const size = fitPx(ctx, text, oneLine ? 28 : Math.round(pressurePx(W, H) * 0.7), area.maxW);
+  const fit = fitPx(ctx, text, oneLine ? 28 : Math.round(pressurePx(W, H) * 0.7), area.maxW);
+  const size = oneLine ? fit : Math.max(24, Math.min(fit, Math.floor((bottom - area.top) / 1.7))); // two lines in the height there is
   const height = size * (oneLine ? 1 : 1.7);
   const y = Math.max(area.top + size / 2, area.y);
-  if (y - size / 2 + height > area.bottom) return; // no room: the centre timer's caption still names the level
+  if (y - size / 2 + height > bottom) return; // no room: the centre timer's caption still names the level
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -2085,7 +2177,10 @@ function drawPressureTimer(ctx: CanvasRenderingContext2D, rd: Record<string, unk
   if (rd.phase !== "play" || typeof rd.level !== "number" || typeof rd.fuse !== "number" || typeof rd.nextIn !== "number") return;
   const { level, fuse, nextIn } = rd as unknown as RoundData;
   const W = fx.camera.viewW, H = fx.camera.viewH;
-  const x = W / 2, y = H / 2, maxW = W - 32;
+  // The middle of the arena, which on wide screens has the HUD column to its left.
+  const wide = wideLayout(W, H);
+  const x = wide ? fx.camera.worldToScreen(scene.width / 2, 0).x : W / 2, y = H / 2;
+  const maxW = wide ? scene.width * fx.camera.zoom - 16 : W - 32;
   const px = pressurePx(W, H);
   ctx.save();
   ctx.textAlign = "center";
@@ -2128,7 +2223,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const players = Object.values(latest).filter((e) => e.kind === "player");
   const name = (id: string) => fx.names?.[id] ?? "player";
   const score = (e: Entity) => num(dataOf(e).score, 0);
-  const fmt = (s: number) => String(Math.round(s * 10) / 10);
+  const fmt = (s: number) => String(Math.floor(s)); // half points count for the ranking, but read as noise on screen
   const deaths = (e: Entity) => num(dataOf(e).deaths, 0);
   const ranked = [...players].sort((a, b) => score(b) - score(a) || deaths(a) - deaths(b) || (a.id < b.id ? -1 : 1));
   const me = fx.me ? latest[fx.me] : undefined;
@@ -2151,6 +2246,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   reactorMarks.length = 0;
 
   for (let i = popups.length - 1; i >= 0; i--) if (fx.time - popups[i].t0 > (popups[i].life ?? 1.4)) popups.splice(i, 1);
+  declutterPopups(ctx, fx);
   ctx.globalAlpha = 1;
   for (const m of streakMarks) {
     const s = fx.camera.worldToScreen(m.x, m.y);
@@ -2175,95 +2271,70 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   drawPopups(ctx, fx, "spill");
   ctx.globalAlpha = 1;
 
-  // Timer + own knockouts: top centre .
-  const narrow = W < 700;
+  // Timer + own knockouts: top centre (below the host's status line on narrow screens).
+  const narrow = isNarrow(W, H);
+  const wide = wideLayout(W, H);
   const py = timerTop(fx);
   const play = rd.phase !== "results";
   const secs = Math.max(0, Math.ceil(num(rd.ticksLeft, 0) / config.tickHz));
   const timer = play ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "RESULTS";
   const myRank = me ? ranked.findIndex((p) => p.id === me.id) + 1 : 0;
   const sub = me ? `Your score: ${fmt(score(me))}  ·  #${myRank} of ${ranked.length}` : `Round ${num(rd.round, 1)}  ·  ${players.length} bombers`;
-  ctx.font = "15px system-ui, sans-serif";
+  // Wide: the HUD column sits right against the arena's left wall.
+  const colX = wide ? Math.max(8, fx.camera.worldToScreen(0, 0).x - fx.camera.shakeX - HUD_COL + 4) : 8;
+  const colW = HUD_COL - 14;
+  // What the local player holds right now takes the place of the score line.
   const boost = me && play && dataOf(me).dead !== true ? num(dataOf(me).boost, 0) : 0;
   const torch = me !== undefined && play && dataOf(me).torch === true; // kept through a knockout, so shown then too
-  // Wide enough for the torch to the left of the timer and the boost countdown to the right.
-  const pw = Math.max(boost > 0 || torch ? 250 : 130, ctx.measureText(sub).width + 30);
-  panel(ctx, W / 2 - pw / 2, py, pw, 58);
-  ctx.font = "bold 26px system-ui, sans-serif";
-  ctx.fillStyle = play && secs <= 10 ? "#fca5a5" : "#ffffff";
-  ctx.fillText(timer, W / 2, py + 19);
-  if (boost > 0) {
-    ctx.font = "bold 13px system-ui, sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillStyle = SPEED_COLOR;
-    ctx.fillText(`SPEED ${(boost / config.tickHz).toFixed(1)}s`, W / 2 + pw / 2 - 8, py + 19);
-    ctx.textAlign = "center";
-  }
-  if (torch) {
-    ctx.font = "bold 13px system-ui, sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillStyle = TORCH_COLOR;
-    ctx.fillText("TORCH:", W / 2 - pw / 2 + 10, py + 12);
-    ctx.fillText(`next KO x${config.torchKoFactor}`, W / 2 - pw / 2 + 10, py + 27);
-    ctx.textAlign = "center";
-  }
-  ctx.font = "15px system-ui, sans-serif";
-  ctx.fillStyle = "rgba(255,255,255,0.85)";
-  ctx.fillText(sub, W / 2, py + 44);
+  const held = [torch ? `TORCH: next KO x${config.torchKoFactor}` : "", boost > 0 ? `SPEED ${(boost / config.tickHz).toFixed(1)}s` : ""].filter(Boolean).join("  ·  ");
+  const timerH = hudTimer(ctx, wide ? colX + colW / 2 : W / 2, py, timer, held || sub, {
+    urgent: play && secs <= 10, subColor: torch ? TORCH_COLOR : boost > 0 ? SPEED_COLOR : undefined,
+  });
 
-  // Top 3 scoreboard: top left.
+  // Top scoreboard: top left (five rows where there is a column for it).
   let boardRight = 0, boardBottom = 0;
-  const top = ranked.slice(0, 3);
+  const top = ranked.slice(0, wide ? 5 : 3);
   if (top.length && play) {
-    ctx.textAlign = "left";
-    ctx.font = "15px system-ui, sans-serif";
-    const rows = top.map((p, i) => `${i + 1}. ${name(p.id)}`);
-    const bw = Math.min(narrow ? W * 0.5 : 260, Math.max(130, ...rows.map((t) => ctx.measureText(t).width)) + 70);
-    const bx = 8, by = narrow ? py + 66 : 44;
-    panel(ctx, bx, by, bw, top.length * 24 + 30);
-    boardRight = bx + bw;
-    boardBottom = by + top.length * 24 + 30;
-    ctx.fillStyle = "rgba(255,255,255,0.6)";
-    ctx.font = "bold 12px system-ui, sans-serif";
-    ctx.fillText("SCORE", bx + 12, by + 13);
-    ctx.font = "15px system-ui, sans-serif";
-    top.forEach((p, i) => {
-      const y = by + 32 + i * 24;
-      ctx.fillStyle = playerColor(p.id);
-      ctx.beginPath();
-      ctx.arc(bx + 18, y, 6, 0, Math.PI * 2);
-      ctx.fill();
-      if (dataOf(p).lead === true) {
-        ctx.strokeStyle = LEADER_COLOR;
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(bx + 18, y, 8.5, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.fillStyle = p.id === fx.me ? "#7dd3fc" : "#ffffff";
-      ctx.textAlign = "left";
-      ctx.fillText(rows[i], bx + 30, y, bw - 80);
-      ctx.textAlign = "right";
-      ctx.fillStyle = "#ffd54a";
-      ctx.fillText(fmt(score(p)), bx + bw - 12, y);
-    });
+    const by = narrow ? py + 66 : wide ? 72 : 44, bw = narrow ? Math.min(180, W * 0.46) : colW;
+    const bh = hudBoard(ctx, colX, by, bw, "SCORE", top.map((p, i) => ({
+      name: name(p.id), value: fmt(score(p)), color: playerColor(p.id), me: p.id === fx.me, dim: dataOf(p).dead === true, leader: i === 0 && score(p) > 0,
+      // The chain leader (the bounty target) wears the same red ring as in the arena.
+      icon: dataOf(p).lead === true ? (g, x, y, r) => {
+        g.fillStyle = playerColor(p.id);
+        g.beginPath();
+        g.arc(x, y, r - 2.5, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = LEADER_COLOR;
+        g.lineWidth = 2.5;
+        g.beginPath();
+        g.arc(x, y, r + 0.5, 0, Math.PI * 2);
+        g.stroke();
+      } : undefined,
+    })), narrow);
+    boardRight = colX + bw;
+    boardBottom = by + bh;
   }
 
-  let besideTop = py + 62; // first free y to the right of a narrow screen's scoreboard
-  let hudBottom = Math.max(py + 58, narrow ? boardBottom : 0);
-  // When the next ring sinks: under the timer, on narrow screens under the scoreboard.
+  let besideTop = py + timerH + 4; // first free y to the right of a narrow screen's scoreboard
+  // On wide screens the arena has no HUD above it: whatever is centered over it starts at the top.
+  const midX = wide ? fx.camera.worldToScreen(scene.width / 2, 0).x : W / 2;
+  let hudBottom = wide ? py : Math.max(py + timerH, narrow ? boardBottom : 0);
+  // When the next ring sinks: under the timer, on narrow and wide screens under the scoreboard.
   const live = playing();
   if (live && live.sunk < config.sinkMaxRings && live.sinkIn > 0) {
     const warn = warnedRing(live) >= 0;
     const left = Math.ceil(live.sinkIn / config.tickHz);
     const text = warn ? `RING SINKS ${left}` : `Ring sinks in ${left}s`;
     ctx.textAlign = "center";
-    let size = narrow ? (warn ? 26 : 22) : warn ? 26 : 18;
-    const font = () => { ctx.font = `bold ${size}px system-ui, sans-serif`; };
+    let size = narrow ? (warn ? 26 : 22) : warn ? (wide ? 23 : 26) : 18;
+    const font = () => { ctx.font = `bold ${size}px Geist, system-ui, sans-serif`; };
     font();
     let w = ctx.measureText(text).width + 24;
     let x = W / 2, y = py + 62 + (size + 10) / 2;
-    if (narrow && boardBottom > 0) {
+    if (wide) {
+      x = colX + colW / 2;
+      y = Math.max(boardBottom, py + timerH) + 8 + (size + 10) / 2;
+    } else if (narrow && boardBottom > 0) {
       // It may cover the border row but no playable one; without that much room it goes beside the scoreboard.
       const under = boardBottom + 4 + (size + 10) / 2;
       if (under + (size + 10) / 2 <= fx.camera.worldToScreen(0, C).y) y = under;
@@ -2282,7 +2353,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     panel(ctx, x - w / 2, y - h / 2, w, h, 0.75);
     ctx.fillStyle = warn ? "#ff5a47" : "#ffffff";
     ctx.fillText(text, x, y + 1);
-    hudBottom = Math.max(hudBottom, y + h / 2);
+    if (!wide) hudBottom = Math.max(hudBottom, y + h / 2);
   }
 
   // Knocked out: a slim banner under the rest of the HUD, so the ghost stays in view while its player steers it.
@@ -2294,19 +2365,19 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const armed = num(dataOf(me).revenge, 0) > 0;
     const info = `${by ? `Knocked out by ${name(by)}` : "Knocked out!"} · Respawn in ${left}`;
     const hint = armed ? "Move + drop your REVENGE bomb!" : "Revenge bomb placed";
-    const infoFont = "bold 14px system-ui, sans-serif";
-    const hintFont = armed ? "bold 18px system-ui, sans-serif" : "14px system-ui, sans-serif";
+    const infoFont = "bold 14px Geist, system-ui, sans-serif";
+    const hintFont = armed ? "bold 18px Geist, system-ui, sans-serif" : "14px Geist, system-ui, sans-serif";
     ctx.font = infoFont;
     const infoW = ctx.measureText(info).width;
     ctx.font = hintFont;
     const bw = Math.min(W - 16, scene.width * fx.camera.zoom, Math.max(infoW, ctx.measureText(hint).width) + 24);
     const y = hudBottom + 4;
-    panel(ctx, W / 2 - bw / 2, y, bw, 46, 0.5);
+    panel(ctx, midX - bw / 2, y, bw, 46, 0.5);
     ctx.fillStyle = armed ? REVENGE_TEXT : "rgba(217,166,255,0.7)";
-    ctx.fillText(hint, W / 2, y + 32, bw - 16);
+    ctx.fillText(hint, midX, y + 32, bw - 16);
     ctx.font = infoFont;
     ctx.fillStyle = "#ffb0b0";
-    ctx.fillText(info, W / 2, y + 12, bw - 16);
+    ctx.fillText(info, midX, y + 12, bw - 16);
   }
 
   if (live) {
@@ -2315,6 +2386,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       const left = boardRight + 8, right = W - 8;
       const bottom = knockedOut ? hudBottom + 4 : H * 0.4;
       drawPressureNews(ctx, live, fx, { x: (left + right) / 2, maxW: right - left, top: besideTop, bottom, y: (besideTop + boardBottom) / 2 - 8 });
+    } else if (wide) {
+      const top = hudBottom + (knockedOut ? 54 : 4);
+      drawPressureNews(ctx, live, fx, { x: midX, maxW: scene.width * fx.camera.zoom - 16, top, bottom: H * 0.4, y: H * 0.22 });
     } else {
       const top = hudBottom + (knockedOut ? 54 : 4);
       const maxW = boardBottom > 0 ? W - 2 * (boardRight + 8) : W - 32; // clear of the scoreboard at the left
@@ -2331,15 +2405,15 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     const bh = 96 + rows.length * 26;
     const bx = W / 2 - bw / 2, by = Math.max(py + 66, H / 2 - bh / 2);
     panel(ctx, bx, by, bw, bh, 0.78);
-    ctx.font = "bold 24px system-ui, sans-serif";
+    ctx.font = "bold 24px Geist, system-ui, sans-serif";
     ctx.fillStyle = "#ffd54a";
     ctx.fillText(title, W / 2, by + 26 + pulse(fx.time, 1.2) * 3, bw - 20);
-    ctx.font = "bold 12px system-ui, sans-serif";
+    ctx.font = "bold 12px Geist, system-ui, sans-serif";
     ctx.fillStyle = "rgba(255,255,255,0.6)";
     ctx.textAlign = "right";
     ctx.fillText("SCORE", bx + bw - 70, by + 56);
     ctx.fillText("OUT", bx + bw - 18, by + 56);
-    ctx.font = "16px system-ui, sans-serif";
+    ctx.font = "16px Geist, system-ui, sans-serif";
     rows.forEach((p, i) => {
       const y = by + 80 + i * 26;
       ctx.textAlign = "left";
@@ -2356,7 +2430,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
       ctx.fillText(String(deaths(p)), bx + bw - 18, y);
     });
     ctx.textAlign = "center";
-    ctx.font = "13px system-ui, sans-serif";
+    ctx.font = "13px Geist, system-ui, sans-serif";
     ctx.fillStyle = "rgba(255,255,255,0.7)";
     ctx.fillText(`Next round in ${secs}…`, W / 2, by + bh - 12);
   }

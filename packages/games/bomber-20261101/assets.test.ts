@@ -591,9 +591,44 @@ describe("bomb pips", () => {
   });
 });
 
+describe("popups where a lot happens at once", () => {
+  /** "+N KO" popups on screen after knockouts at the given times, all at (or `dx` apart from) the same spot. */
+  function shown(times: number[], at: number, dx = 0): string[] {
+    const texts: string[] = [];
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "fillText") return (s: string) => { if (/^\+\d+ KO$/.test(s) && t.fillStyle === "#ffd54a") texts.push(s); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        return () => undefined;
+      },
+    });
+    // A new round clears what earlier tests left.
+    const round = (phase: string) => ent("round", "round", { phase, round: 1, ticksLeft: 900 });
+    onSnapshot({ round: round("results") }, { round: round("play") }, mockFx(times[0]));
+    times.forEach((t, i) => {
+      const id = `c${i}`;
+      onSnapshot({ [id]: ent(id, "player", { ko: 0 }, 300 + i * dx, 300) }, { [id]: ent(id, "player", { ko: i + 1 }, 300 + i * dx, 300) }, mockFx(t));
+      drawOverlay(ctx, mockFx(t));
+    });
+    texts.length = 0;
+    drawOverlay(ctx, mockFx(at));
+    return texts.sort();
+  }
+
+  it("lets a new popup replace an older one it would cover, and keeps those further away", () => {
+    expect(shown([5000, 5000.2], 5000.3)).toEqual(["+2 KO"]);
+    expect(shown([5010, 5010.2], 5010.3, 120)).toEqual(["+1 KO", "+2 KO"]);
+  });
+
+  it("never stacks a crowd of popups into a tower", () => {
+    expect(shown(Array.from({ length: 15 }, () => 5020), 5020.1).length).toBeLessThanOrEqual(5);
+    expect(shown([5030], 5030.1)).toHaveLength(1);
+  });
+});
+
 describe("sinking rings", () => {
   const { cols, rows, cell } = config;
-  const SEA = "#1d5fa8";
+  const SEA = "#123f78";
   const BRICK = "#b8612e";
   const WARN = "#ff3d14";
 
@@ -613,7 +648,7 @@ describe("sinking rings", () => {
         if (prop === "fillText") return (s: string) => { texts.push(s); };
         if (prop === "moveTo") return (x: number) => { moves.push({ style: String(t.strokeStyle), x }); };
         if (prop === "measureText") return () => ({ width: 50 });
-        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
         return () => undefined;
       },
     });
@@ -721,9 +756,9 @@ describe("sinking rings", () => {
         expect(pill.size).toBeGreaterThanOrEqual(viewH === 844 ? 22 : 16);
         expect(pill.x - pill.w / 2).toBeGreaterThan(0);
         expect(pill.x + pill.w / 2).toBeLessThan(390);
-        // Board: x 8..203 at most, y 128..230. Timer: y 62..120.
+        // Board: x 8..188 at most, y 128..219. Timer: y 62..116.
         expect(pill.y - pill.size / 2).toBeGreaterThan(120);
-        expect(pill.y - pill.size / 2 > 230 || pill.x - pill.w / 2 > 203).toBe(true);
+        expect(pill.y - pill.size / 2 > 219 || pill.x - pill.w / 2 > 188).toBe(true);
       }
     }
   });
@@ -1102,18 +1137,21 @@ describe("ghost revenge", () => {
     const zoom = Math.min(viewW / (config.cols * config.cell + 24), (viewH - 90) / (config.rows * config.cell + 24));
     const top = (viewH - config.rows * config.cell * zoom) / 2;
     Object.assign(fx, { me: "a", names });
-    Object.assign(fx.camera, { viewW, viewH, zoom, worldToScreen: (x: number, y: number) => ({ x: x * zoom, y: top + y * zoom }) });
+    // Wide screens have the HUD in a column (208 px) left of the arena.
+    const left = viewW > viewH ? 208 + Math.max(0, (viewW - 208 - config.cols * config.cell * zoom) / 2) : 0;
+    Object.assign(fx.camera, { viewW, viewH, zoom, shakeX: 0, worldToScreen: (x: number, y: number) => ({ x: left + x * zoom, y: top + y * zoom }) });
     const others = ["b", "c"].map((id) => [id, ent(id, "player", {})]);
     const round = ent("round", "round", { phase: "play", round: 1, sunk: 0, sinkIn: 300, tiles: ".".repeat(config.cols * config.rows) });
     onSnapshot(null, { round, a: ent("a", "player", data), ...Object.fromEntries(others) }, fx);
-    const texts: { s: string; y: number; w: number; size: number; style: string }[] = [];
+    const texts: { s: string; y: number; left: number; w: number; size: number; style: string }[] = [];
     const t: Record<string, unknown> = {};
     const size = () => Number(/(\d+)px/.exec(String(t.font))?.[1]);
     const ctx: any = new Proxy(t, {
       get(_t, prop) {
         if (prop === "measureText") return (s: string) => ({ width: s.length * size() * 0.55 });
-        if (prop === "fillText") return (s: string, _x: number, y: number, max = Infinity) => {
-          texts.push({ s, y, w: Math.min(max, s.length * size() * 0.55), size: size(), style: String(t.fillStyle) });
+        if (prop === "fillText") return (s: string, x: number, y: number, max = Infinity) => {
+          const w = Math.min(max, s.length * size() * 0.55);
+          texts.push({ s, y, left: t.textAlign === "center" ? x - w / 2 : t.textAlign === "right" ? x - w : x, w, size: size(), style: String(t.fillStyle) });
         };
         return () => undefined;
       },
@@ -1147,7 +1185,8 @@ describe("ghost revenge", () => {
         expect(l.size).toBeGreaterThanOrEqual(14);
         expect(l.w).toBeLessThan(Math.min(w, config.cols * config.cell * zoom));
         expect(l.y + 14).toBeLessThan(h / 2 - config.cell * zoom);
-        for (const o of texts) if (!lines.includes(o) && !/^\d\. |SCORE|^0$/.test(o.s)) expect(Math.abs(o.y - l.y)).toBeGreaterThanOrEqual(14);
+        const beside = (o: { left: number; w: number }) => o.left + o.w <= l.left || l.left + l.w <= o.left;
+        for (const o of texts) if (!lines.includes(o) && !beside(o)) expect(Math.abs(o.y - l.y)).toBeGreaterThanOrEqual(14);
       }
     }
   });
@@ -1574,12 +1613,14 @@ describe("reactor", () => {
     const rects: { x: number; y: number; w: number; h: number; style: string; alpha: number }[] = [];
     const texts: { s: string; x: number; y: number }[] = [];
     const clips: { x: number; y: number }[] = [];
+    const images: { img: unknown; x: number; y: number }[] = [];
     let cur = { x: 0, y: 0, r: 0, from: 0, to: 0 };
     const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
       get(t, prop) {
         if (prop === "globalAlpha") return t.globalAlpha;
         if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { cur = { x, y, r, from, to }; };
         if (prop === "stroke") return () => { arcs.push({ ...cur, style: String(t.strokeStyle) }); };
+        if (prop === "drawImage") return (img: unknown, x: number, y: number) => { images.push({ img, x, y }); };
         if (prop === "clip") return () => { clips.push({ x: cur.x, y: cur.y }); };
         if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { rects.push({ x, y, w, h, style: String(t.fillStyle), alpha: Number(t.globalAlpha) }); };
         if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x, y }); };
@@ -1588,7 +1629,7 @@ describe("reactor", () => {
         return () => undefined;
       },
     });
-    return { ctx, arcs, rects, texts, clips };
+    return { ctx, arcs, rects, texts, clips, images };
   }
   /** Draws a whole frame of these entities. */
   function frame(ents: Ents, time = 9000) {
@@ -1692,7 +1733,8 @@ describe("reactor", () => {
 
   it("stands on open floor before the first tiles arrive", () => {
     const c = frame({ round: ent("round", "round", { phase: "play", round: 1 }) });
-    const wallAt = (cx: number, cy: number) => c.rects.some((r) => r.style === "#2c3557" && r.x === cx * C && r.y === cy * C);
+    const at = (cx: number, cy: number) => c.images.find((m) => m.x === cx * C && m.y === cy * C)?.img;
+    const wallAt = (cx: number, cy: number) => at(cx, cy) !== at(1, 1) && at(cx, cy) !== at(1, 2); // the two floor tiles
     for (const dx of [-1, 0, 1]) expect(wallAt(REACTOR_CX + dx, REACTOR_CY)).toBe(false);
     expect(wallAt(REACTOR_CX - 3, REACTOR_CY)).toBe(true);
   });
@@ -1901,6 +1943,18 @@ describe("spilled bombs", () => {
     expect(late[0].alpha).toBeGreaterThan(0.6);
     expect(late[0].y).toBeLessThan(spills.find((t) => t.s === "SPILL +2")!.y);
     expect(texts(9902).some((t) => t.s.startsWith("SPILL"))).toBe(false);
+  });
+
+  it("shows at most two of them in one place when many players spill at once", () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    const spills = Object.fromEntries(ids.map((id, i) => [`s${id}`, { ...spill({ owner: id }, 260 + i * 20, 300), id: `s${id}` }]));
+    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(9940));
+    onSnapshot({ round: roundEnt() }, { round: roundEnt(), ...spills }, mockFx(9940));
+    const c = badgeCtx();
+    drawOverlay(c.ctx, mockFx(9940));
+    const ys = c.texts.filter((t) => t.s === "SPILL +1").map((t) => t.y);
+    expect(ys).toHaveLength(2);
+    expect(Math.abs(ys[0] - ys[1])).toBeGreaterThanOrEqual(28);
   });
 
   it("names a spill in the top row under the bomb, clear of the timer and the sink countdown", () => {
