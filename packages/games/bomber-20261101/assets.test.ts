@@ -434,8 +434,14 @@ describe("popups where a lot happens at once", () => {
     expect(shown([5010, 5010.2], 5010.3, 120)).toEqual(["+1 KO", "+2 KO"]);
   });
 
+  it("keeps one text per spot, the newest, also when both come at the same moment", () => {
+    expect(shown([5015, 5015], 5015.1)).toEqual(["+2 KO"]);
+    expect(shown([5016, 5016], 5016.1, 1.4 * config.cell)).toEqual(["+2 KO"]);
+    expect(shown([5017, 5017], 5017.1, 3 * config.cell)).toEqual(["+1 KO", "+2 KO"]);
+  });
+
   it("never stacks a crowd of popups into a tower", () => {
-    expect(shown(Array.from({ length: 15 }, () => 5020), 5020.1).length).toBeLessThanOrEqual(5);
+    expect(shown(Array.from({ length: 15 }, () => 5020), 5020.1)).toEqual(["+15 KO"]);
     expect(shown([5030], 5030.1)).toHaveLength(1);
   });
 });
@@ -704,12 +710,13 @@ describe("chain leader", () => {
     expect(badge(0)).toBeUndefined();
   });
 
-  it("pops up the leader bounty when bountySeq rises, clear of the KO popup", () => {
+  it("pops up the leader bounty when bountySeq rises, in place of the KO popup", () => {
+    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(3000)); // clears what earlier tests left
     const from = { bountySeq: 0, ko: 0, chainSeq: 0, score: 0 };
     const hit = change(from, { bountySeq: 1, ko: 1, chainSeq: 1, chain: 2, score: 6 }, 3000, "a");
     const bounty = find(hit.texts, "+5 LEADER KO! x2")!;
     expect(bounty).toBeDefined();
-    expect(find(hit.texts, "+1 KO")!.y - bounty.y).toBeGreaterThanOrEqual(24);
+    expect(find(hit.texts, "+1 KO")).toBeUndefined();
     expect(find(hit.texts, "2 chain")).toBeUndefined();
     expect(hit.sounds).toContain("powerup");
     const plain = change(from, { ...from, ko: 1, score: 1 }, 3010, "a");
@@ -769,15 +776,14 @@ describe("chain leader", () => {
     expect(marks({ a: false, b: true })).toEqual([0, 1]);
   });
 
-  it("pops up the stolen chain when stealSeq rises, clear of the other popups of that moment", () => {
+  it("pops up the stolen chain when stealSeq rises, in place of the other popups of that moment", () => {
+    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(3050)); // clears what earlier tests left
     const from = { stealSeq: 0, steal: 0, bountySeq: 0, ko: 0, score: 0 };
     const to = { stealSeq: 1, steal: 2, bountySeq: 1, ko: 1, score: 6, chain: 4 };
     const { texts } = change(from, to, 3050);
     const stolen = texts.find((t) => t.s === "+2 CHAIN STOLEN")!;
     expect(stolen.style).toBe(RED);
-    for (const other of ["+1 KO", "LEADER KO"]) {
-      expect(Math.abs(find(texts, other)!.y - stolen.y)).toBeGreaterThanOrEqual(24);
-    }
+    for (const other of ["+1 KO", "LEADER KO"]) expect(find(texts, other)).toBeUndefined();
   });
 
   it("pops up no stolen chain without a rise or across a round change", () => {
@@ -1220,7 +1226,8 @@ describe("knockout streak", () => {
     expect(streak).toMatchObject({ s: "BLAST +1", style: TEXT });
     // Below the player and its pips; the others start above the player and rise, so none ever crosses it.
     expect(streak.y).toBeGreaterThanOrEqual(pips({ koRange: 1 })[0].y + 8.5 + 12);
-    for (const other of ["+1 KO", "LEADER KO"]) expect(streak.y - hit.find(other)!.y).toBeGreaterThanOrEqual(24);
+    expect(streak.y - hit.find("LEADER KO")!.y).toBeGreaterThanOrEqual(24);
+    expect(streak.y - change(from, { ...to, bountySeq: 0 }, 6002).find("+1 KO")!.y).toBeGreaterThanOrEqual(24);
     expect(change(from, to, 6005, roundEnt(), 100, 1).find("BLAST +1")!.y).toBe(streak.y);
     expect(change(from, { ...from, ko: 2, koRange: 2, range: 4 }, 6010).all).toContain("BLAST +2");
     expect(change(from, from, 6020).all).not.toContain("BLAST");
@@ -1733,8 +1740,8 @@ describe("spilled bombs", () => {
     const victim = (id: string, deaths: number, x: number) => ent(id, "player", { deaths, killer: deaths ? "k" : "", dead: deaths > 0 }, x, 300);
     const bomb = (id: string, owner: string, x: number) => ({ ...spill({ owner }, x, 300), id });
     onSnapshot(
-      { round: roundEnt(), a: victim("a", 0, 300), b: victim("b", 0, 340) },
-      { round: roundEnt(), a: victim("a", 1, 300), b: victim("b", 1, 340), s1: bomb("s1", "a", 300), s2: bomb("s2", "a", 260), s3: bomb("s3", "b", 340) },
+      { round: roundEnt(), a: victim("a", 0, 300), b: victim("b", 0, 380) },
+      { round: roundEnt(), a: victim("a", 1, 300), b: victim("b", 1, 380), s1: bomb("s1", "a", 300), s2: bomb("s2", "a", 260), s3: bomb("s3", "b", 380) },
       mockFx(9900),
     );
     const texts = (time: number) => {
@@ -1756,16 +1763,26 @@ describe("spilled bombs", () => {
     expect(texts(9902).some((t) => t.s.startsWith("SPILL"))).toBe(false);
   });
 
-  it("shows at most two of them in one place when many players spill at once", () => {
+  it("shows only the newest of them on one spot", () => {
+    const fall = (id: string, x: number, time: number) => onSnapshot({ round: roundEnt() }, { round: roundEnt(), [id]: { ...spill({ owner: id }, x, 300), id } }, mockFx(time));
+    onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(9930));
+    fall("a", 300, 9930);
+    fall("b", 340, 9930.1);
+    const c = badgeCtx();
+    drawOverlay(c.ctx, mockFx(9930.1));
+    expect(c.texts.filter((t) => t.s === "SPILL +1").map((t) => t.style)).toEqual([playerColor("b")]);
+  });
+
+  it("keeps the texts of neighbouring spills apart when many players spill at once", () => {
     const ids = ["a", "b", "c", "d", "e"];
-    const spills = Object.fromEntries(ids.map((id, i) => [`s${id}`, { ...spill({ owner: id }, 260 + i * 20, 300), id: `s${id}` }]));
+    const spills = Object.fromEntries(ids.map((id, i) => [`s${id}`, { ...spill({ owner: id }, 180 + i * 80, 300), id: `s${id}` }]));
     onSnapshot({ round: ent("round", "round", { phase: "results", round: 1 }) }, { round: roundEnt() }, mockFx(9940));
     onSnapshot({ round: roundEnt() }, { round: roundEnt(), ...spills }, mockFx(9940));
     const c = badgeCtx();
     drawOverlay(c.ctx, mockFx(9940));
-    const ys = c.texts.filter((t) => t.s === "SPILL +1").map((t) => t.y);
-    expect(ys).toHaveLength(2);
-    expect(Math.abs(ys[0] - ys[1])).toBeGreaterThanOrEqual(28);
+    const shown = c.texts.filter((t) => t.s === "SPILL +1").sort((a, b) => a.x - b.x);
+    expect(shown.map((t) => t.x)).toEqual(ids.map((_, i) => 180 + i * 80));
+    for (let i = 1; i < shown.length; i++) expect(Math.abs(shown[i].y - shown[i - 1].y)).toBeGreaterThanOrEqual(28);
   });
 
   it("names a spill in the top row under the bomb, clear of the timer and the sink countdown", () => {

@@ -1535,20 +1535,25 @@ export function nameStyle(e: Entity, _name: string, _fx: Fx): NameStyle {
 
 // --- snapshot effects ------------------------------------------------------------------------------------
 
+const POPUP_SPOT = 1.5 * C; // one floating text per layer within this distance
+const sameSpot = (p: Popup, x: number, y: number, layer?: Layer): boolean => p.layer === layer && Math.hypot(p.x - x, p.y - y) <= POPUP_SPOT;
+
+/** A new text replaces the older ones of its layer around the same spot. */
 function popup(x: number, y: number, text: string, color: string, fx: Fx, life = 1.4, size?: number, outline?: boolean, layer?: Layer): void {
+  for (let i = popups.length - 1; i >= 0; i--) if (sameSpot(popups[i], x, y, layer)) popups.splice(i, 1);
   popups.push({ x, y, text, color, t0: fx.time, life, size, outline, layer });
   if (popups.length > 40) popups.shift();
 }
 
-/** "SPILL +N" over a knocked-out player whose `bombs` just fell; higher up when another one is already there. */
+/** "SPILL +N" over a knocked-out player whose `bombs` just fell; higher up when another one is close by (one on the same spot is replaced). */
 function spillPopup(victim: Entity | undefined, bombs: readonly Entity[], color: string, fx: Fx): void {
   const at = victim ?? bombs[0];
   const x = centre(Math.floor(at.x / C)), y = centre(Math.floor(at.y / C)) - 48;
-  const near = popups.filter((p) => p.layer === "spill" && fx.time - p.t0 < 1 && Math.abs(p.x - x) < 4 * C && Math.abs(p.y - y) < C);
-  // Two at a time in one place: a third takes over from the oldest instead of growing a tower of texts.
-  let lift = SPILL_TEXT_LIFT + 32 * near.length;
-  if (near.length >= 2) {
-    lift = near[0].lift ?? lift;
+  const near = popups.filter((p) => p.layer === "spill" && !sameSpot(p, x, y, "spill") && fx.time - p.t0 < 1 && Math.abs(p.x - x) < 4 * C && Math.abs(p.y - y) < C);
+  // Two heights for neighbours: when both are taken, the new text takes over from the oldest instead of growing a tower.
+  let lift = [SPILL_TEXT_LIFT, SPILL_TEXT_LIFT + 32].find((l) => !near.some((p) => p.lift === l));
+  if (lift === undefined) {
+    lift = near[0].lift;
     popups.splice(popups.indexOf(near[0]), 1);
   }
   popup(x, y, `SPILL +${bombs.length}`, color, fx, 1.8, 28, true, "spill");
@@ -1688,11 +1693,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         // Only the collector is boosted; a round reset clears the pickup and every boost.
         if (num(dataOf(p).boost, 0) <= 0) continue;
         fx.particles.emit({ x: e.x, y: e.y, count: 26, color: SPEED_COLOR, speed: 200, life: 0.6, size: 4, drag: 3 });
-        if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "SPEED +30%", SPEED_COLOR, fx, 1.4, 18, true); }
+        if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 30, "SPEED +30%", SPEED_COLOR, fx, 1.4, 18, true); }
         break;
       }
       fx.particles.emit({ x: e.x, y: e.y, count: 16, color: "#ffcf5a", speed: 120, life: 0.5, size: 3, drag: 3 });
-      if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 16, "BLAST +1", "#ffcf5a", fx); }
+      if (p.id === fx.me) { fx.sfx.play("pickup"); popup(e.x, e.y - 30, "BLAST +1", "#ffcf5a", fx); }
       break;
     }
   }
@@ -1720,7 +1725,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       if (killer) {
         popup(p.x, p.y - (splash ? 66 : 48), `+1 ${fx.names?.[killer] ?? "player"}`, playerColor(killer), fx, 1.5, 22, true);
       } else {
-        popup(p.x, p.y - 18, "KO!", "#ff6b6b", fx);
+        popup(p.x, p.y - 30, "KO!", "#ff6b6b", fx);
       }
       const killerEnt = killer ? next[killer] : undefined;
       if (killer && killerEnt && num(dataOf(killerEnt).chain, 0) >= 2) {
@@ -1758,14 +1763,14 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       chainBadge(num(b.chainCx, -1), num(b.chainCy, -1), num(b.chain, 0), fx);
     }
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
-    // Above the "+N KO" popup of the same moment; both rise at the same speed.
+    // The bounty takes the place of the "+N KO" popup of the same moment, and a stolen chain that of the bounty.
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
       popup(p.x, p.y - 84, `+${config.leaderBountyPoints} LEADER KO! x${config.leaderHuntFactor}`, LEADER_COLOR, fx, 2, 24, true);
       fx.particles.emit({ x: p.x, y: p.y, count: 30, color: LEADER_COLOR, speed: 220, life: 0.8, size: 4, drag: 2 });
       if (mine) fx.sfx.play("powerup");
     }
     if (pr.round === nr.round && num(b.stealSeq, 0) > num(a.stealSeq, 0)) {
-      popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true); // on top of the bounty
+      popup(p.x, p.y - 110, `+${num(b.steal, 1)} CHAIN STOLEN`, LEADER_COLOR, fx, 2, 22, true);
     }
     if (num(b.revengeSeq, 0) > num(a.revengeSeq, 0)) {
       // Under the bomb's tile: the popups of the knockout a moment ago are still rising above it.
