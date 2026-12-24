@@ -6,5 +6,40 @@
     "A 32px chain badge in the HUD, off the arena, shows the chain count, a draining ring and the seconds left; players see their own chain, spectators the chain leader's",
     "On the field the chain leader's red ring visibly drains with the time left, and the scoreboard marks show the same for every player with a chain, without any new text on the field"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "15 seconds (225 ticks) after a player's last knockout their chain is halved, odd counts rounded down (5 becomes 2, 1 becomes 0), and it halves again every further 15 seconds without a knockout; every credited knockout restarts the 15 seconds (test)",
+          "met": true,
+          "evidence": "rules.ts tickChains/knockOut; passing rules.test.ts 'halves exactly chainHalveTicks ticks after the knockout', 'goes 5, 2, 1, 0, one countdown each', 'a knockout restarts the countdown, whichever chain it comes with'"
+        },
+        {
+          "text": "When halving leaves another player with the longest chain, the lead and its red ring pass to that player in the same tick; a chain halved to 0 never holds the lead (test)",
+          "met": true,
+          "evidence": "passing rules.test.ts 'the lead passes in the tick the leader's chain falls below a rival's; at 0 nobody leads'; the red ring is drawn from data.lead"
+        },
+        {
+          "text": "A 32px chain badge in the HUD, off the arena, shows the chain count, a draining ring and the seconds left; players see their own chain, spectators the chain leader's",
+          "met": true,
+          "evidence": "after/shot-2: badge under the scoreboard, 'bot4 chain, 1 → 0 in 14s'; after/shot-3: 'bot10 chain, 3 → 1 in 14s'; absent in the before shots. Own chain for players: passing assets.test.ts 'says the local player's count', 32 px: 'is a dark disc 32 px across'"
+        },
+        {
+          "text": "On the field the chain leader's red ring visibly drains with the time left, and the scoreboard marks show the same for every player with a chain, without any new text on the field",
+          "met": true,
+          "evidence": "after/shot-2: gap at the top of bot4's red ring (closed in before/shot-2), growing in the video from 2:55 to 2:51; draining pale mark on bot11 in after/shot-2 and on bot2 in after/shot-3; no new field text"
+        }
+      ],
+      "findings": [
+        "older: the chain lead only makes its holder a 5-point target and gives them nothing (rules.ts knockOut), so letting the chain decay can be the safer choice; a reward for holding the lead in rules.ts would give leaders a reason to fight the countdown",
+        "older: names overlap where players or revenge bombs share cells (bot7/bot8 and bot6/bot10/bot11 in shot-3, before and after alike): player names styled by nameStyle in assets.ts"
+      ],
+      "packagesTree": "91f3f774f6115d0e443a89a261c3155f2c9f062a+e646035b3e373c36182511726df86abfc3453bf1",
+      "at": "2026-12-24T15:35:22.034Z"
+    }
+  ]
 }
