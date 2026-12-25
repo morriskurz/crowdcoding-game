@@ -54,5 +54,16 @@
         "minutes": 5.9
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: larger green on the bar and a green ring for every recharge refund",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 12,
+    "done": false
   }
 ]
