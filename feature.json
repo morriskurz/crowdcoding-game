@@ -1,9 +1,9 @@
 {
-  "id": "68",
-  "spec": "All players can instantly blow their live bomb by spending 6 of 20 recharge segments; chain credit is unchanged.",
+  "id": "69",
+  "spec": "Show bomb recharge as one 20s bar with whole-second ticks and a single '12s' label, removing percent and per-segment numbers; simplifies the 20-segment recharge bar and walk-to-reload for all players.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/68-bomber-20261101",
+  "branch": "f/69-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-25T02:59:55.318Z"
+  "updatedAt": "2026-12-25T03:45:14.723Z"
 }
