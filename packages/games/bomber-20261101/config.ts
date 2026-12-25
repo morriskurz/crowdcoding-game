@@ -130,6 +130,12 @@ export const config = {
   warpCooldownTicks: 23, // 1.5 s rounded up, per player, counted from coming out
   warpTilePx: 32, // side in arena px of the tile; a player whose middle is on it has stepped on it
 
+  // Conveyor tiles (arrow tiles that carry players and bombs along)
+  conveyorCount: 6, // tiles per round, on new cells with new arrows every round
+  conveyorCore: 2, // how many of those lie on the core island, which never sinks
+  conveyorTileTicks: 7.5, // 0.5 s: time a conveyor takes to carry a player or bomb one whole cell (so cell / conveyorTileTicks px per tick; slightly faster than moveSpeed on purpose: nobody walks against it without a speed boost)
+  conveyorTilePx: 32, // side in arena px of the drawn tile
+
   // Round loop
   roundSeconds: 180,
   resultsSeconds: 5,
