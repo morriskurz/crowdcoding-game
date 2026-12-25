@@ -1,9 +1,9 @@
 {
-  "id": "69",
-  "spec": "Show bomb recharge as one 20s bar with whole-second ticks and a single '12s' label, removing percent and per-segment numbers; simplifies the 20-segment recharge bar and walk-to-reload for all players.",
+  "id": "70",
+  "spec": "Each enemy your blast knocks out refunds 5s of bomb recharge, or 8s if that knockout extends a chain, so aggression shortens the 20s bomb recharge wait.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/69-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-25T03:45:14.723Z"
+  "branch": "f/70-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-25T04:15:02.277Z"
 }

@@ -1,95 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "assets: one plain recharge bar with whole-second marks and a single seconds label",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 18,
-    "actualMin": 6.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 6.7
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "assets: footprints light up on the floor, no more flights into the bar",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 12,
-    "actualMin": 3.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 3.7
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "config: remote trigger price as whole ticks (1 s)",
+    "title": "config: knockout refund 5 s, chained 8 s, saved up to one recharge",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 2,
-    "actualMin": 1.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.5
-      }
-    ]
+    "estMin": 3,
+    "done": false
   },
   {
-    "id": "t4",
-    "title": "rules: a remote trigger costs exactly 1 s more recharge + tests",
+    "id": "t2",
+    "title": "rules: knockouts refund recharge time and save the rest for the next one + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 6,
-    "actualMin": 1.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.4
-      }
-    ]
+    "estMin": 15,
+    "done": false
   },
   {
-    "id": "t5",
-    "title": "config: drop the 20-segment numbers",
+    "id": "t3",
+    "title": "assets: saved recharge time as a green part of the bomb bar + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/config.ts"
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 2,
-    "actualMin": 1.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.4
-      }
-    ]
+    "estMin": 15,
+    "done": false
   }
 ]
