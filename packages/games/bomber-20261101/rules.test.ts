@@ -1463,6 +1463,11 @@ describe("bots walk their recharge shorter", () => {
       for (const id of ids) joinPlayer(w, rules, id, id);
       while (rd(w).phase === "play") {
         const danger = dangerCells(w, rd(w));
+        // From 10 s before the collapse on, all land that is going to fall is danger to bots: they leave it for the core.
+        const { sunk, sinkIn } = rd(w);
+        if (sunk < config.sinkMaxRings && (sunk > 0 || sinkIn <= 10 * config.tickHz)) {
+          for (let i = 0; i < rd(w).tiles.length; i++) if (ringOf(i % config.cols, Math.floor(i / config.cols)) <= config.sinkMaxRings) danger.add(i);
+        }
         const laid = new Set(bodies<BombData>(w, "bomb").map((b) => idx(b.data.cx, b.data.cy)));
         const safe = (i: number) => rd(w).tiles[i] === "." && !laid.has(i) && !danger.has(i);
         const free = ids.filter((id) => {
@@ -2636,7 +2641,8 @@ describe("longer blasts late in a round", () => {
 });
 
 describe("sinking rings", () => {
-  const { sinkEveryTicks, sinkWarnTicks, sinkMaxRings }: Record<string, number> = config;
+  const { sinkStepTicks, sinkWarnTicks, sinkMaxRings }: Record<string, number> = config;
+  const START = config.sinkStartSeconds * config.tickHz;
   /** The rings that are all water, and a check that no other ring has any. */
   function sunkRings(w: World): number[] {
     const water = new Map<number, Set<boolean>>();
@@ -2648,12 +2654,12 @@ describe("sinking rings", () => {
     return [...water].filter(([, kinds]) => kinds.has(true)).map(([ring]) => ring);
   }
 
-  it("the border and ring 1 sink after sinkEveryTicks and stay water until the next round", () => {
+  it("the border and ring 1 sink 60 s into the round and stay water until the next round", () => {
     const w = createWorld(3); // real arena: bricks and pillars sink too
     rules.init!(w);
     const ring2 = () => [...rd(w).tiles].filter((_, i) => ringOf(i % config.cols, Math.floor(i / config.cols)) >= 2).join("");
     const before = ring2();
-    tick(w, {}, sinkEveryTicks - 1);
+    tick(w, {}, START - 1);
     expect([rd(w).sunk, sunkRings(w)]).toEqual([0, []]);
     tick(w);
     expect([rd(w).sunk, sunkRings(w)]).toEqual([1, [0, 1]]);
@@ -2665,7 +2671,91 @@ describe("sinking rings", () => {
     expect(sunkRings(w)).toEqual([0, 1]);
     tick(w);
     expect(rd(w).round).toBe(2);
-    expect([rd(w).sunk, rd(w).sinkIn, sunkRings(w)]).toEqual([0, sinkEveryTicks, []]);
+    expect([rd(w).sunk, rd(w).sinkIn, sunkRings(w)]).toEqual([0, START, []]);
+    tick(w, {}, START - 1);
+    expect([rd(w).sunk, sunkRings(w)]).toEqual([0, []]);
+    tick(w);
+    expect([rd(w).sunk, sunkRings(w)]).toEqual([1, [0, 1]]);
+  });
+
+  it("the edge collapses in one go: rings fall at exactly 60, 64 and 68 s, and nothing more after", () => {
+    const w = arena({});
+    noCraters(w);
+    const falls: Array<[number, number]> = [];
+    for (let t = 1; rd(w).phase === "play"; t++) {
+      const before = rd(w).sunk;
+      tick(w);
+      if (rd(w).sunk !== before) falls.push([t, rd(w).sunk]);
+    }
+    expect(falls).toEqual([[60 * 15, 1], [64 * 15, 2], [68 * 15, 3]]);
+    expect(sunkRings(w)).toEqual([0, 1, 2, 3]);
+  });
+
+  describe("placing during the collapse", () => {
+    const CORE = config.sinkMaxRings + 1;
+    const ringUnder = (w: World, id: string) => ringOf(cellOf(pl(w, id).x), cellOf(pl(w, id).y));
+    /** From the first warning to the last tick before the last ring falls. */
+    const moments: Array<[number, number]> = [[0, sinkWarnTicks], [0, 1], [1, sinkStepTicks], [1, 10], [2, sinkStepTicks], [2, 1]];
+    /** An arena at such a moment, with the rings that are gone by then under water. */
+    function at([sunk, sinkIn]: [number, number], seed = 7): World {
+      const w = arena({}, seed);
+      Object.assign(rd(w), { sunk, sinkIn });
+      if (sunk) rd(w).tiles = [...rd(w).tiles].map((t, i) => (ringOf(i % config.cols, Math.floor(i / config.cols)) <= sunk ? WATER : t)).join("");
+      return w;
+    }
+    /** Bricks on all floor of the core. */
+    function closeCore(w: World): void {
+      rd(w).tiles = [...rd(w).tiles].map((t, i) => (t === "." && ringOf(i % config.cols, Math.floor(i / config.cols)) >= CORE ? "b" : t)).join("");
+    }
+
+    it("joins, respawns and speed pickups land on the core", () => {
+      for (const moment of moments) for (let seed = 1; seed <= 15; seed++) {
+        const w = at(moment, seed);
+        joinPlayer(w, rules, "a", "a");
+        expect({ moment, ring: Math.min(CORE, ringUnder(w, "a")) }).toEqual({ moment, ring: CORE });
+        if (moment[1] === 1) continue; // the tick below would end the moment
+        Object.assign(pl(w, "a").data, { dead: true, respawn: 1 });
+        rd(w).speedIn = 1;
+        tick(w);
+        expect(pl(w, "a").data.dead).toBe(false);
+        expect(ringUnder(w, "a")).toBeGreaterThanOrEqual(CORE);
+        const [k] = bodies<PickupData>(w, "pickup");
+        expect(ringOf(k.data.cx, k.data.cy)).toBeGreaterThanOrEqual(CORE);
+      }
+    });
+
+    it("a core cell in a bomb's reach still comes before land that is going to fall", () => {
+      const w = at([1, 30]);
+      closeCore(w);
+      setTile(w, 5, 5, ".");
+      setTile(w, 5, 6, ".");
+      spawn<BombData>(w, { kind: "bomb", x: centre(5), y: centre(6), r: 10, data: { owner: "z", rootOwner: "z", fuse: 40, fuseMax: 45, range: 2, type: "normal", cx: 5, cy: 6 } });
+      for (let i = 0; i < 40; i++) expect(freeCell(w, rd(w))).toEqual([5, 5]);
+    });
+
+    it("without free floor on the core the ring that falls last comes next, and the one that falls next only when there is no other", () => {
+      const w = at([0, 30]);
+      closeCore(w);
+      for (let i = 0; i < 40; i++) expect(ringOf(...freeCell(w, rd(w)))).toBe(3);
+      rd(w).tiles = rd(w).tiles.replace(/\./g, "#");
+      setTile(w, 1, 5, ".");
+      setTile(w, 2, 5, ".");
+      for (let i = 0; i < 40; i++) expect(freeCell(w, rd(w))).toEqual([2, 5]);
+      setTile(w, 2, 5, "#");
+      rd(w).speedIn = 1;
+      tick(w);
+      expect(bodies(w, "pickup")).toEqual([]); // no bait on the ring that falls next
+      expect(freeCell(w, rd(w))).toEqual([1, 5]);
+    });
+
+    it("before the first warning and after the last ring everything is as ever", () => {
+      const early = at([0, sinkWarnTicks + 1]);
+      const rings = new Set(Array.from({ length: 200 }, () => ringOf(...freeCell(early, rd(early)))));
+      expect([...rings].sort()).toEqual([1, 2, 3, 4, 5, 6]);
+      const late = at([3, 0]);
+      const cells = new Set(Array.from({ length: 300 }, () => freeCell(late, rd(late)).join()));
+      expect(cells.size).toBe([...rd(late).tiles].filter((t) => t === ".").length - 1); // all but the reactor's
+    });
   });
 
   it("drowns players on the ring, even protected ones, and nobody scores", () => {
@@ -2708,7 +2798,7 @@ describe("sinking rings", () => {
   it("warns for the last sinkWarnTicks before each sink, and the warned ring is danger", () => {
     const w = arena({});
     for (let ring = 1; ring <= sinkMaxRings; ring++) {
-      for (let left: number = sinkEveryTicks; left > 0; left--) {
+      for (let left: number = ring === 1 ? START : sinkStepTicks; left > 0; left--) {
         expect({ left, ring: warnedRing(rd(w)) }).toEqual({ left, ring: left <= sinkWarnTicks ? ring : -1 });
         if (left === sinkWarnTicks + 1) expect(dangerCells(w, rd(w)).size).toBe(0);
         if (left === sinkWarnTicks) {
@@ -2766,6 +2856,76 @@ describe("sinking rings", () => {
       }
       expect({ cx, cy, turns, deaths: pl(w, "bot").data.deaths }).toEqual({ cx, cy, turns: 1, deaths: 0 });
     }
+  });
+
+  describe("bots and the collapse", () => {
+    const onCore = (w: World, id: string) => ringOf(cellOf(pl(w, id).x), cellOf(pl(w, id).y)) > sinkMaxRings;
+    /** Runs a lone bot from 10 s before the first ring falls, when bots set off, until after the last one; returns how often it turned round on the spot. */
+    function collapse(w: World, each: (sinkIn: number) => void = () => {}): number {
+      rd(w).sinkIn = 10 * config.tickHz;
+      let turns = 0, vx = 0, vy = 0;
+      while (rd(w).sunk < sinkMaxRings) {
+        tick(w, { bot: rules.bot!(w, "bot", 1) });
+        const p = pl(w, "bot");
+        if (vx * p.vx < 0 || vy * p.vy < 0) turns++;
+        [vx, vy] = [p.vx, p.vy];
+        each(rd(w).sunk ? 0 : rd(w).sinkIn);
+      }
+      return turns;
+    }
+
+    it("out on ring 1 or 2 of an open arena they are on the core before the first ring falls, and stay there", () => {
+      for (const [cx, cy] of [[1, 1], [13, 11], [1, 7], [7, 1], [2, 5], [12, 3], [5, 10]] as [number, number][]) {
+        const w = arena({ bot: [cx, cy] });
+        const off: number[] = [];
+        collapse(w, (left) => { if (left <= sinkWarnTicks && !onCore(w, "bot")) off.push(left); });
+        expect({ cx, cy, off, deaths: pl(w, "bot").data.deaths }).toEqual({ cx, cy, off: [], deaths: 0 });
+      }
+    });
+
+    it("bomb their way in through bricks", () => {
+      for (const [cx, cy] of [[1, 5], [13, 7]] as [number, number][]) {
+        const w = arena({ bot: [cx, cy] });
+        // A wall of bricks round the core and the ring beside it: no way in without a bomb.
+        rd(w).tiles = [...rd(w).tiles].map((t, i) => (t === "." && ringOf(i % config.cols, Math.floor(i / config.cols)) === 3 ? "b" : t)).join("");
+        const turns = collapse(w);
+        expect({ cx, cy, core: onCore(w, "bot"), deaths: pl(w, "bot").data.deaths }).toEqual({ cx, cy, core: true, deaths: 0 });
+        expect(turns).toBeLessThan(8);
+      }
+    });
+
+    it("time their way between the blasts, instead of running to the cell that burns last", () => {
+      const w = arena({ bot: [3, 7] });
+      pl(w, "bot").data.home = -1;
+      delete w.entities[REACTOR_ID];
+      // Right: (4,7), and (5,7) behind it, which burns first and is safe after that. Up and round: (4,5), a dead end that burns last.
+      const lane = [[3, 7], [4, 7], [4, 8], [5, 7], [5, 6], [3, 6], [3, 5], [4, 5], [4, 4]].map(([x, y]) => idx(x, y));
+      Object.assign(rd(w), { sunk: 2, sinkIn: 34, tiles: [...rd(w).tiles].map((_, i) => (lane.includes(i) ? "." : "#")).join("") });
+      for (const [cx, cy, fuse] of [[5, 6, 8], [4, 8, 50], [4, 4, 60]]) {
+        spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 10, data: { owner: "z", rootOwner: "z", fuse, fuseMax: 60, range: 1, type: "normal", cx, cy } });
+      }
+      for (let t = 0; t < 70; t++) tick(w, { bot: rules.bot!(w, "bot", 1) });
+      expect([rd(w).sunk, pl(w, "bot").data.deaths, onCore(w, "bot")]).toEqual([3, 0, true]);
+    });
+
+    it("a crowd of 12 mostly makes it: few drown in the collapse", () => {
+      let drowned = 0, living = 0;
+      for (let seed = 1; seed <= 6; seed++) {
+        const w = createWorld(seed * 101);
+        rules.init!(w);
+        const ids = Array.from({ length: 12 }, (_, i) => `bot:${i + 1}`);
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        while (rd(w).sunk < sinkMaxRings) {
+          const { sunk, sinkIn } = rd(w);
+          const alive = ids.filter((id) => !pl(w, id).data.dead);
+          if (sunk === 0 && sinkIn === 1) living += alive.length;
+          runTick(w, rules, Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)])));
+          if (rd(w).sunk > sunk) drowned += alive.filter((id) => pl(w, id).data.drowned).length;
+        }
+      }
+      expect(living).toBeGreaterThan(36);
+      expect(drowned / living).toBeLessThan(0.15);
+    });
   });
 });
 
