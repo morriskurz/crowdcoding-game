@@ -45,9 +45,10 @@ function pickName(): string {
 
 // The first-minute bar: what this is, who you are, where the stream is. Not in the stream overlay's
 // embed (it is framed), not for recorders (?bare=1 or a webdriver browser): the clips stay clean.
+// A game directory that frames the page uses ?embed=1, so its visitors still find the stream.
 function showIntro(): boolean {
   const bar = document.getElementById("intro");
-  if (!bar || window.top !== window || q.get("bare") === "1" || navigator.webdriver) return false;
+  if (!bar || (window.top !== window && q.get("embed") !== "1") || q.get("bare") === "1" || navigator.webdriver) return false;
   bar.hidden = false;
   document.body.classList.add("with-intro");
   const me = document.getElementById("intro-me")!;
