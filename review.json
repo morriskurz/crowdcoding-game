@@ -6,5 +6,41 @@
     "The walking cut is capped at 10 s in one recharge cycle, however long that recharge is (checked by a test, as today's 4 s recharge ends before the cap)",
     "A recharging player who walks leaves footprints that build up over 4 tiles and, on the 4th, visibly jump into the bomb icon above their head; no new text on the field"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": false,
+      "criteria": [
+        {
+          "text": "Every 4 tiles (160 px) of actual walking during a recharge takes 1 s (15 ticks) off it: a constantly walking player has the bomb back after about 3 s, one standing still after the usual 4 s",
+          "met": true,
+          "evidence": "rules.ts creditWalk; rules.test.ts 'the 4th tile takes 15 ticks (1 s) off, so the slot is full after 45 ticks instead of 60' covers walker (45) and still player (60). Holds for a recharge that no crate shortened; see finding 1."
+        },
+        {
+          "text": "Pushing against a wall, being shoved, drifting as a ghost or walking with a full slot cuts nothing, and progress starts at 0 with every recharge",
+          "met": true,
+          "evidence": "rules.test.ts 'walking' block: wall/brick/bomb push, shove, ghost drift, full slot, and a new recharge starting at 0; all pass."
+        },
+        {
+          "text": "The walking cut is capped at 10 s in one recharge cycle, however long that recharge is (checked by a test, as today's 4 s recharge ends before the cap)",
+          "met": true,
+          "evidence": "rules.test.ts 'takes at most 150 ticks (10 s) off one recharge, then counts no further' passes."
+        },
+        {
+          "text": "A recharging player who walks leaves footprints that build up over 4 tiles and, on the 4th, visibly jump into the bomb icon above their head; no new text on the field",
+          "met": true,
+          "evidence": "Prints: after/shot-3 (bot2, top right) and after/video.mp4 around 9 s (bot4). The jump is NOT in the 12 s preview; seen in a separate 32 s after recording of the same scenario, about 24 s (bot7) and 26 s (bot8): white prints fly up to the icon. No new text. assets.test.ts 'light up on the 4th tile a"
+        }
+      ],
+      "findings": [
+        "Walking pays nothing after a bomb that broke a crate, the usual opening bomb: crateCutTicks leaves about 30 of 60 ticks, but 4 tiles take 32 ticks at normal speed, so the slot fills first and the prints just fade (after/video.mp4 about 9-10.5 s, bot4 and bot2). In 6 simulated 3-minute bot rounds only 2 of 96 recharges with a crate got a walking cut. Fix in rules.ts creditWalk: pay the cut out per ",
+        "The 12 s before/after clip never shows the payoff, only a few prints of about 11 px beside two players, so a phone viewer cannot tell what changed; in a longer recording the first jump I saw came at about 24 s. With the per-tile payout, in assets.ts (trackSteps, launchPrints) let each pair of prints jump to the icon and the arc step forward as its tile is paid, then check that the clip shows it.",
+        "older: player names overlap each other when players stand close (bot10/bot11 in before and after shot-2)."
+      ],
+      "packagesTree": "2e7e1f5d6e82419052f8b0f1ff3f4695a2549ac8+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-25T00:28:22.530Z"
+    }
+  ]
 }
