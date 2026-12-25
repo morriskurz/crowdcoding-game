@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, ease, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { blastCovers, CRATER, HEAVY_BOMB, PILLAR, POTATO_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, type BlastData, type RoundData } from "./rules.js";
+import { blastCovers, CRATER, HEAVY_BOMB, PILLAR, POTATO_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, beltExit, type Belt, type BlastData, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -183,6 +183,13 @@ const WARP_SPARKS = 15;
 const WARP_SPARK = "#7a5cff"; // lighter: a dot of the tile's own colour is lost on the floor
 const WARP_SHIFT_SECS = 0.35; // the pair unfolds on its new cells, and folds up on the old ones
 const WARP_SOUND_GAP = 0.5; // s between two whooshes of others
+const BELT_COLOR = "#fff01f"; // conveyor tiles: safety yellow chevrons on dark steel
+const BELT_STEEL = "#171c26";
+const BELT_EDGE = "#07090d";
+const BELT_RAIL = "#a9b6c9"; // the rails on both sides of the way
+const BELT_RAIL_W = 4; // px
+const BELT_PITCH = config.conveyorTilePx / 2; // px from one chevron to the next: two of them on a tile
+const BELT_SCROLL = C * 1.2; // px/s: a bit over half as fast as it carries. At full speed 5 chevrons a second pass, which flickers
 const SWAP_COLOR = "#ff2e9f"; // swap token: magenta, for its coin, the arcs of a swap and the event text
 const SWAP_DARK = "#2a0219";
 const SWAP_R = 18; // px: the coin is almost as wide as its cell
@@ -258,7 +265,7 @@ const slides = new Map<string, Slide>(); // by the id of whoever was shoved
 const lunges = new Map<string, { dx: number; dy: number; data: unknown; at: number; t0: number }>(); // by the id of the shover
 /** A hot potato as it is drawn, told by its own data alone: so a roll starts in the frame that shows the shove. x, y: where it was last
  *  drawn. from, to, t0: its last roll. fuseAt: when (fx.time) it was first drawn with this fuse. seen: when it was last drawn. */
-interface Potato { x: number; y: number; turn: number; shoves: number; from: Point & { turn: number }; to: Point; t0: number; born: number; fuse: number; fuseAt: number; seen: number; puffs: Array<Point & { t: number; r: number; color: string }> }
+interface Potato { x: number; y: number; turn: number; shoves: number; from: Point & { turn: number }; to: Point; shovedAt: number; t0: number; born: number; fuse: number; fuseAt: number; seen: number; puffs: Array<Point & { t: number; r: number; color: string }> }
 const potatoes = new Map<string, Potato>(); // by bomb id
 const POTATO_FORGET_SECS = 0.5; // one not drawn for this long starts anew, at rest
 let chevronMark: Entity | null = null; // the local player as drawn this frame, if they are on the field; the overlay draws their chevrons under the bars
@@ -1223,6 +1230,96 @@ function drawWarps(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.globalAlpha = 1;
 }
 
+// --- conveyor tiles --------------------------------------------------------------------------------------
+
+/** The conveyor tiles of a round; none in one without them. */
+function beltsOf(round: Entity | undefined): Belt[] {
+  const list = dataOf(round).belts;
+  return Array.isArray(list) ? (list as Belt[]) : [];
+}
+
+let beltSprites: { strip: Sprite; frame: Sprite } | null = null;
+/** Both for a tile that carries to the right: its chevrons on steel, one pitch longer than the tile, and the frame with the rails over them. */
+function beltArt(): NonNullable<typeof beltSprites> {
+  if (beltSprites) return beltSprites;
+  const side = config.conveyorTilePx, m = side / 2;
+  const make = (w: number, draw: (g: CanvasRenderingContext2D) => void) => makeSprite(w * SPRITE, side * SPRITE, (g) => { g.scale(SPRITE, SPRITE); draw(g as CanvasRenderingContext2D); });
+  const strip = make(side + BELT_PITCH, (g) => {
+    g.fillStyle = BELT_STEEL;
+    g.fillRect(0, 0, side + BELT_PITCH, side);
+    g.fillStyle = BELT_COLOR;
+    const half = m - BELT_RAIL_W - 2.5, back = 7.5; // px: from the tip to an arm's end, sideways and backwards
+    for (let x = -BELT_PITCH; x <= side + BELT_PITCH; x += BELT_PITCH) {
+      g.beginPath();
+      for (const [px, py] of [[0, -half], [back, -half], [2 * back, 0], [back, half], [0, half], [back, 0]]) g.lineTo(x + px, m + py);
+      g.closePath();
+      g.fill();
+    }
+  });
+  const frame = make(side, (g) => {
+    g.fillStyle = BELT_EDGE;
+    for (const x of [0, side - 1.5]) g.fillRect(x, 0, 1.5, side);
+    for (const y of [0, side - BELT_RAIL_W - 1]) g.fillRect(0, y, side, BELT_RAIL_W + 1);
+    g.fillStyle = BELT_RAIL;
+    for (const y of [1, side - BELT_RAIL_W]) g.fillRect(0, y, side, BELT_RAIL_W - 1);
+  });
+  beltSprites = { strip, frame };
+  return beltSprites;
+}
+
+const beltCracks = new Map<number, { stage: number; img: Sprite }>(); // by cell; made again only when its look changes
+
+/** The cracks of the breaking tile under a conveyor tile, which run on across it. */
+function beltCrack(cx: number, cy: number, stage: number): Sprite {
+  const i = cy * COLS + cx;
+  let c = beltCracks.get(i);
+  if (!c || c.stage !== stage) {
+    beltCracks.set(i, (c = { stage, img: sprite((g) => {
+      const side = config.conveyorTilePx;
+      g.beginPath();
+      g.rect((C - side) / 2, (C - side) / 2, side, side);
+      g.clip();
+      g.beginPath();
+      crackCell(g, cx, cy, stage);
+      g.lineCap = "round";
+      g.lineJoin = "round";
+      g.strokeStyle = CRUMBLE_DARK;
+      g.lineWidth = 1.4 + 0.36 * stage;
+      g.stroke();
+    }) }));
+  }
+  return c.img;
+}
+
+/** The conveyor tiles on the floor. Their chevrons run the way they carry; the warning of a ring about to fall shows on them, too. */
+function drawBelts(ctx: CanvasRenderingContext2D, time: number): void {
+  const belts = beltsOf(latest["round"]);
+  if (!belts.length) return;
+  const { strip, frame } = beltArt();
+  const side = config.conveyorTilePx, on = (((time * BELT_SCROLL) % BELT_PITCH) + BELT_PITCH) % BELT_PITCH;
+  const secs = crumbleSecs(time), glow = crumbleGlow(time);
+  for (const b of belts) {
+    const cx = b.i % COLS, cy = Math.floor(b.i / COLS), stage = crumbleStage(cx, cy, time);
+    ctx.save();
+    ctx.translate(centre(cx), centre(cy));
+    ctx.save();
+    ctx.rotate(Math.atan2(b.dy, b.dx));
+    // A window on the strip that moves back lets the chevrons run ahead, and cuts them off at the tile's ends.
+    ctx.drawImage(strip as CanvasImageSource, (BELT_PITCH - on) * SPRITE, 0, side * SPRITE, side * SPRITE, -side / 2, -side / 2, side, side);
+    ctx.drawImage(frame as CanvasImageSource, -side / 2, -side / 2, side, side);
+    ctx.restore();
+    if (stage > CRUMBLE_LIGHT) {
+      ctx.drawImage(beltCrack(cx, cy, stage) as CanvasImageSource, -C / 2, -C / 2, C, C);
+      if (secs >= 0) {
+        ctx.globalAlpha = 0.1 + 0.4 * glow;
+        ctx.fillStyle = CRUMBLE_HOT;
+        ctx.fillRect(-side / 2, -side / 2, side, side);
+      }
+    }
+    ctx.restore();
+  }
+}
+
 const ZOOM_SPEED = 2.5; // how fast the camera closes in after a ring sank (higher = faster)
 
 /** How much closer the camera is than at the start of a round, eased. */
@@ -1291,6 +1388,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawShore(ctx, tiles, fx.time);
     drawBreaking(ctx, fx.time);
   }
+  drawBelts(ctx, fx.time);
   drawCraters(ctx, tiles, fx.time);
   const rd = playing();
   if (rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0) drawBreakLine(ctx, rd.sunk + 1, fx.time);
@@ -1750,7 +1848,9 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
   for (const e of Object.values(next)) if (e.kind === "blast" && !prev?.[e.id]) triggered.add(str(dataOf(e).remote, ""));
   const blasted = new Set<string>(); // whose own bomb went off, and was not lost to water or a crater
   for (const e of Object.values(prev ?? {})) {
-    if (isSlotBomb(e) && !next[e.id] && Object.values(next).some((o) => o.kind === "blast" && o.x === e.x && o.y === e.y)) blasted.add(str(dataOf(e).owner, ""));
+    if (!isSlotBomb(e) || next[e.id]) continue;
+    const i = cellAt(e), belt = beltsOf(prev?.["round"]).find((b) => b.i === i); // which may have taken it a cell on in its last tick
+    if (Object.values(next).some((o) => o.kind === "blast" && (cellAt(o) === i || (belt !== undefined && cellAt(o) === beltExit(belt))))) blasted.add(str(dataOf(e).owner, ""));
   }
   for (const p of Object.values(next)) {
     if (p.kind !== "player") continue;
@@ -2942,23 +3042,27 @@ export function potatoScale(secs: number): number {
 /** The colour of its fuse ring: cream until somebody shoves it, then the last shover's. */
 export const potatoRingColor = (shover: string): string => (shover ? playerColor(shover) : POTATO_RING_NEUTRAL);
 
-/** Moves a hot potato to where it is drawn: rolling from its last place to the cell it was shoved to. The renderer's own slide of one tick is left out. */
+/** Moves a hot potato to where it is drawn: rolling from its last place to the cell it was shoved to. The renderer's own slide in
+ *  the tick of a shove is left out; in any other it is a ride on a conveyor tile. */
 function potatoBody(e: Entity, fx: Fx): Entity {
   const d = dataOf(e), time = fx.time;
   const shoves = num(d.shoves, 0), fuse = num(d.fuse, config.potatoFuseTicks);
-  const to = { x: typeof d.cx === "number" ? centre(d.cx) : e.x, y: typeof d.cy === "number" ? centre(d.cy) : e.y };
+  const cell = { x: typeof d.cx === "number" ? centre(d.cx) : e.x, y: typeof d.cy === "number" ? centre(d.cy) : e.y };
+  const near = Math.hypot(e.x - cell.x, e.y - cell.y) < C; // else the renderer is still sliding it there
+  let to = near ? { x: e.x, y: e.y } : cell;
   let p = potatoes.get(e.id);
   if (!p || time < p.seen || time - p.seen > POTATO_FORGET_SECS) {
     const fresh = shoves === 0 && num(d.fuseMax, config.potatoFuseTicks) - fuse <= 3; // not for who joins later
-    p = { ...to, turn: POTATO_TILT, shoves, from: { ...to, turn: POTATO_TILT }, to, t0: -Infinity, born: fresh ? time : -Infinity, fuse, fuseAt: time, seen: time, puffs: [] };
+    p = { ...to, turn: POTATO_TILT, shoves, from: { ...to, turn: POTATO_TILT }, to, shovedAt: Infinity, t0: -Infinity, born: fresh ? time : -Infinity, fuse, fuseAt: time, seen: time, puffs: [] };
     potatoes.set(e.id, p);
   }
   p.seen = time;
   if (fuse < p.fuse) { p.fuse = fuse; p.fuseAt = time; }
+  if (shoves > p.shoves) p.shovedAt = fuse;
+  if (fuse === p.shovedAt) to = cell;
   if (shoves > p.shoves) {
     p.shoves = shoves;
     p.from = { x: p.x, y: p.y, turn: p.turn };
-    p.to = to;
     p.t0 = time;
     p.puffs = p.puffs.filter((q) => q.t <= time); // the roll before this one never got to the others
     const dx = to.x - p.x, dy = to.y - p.y, dist = Math.hypot(dx, dy), color = potatoRingColor(str(d.rootOwner, ""));
@@ -2969,10 +3073,11 @@ function potatoBody(e: Entity, fx: Fx): Entity {
     }
     if (dist > 0) fx.particles.emit({ x: p.x - (dx / dist) * C * 0.45, y: p.y - (dy / dist) * C * 0.45, count: 8, angle: Math.atan2(-dy, -dx), spread: 2.2, color, speed: 170, life: 0.4, size: 3, drag: 3 });
   }
+  p.to = to;
   const t = clamp((time - p.t0) / POTATO_ROLL_SECS, 0, 1), k = 1 - (1 - t) ** 2;
-  const mx = p.to.x - p.from.x, my = p.to.y - p.from.y;
-  p.x = p.from.x + mx * k;
-  p.y = p.from.y + my * k;
+  const mx = to.x - p.from.x, my = to.y - p.from.y;
+  p.x = t < 1 ? p.from.x + mx * k : to.x;
+  p.y = t < 1 ? p.from.y + my * k : to.y;
   p.turn = p.from.turn + (POTATO_TILT - p.from.turn) * k + 0.7 * Math.sin(t * Math.PI) * (Math.sign(mx) || Math.sign(my));
   return { ...e, x: p.x, y: p.y };
 }
@@ -3075,7 +3180,8 @@ function potatoShoved(was: Entity, e: Entity, next: Readonly<Ents>, fx: Fx): voi
   if (num(d.shoves, 0) <= num(a.shoves, 0)) return;
   fx.sfx.play("hit", { volume: id !== "" && id === fx.me ? 1 : 0.5 * nearMe(next, e.x, e.y, fx), pitch: 0.5 });
   const by = next[id];
-  if (by) lunges.set(id, { dx: Math.sign(e.x - was.x), dy: Math.sign(e.y - was.y), data: by.data, at: fx.time, t0: -1 });
+  const mx = e.x - was.x, my = e.y - was.y, flat = Math.abs(mx) >= Math.abs(my); // a ride on a conveyor tile may have taken it a little aside
+  if (by) lunges.set(id, { dx: flat ? Math.sign(mx) : 0, dy: flat ? 0 : Math.sign(my), data: by.data, at: fx.time, t0: -1 });
 }
 
 /** A ghost's bomb: purple with a skull, pulsing fast, on a lit tile: the only one it burns. */
@@ -3893,7 +3999,7 @@ function recordBody(e: Entity, fx: Fx, size = 1): void {
   const d = dataOf(e);
   const r = e.r;
   discs.push({ id: e.id, x: e.x, y: e.y, r: (r * 1.12 + 1) * size });
-  const still = e.kind === "bomb"; // no bomb walks; a hot potato rolls, but only for a moment
+  const still = e.kind === "bomb"; // no bomb walks; a hot potato rolls and a conveyor tile carries, but only for a moment
   const vx = still ? 0 : num(e.vx, 0), vy = still ? 0 : num(e.vy, 0);
   const add = (left: number, top: number, right: number, bottom: number) => {
     bodies.push({ id: e.id, x: e.x - left, y: e.y - top, w: left + right, h: top + bottom, vx, vy });
