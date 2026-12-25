@@ -1,9 +1,9 @@
 {
-  "id": "78",
-  "spec": "Every 12s a neutral Hot Potato bomb spawns at arena center, max 2 alive at once; it lasts 5s, can be shoved 3 tiles, and explodes like a normal bomb; the last player to shove it gets any chain credit.",
+  "id": "79",
+  "spec": "The kept 32px chain badge shows one whole-number total filling for 8s, replacing per-knockout popups for all players; this simplifies Chain knockout escrow, one floating text, and the chain badge.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/78-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-25T13:36:14.556Z"
+  "branch": "f/79-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-25T13:53:40.334Z"
 }
