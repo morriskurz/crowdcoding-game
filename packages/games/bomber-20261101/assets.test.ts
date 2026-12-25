@@ -2438,6 +2438,115 @@ describe("sinking rings", () => {
     expect(hud(island(1, 45, "results"))).toEqual([]);
   });
 
+  /** Which cells are drawn as breaking apart at `time`, by the pictures over the sea outside the land. */
+  function breakingCells(time: number): Set<number> {
+    const base = recCtx().ctx, found = new Set<number>(), stack: number[][] = [];
+    let at = [0, 0];
+    const ctx: any = new Proxy({}, {
+      get(_t, prop) {
+        if (prop === "save") return () => { stack.push(at); };
+        if (prop === "restore") return () => { at = stack.pop() ?? [0, 0]; };
+        if (prop === "translate") return (x: number, y: number) => { at = [at[0] + x, at[1] + y]; };
+        if (prop === "drawImage") return (_img: unknown, x: number, y: number, w: number, h: number) => {
+          // A stone lies around the origin it was moved to; a whole tile or foam has its own place.
+          const moved = at[0] !== 0 || at[1] !== 0;
+          const cx = Math.floor((moved ? at[0] : x + w / 2) / cell), cy = Math.floor((moved ? at[1] : y + h / 2) / cell);
+          found.add(cy * cols + cx);
+        };
+        return base[prop];
+      },
+      set(_t, prop, v) { base[prop] = v; return true; },
+    });
+    drawBackground(ctx, mockFx(time));
+    return found;
+  }
+  const watery = (sunk: number) => Array.from({ length: cols * rows }, (_, i) => i).filter((i) => ringOf(i % cols, Math.floor(i / cols)) <= sunk);
+  const onSea = (sunk: number, time: number) => { const sea = new Set(watery(sunk)); return [...breakingCells(time)].filter((i) => sea.has(i)); };
+
+  it("breaks up exactly the ring that fell, within a second", () => {
+    let time = 2100;
+    for (const sunk of [0, 1, 2]) {
+      time += 10;
+      onSnapshot({ round: island(sunk, 1) }, { round: island(sunk + 1, 60) }, mockFx(time));
+      const at = (secs: number) => new Set(onSea(sunk + 1, time + secs).map((i) => ringOf(i % cols, Math.floor(i / cols))));
+      const fell = sunk === 0 ? [0, 1] : [sunk + 1]; // the border goes with the first ring
+      expect([...at(0)].sort(), `${sunk}`).toEqual(fell);
+      if (sunk > 0) expect(onSea(sunk + 1, time).length).toBe(watery(sunk + 1).length - watery(sunk).length);
+      expect(at(0.5).has(sunk + 1)).toBe(true);
+      expect(onSea(sunk + 1, time + 1)).toEqual([]);
+      expect(onSea(sunk + 1, time + 1.1)).toEqual([]);
+    }
+  });
+
+  it("breaks nothing up on the first snapshot, in a new round, in the results or when no ring falls", () => {
+    const fallen = island(2, 60), other = { ...fallen, data: { ...(fallen.data as object), round: 2 } } as Entity;
+    const cases: Array<[string, Ents | null, Ents]> = [
+      ["joined late", null, { round: fallen }],
+      ["new round", { round: island(1, 1) }, { round: other }],
+      ["results", { round: island(1, 1) }, { round: island(2, 0, "results") }],
+      ["same ring", { round: fallen }, { round: island(2, 59) }],
+    ];
+    for (const [i, [name, prev, next]] of cases.entries()) {
+      const fx = mockFx(2160 + i * 10);
+      fx.camera.shake = vi.fn();
+      onSnapshot(prev, next, fx);
+      expect(onSea(2, 2160 + i * 10 + 0.3), name).toEqual([]);
+      expect(fx.camera.shake, name).not.toHaveBeenCalled();
+      expect(fx.sfx.play.mock.calls.filter((c: any[]) => c[0] === "explode"), name).toEqual([]);
+    }
+    // One that is under way stops when the round ends or the connection starts over.
+    for (const [i, [name, prev, next]] of cases.slice(0, 3).entries()) {
+      const t = 2210 + i * 10;
+      onSnapshot({ round: island(1, 1) }, { round: fallen }, mockFx(t));
+      expect(onSea(2, t + 0.1).length, name).toBeGreaterThan(0);
+      onSnapshot(prev === null ? null : { round: fallen }, next, mockFx(t + 0.1));
+      expect(onSea(2, t + 0.2), name).toEqual([]);
+    }
+    background(island(0, 300), 2245); // opens the camera again for the tests after this one
+  });
+
+  it("rumbles low and shakes once per ring, harder near the own player, with little dust", () => {
+    const fall = (time: number, x?: number, y = 260) => {
+      const fx = mockFx(time);
+      fx.camera.shake = vi.fn();
+      if (x !== undefined) fx.me = "me";
+      const me: Ents = x === undefined ? {} : { me: ent("me", "player", {}, x, y) };
+      onSnapshot({ round: island(0, 1), ...me }, { round: island(1, 60), ...me }, fx);
+      expect(fx.camera.shake).toHaveBeenCalledTimes(1);
+      expect(fx.sfx.play).toHaveBeenCalledTimes(1);
+      const [name, opts] = fx.sfx.play.mock.calls[0];
+      expect(name).toBe("explode");
+      expect(opts.pitch).toBeLessThan(0.5);
+      expect(fx.particles.emit.mock.calls.length).toBeLessThanOrEqual(6);
+      // The next snapshot adds nothing.
+      onSnapshot({ round: island(1, 60), ...me }, { round: island(1, 59), ...me }, fx);
+      expect(fx.camera.shake).toHaveBeenCalledTimes(1);
+      expect(fx.sfx.play).toHaveBeenCalledTimes(1);
+      return { shake: fx.camera.shake.mock.calls[0][0] as number, volume: opts.volume as number };
+    };
+    const near = fall(2250, 2.5 * cell), far = fall(2260, 300), watching = fall(2270);
+    expect(near.shake).toBeGreaterThan(far.shake * 1.5);
+    expect(near.volume).toBeGreaterThan(far.volume);
+    expect(watching.shake).toBeGreaterThan(0);
+  });
+
+  it("colours a drowned player's splash like the rival who got the knockout, with a pale edge", () => {
+    onSnapshot(null, { round: island(1, 40), v: ent("v", "player", {}), k: ent("k", "player", {}) }, mockFx(2280));
+    const splash = (killer: string, time: number) => {
+      const c = recCtx();
+      drawEntity(c.ctx, ent("v", "player", { dead: true, drowned: true, killer, respawn: config.respawnTicks - 5 }), mockFx(time));
+      return c;
+    };
+    const RING = "#c9ecff", EDGE = "#eaf8ff", rival = playerColor("k");
+    expect(rival).not.toBe(playerColor("v"));
+    const credited = splash("k", 2280);
+    expect(new Set(credited.strokes)).toEqual(new Set([EDGE, rival]));
+    expect(new Set(credited.fills)).toEqual(new Set([rival]));
+    const nobody = splash("", 2290);
+    expect(new Set(nobody.strokes)).toEqual(new Set([RING]));
+    expect(new Set(nobody.fills)).toEqual(new Set([EDGE]));
+  });
+
   it("shows a drowned player as a splash, then bubbles, and never as a ghost", () => {
     const draw = (data: Record<string, unknown>, time: number) => {
       const c = recCtx();

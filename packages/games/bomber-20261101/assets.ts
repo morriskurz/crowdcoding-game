@@ -76,6 +76,11 @@ const CRUMBLE_CHIP = "#d8c3a4"; // the broken edge of the land that stays
 const CRUMBLE_SHAKE = 1.8; // px, the most a tile trembles
 const CRUMBLE_GAP = 1.5; // px, how far each tile shrinks from its sides
 const CRUMBLE_PULSE_SECS = 1; // one slow swell of the glow
+const BREAK_SECS = 0.7; // each cell of a ring that just fell breaks up and sinks this long
+const BREAK_STAGGER = 0.22; // s, the most a cell waits before that
+const BREAK_PIECES = [3, 4, 5] as const; // stones per cell, one way to break for each
+const BREAK_THICK = 5; // px of underside below a stone
+const BREAK_DUST_CELLS = 6; // this many cells of the ring puff dust
 const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring and event text
 const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
 const REVENGE_DARK = "#2a0a4a";
@@ -112,6 +117,7 @@ const REACTOR_R = 20; // px, its metal casing: always bigger than a bomb, as wid
 const REACTOR_RING_R = 17; // px, the charge ring on the casing
 const REACTOR_PIP_R = 3.4; // px, the pips on its core: one per cell of range
 const REACTOR_PULSE_SECS = 1.6; // slow and steady: it has no fuse
+const SPLASH_EDGE = "#eaf8ff"; // droplets, and the edge around a splash in a rival's colour
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
 const CRATER_HOT = "#ff2414"; // the tile about to fall in: hot red, flashing to white
@@ -722,6 +728,166 @@ function drawBreakLine(ctx: CanvasRenderingContext2D, ring: number, time: number
   ctx.restore();
 }
 
+/** A cell of the ring that just fell: what stood there, how it breaks, and how long it waits. */
+interface BrokenCell { t: string; cx: number; cy: number; kind: number; delay: number }
+let breaking: { t0: number; cells: BrokenCell[] } | null = null; // the last ring that fell, until all of it has sunk
+
+/** Starts the break-up of every cell that turned into sea between two snapshots. One rumble and one shake for all of it. */
+function breakRing(before: string, after: string, next: Readonly<Ents>, fx: Fx): void {
+  const cells: BrokenCell[] = [];
+  const me = fx.me ? next[fx.me] : undefined;
+  let dist = Infinity;
+  for (let i = 0; i < after.length; i++) {
+    if (after[i] !== WATER || before[i] === WATER) continue;
+    const cx = i % COLS, cy = Math.floor(i / COLS);
+    if (me) dist = Math.min(dist, Math.hypot(me.x - centre(cx), me.y - centre(cy)));
+    if (before[i] === CRATER) continue; // a hole: no stone left to break
+    // The break runs around the ring in three waves, a little uneven.
+    const wave = 0.5 + 0.5 * Math.sin(Math.atan2(cy - (ROWS - 1) / 2, cx - (COLS - 1) / 2) * 3);
+    cells.push({ t: before[i], cx, cy, kind: Math.floor(noise(cx, cy, 100) ** 1.4 * BREAK_PIECES.length), delay: BREAK_STAGGER * (0.6 * wave + 0.4 * noise(cx, cy, 101)) });
+  }
+  if (!cells.length) return;
+  breaking = { t0: fx.time, cells };
+  const near = me ? clamp(1 - dist / (5 * C), 0, 1) : 0.4;
+  fx.sfx.play("explode", { volume: 0.55 + 0.45 * near, pitch: 0.35 });
+  fx.camera.shake(3 + 6 * near, 0.4);
+  for (let k = 0; k < Math.min(BREAK_DUST_CELLS, cells.length); k++) {
+    const { cx, cy } = cells[Math.floor(((k + 0.5) * cells.length) / BREAK_DUST_CELLS) % cells.length];
+    fx.particles.emit({ x: centre(cx), y: centre(cy), count: 4, color: SEAL_DUST, speed: 45, life: 0.5, size: 6, drag: 3, additive: false });
+  }
+}
+
+/** The outlines of the stones a tile breaks into: wedges around a point near its middle that fill it without a gap. */
+function breakShapes(kind: number): Point[][] {
+  const n = BREAK_PIECES[kind], hub = { x: C * (0.42 + 0.16 * noise(kind, 1, 110)), y: C * (0.42 + 0.16 * noise(kind, 2, 110)) };
+  const turn = noise(kind, 3, 110) * Math.PI * 2;
+  const angles = Array.from({ length: n }, (_, k) => turn + ((k + 0.35 * (noise(kind, k, 111) - 0.5)) / n) * Math.PI * 2);
+  const rim = (a: number): Point => {
+    const dx = Math.cos(a), dy = Math.sin(a);
+    const d = Math.min((dx > 0 ? C - hub.x : -hub.x) / (dx || 1e-9), (dy > 0 ? C - hub.y : -hub.y) / (dy || 1e-9));
+    return { x: hub.x + dx * d, y: hub.y + dy * d };
+  };
+  // Each cut has a kink; both stones beside it get the same one.
+  const kinks = angles.map((a, k) => {
+    const q = rim(a), off = (noise(kind, k, 112) - 0.5) * 9;
+    return { x: (hub.x + q.x) / 2 - Math.sin(a) * off, y: (hub.y + q.y) / 2 + Math.cos(a) * off };
+  });
+  const corners = [[0, 0], [C, 0], [C, C], [0, C]].map(([x, y]) => ({ x, y, a: Math.atan2(y - hub.y, x - hub.x) }));
+  return angles.map((a, k) => {
+    const j = (k + 1) % n, span = angles[j] + (j ? 0 : Math.PI * 2) - a;
+    const past = (b: number) => (((b - a) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    const between = corners.filter((q) => past(q.a) < span).sort((p, q) => past(p.a) - past(q.a));
+    return [hub, kinks[k], rim(a), ...between.map(({ x, y }) => ({ x, y })), rim(angles[j]), kinks[j]];
+  });
+}
+
+interface Stone { img: Sprite; x: number; y: number; dx: number; dy: number; w: number; h: number } // x, y: its middle in the tile; dx, dy: from there to its picture's corner
+const stones = new Map<string, Stone[]>(); // by material and way to break
+
+/** A whole tile of the ring as it last looked. */
+const brokenTile = (q: BrokenCell): Sprite => (q.t === PILLAR ? tileArt().sealed : crumbledTile(q.t, q.cx, q.cy, CRUMBLE_OPEN));
+
+/** The stones of a cell, cut from the first tile of its material that breaks this way. */
+function stonesOf(q: BrokenCell): Stone[] {
+  const look = q.t === "." ? (q.cx + q.cy) % 2 : q.t === "#" && ringOf(q.cx, q.cy) === 0 ? 1 : 0;
+  const key = `${q.t}${look}${q.kind}`;
+  let list = stones.get(key);
+  if (list) return list;
+  const tile = brokenTile(q);
+  const [top, under] = q.t === "." ? ["#5a5259", "#2b262c"] : q.t === "#" ? ["#4a4350", "#1b1f42"] : q.t === PILLAR ? [CRATER_STONE, CRATER_DUST] : ["#c4622a", "#6b260d"];
+  list = breakShapes(q.kind).map((pts) => {
+    // The picture is no larger than the stone: hundreds are drawn at once.
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y), left = Math.min(...xs) - 1, up = Math.min(...ys) - 1;
+    const w = Math.ceil(Math.max(...xs) + 1 - left), h = Math.ceil(Math.max(...ys) + 1 + BREAK_THICK - up);
+    const x = xs.reduce((s, v) => s + v, 0) / pts.length, y = ys.reduce((s, v) => s + v, 0) / pts.length;
+    const img = makeSprite(w * SPRITE, h * SPRITE, (g2) => {
+      const g = g2 as CanvasRenderingContext2D;
+      g.scale(SPRITE, SPRITE);
+      g.translate(-left, -up);
+      const path = (dy: number) => {
+        g.beginPath();
+        pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y + dy) : g.moveTo(p.x, p.y + dy)));
+        g.closePath();
+      };
+      g.fillStyle = under;
+      for (const dy of [BREAK_THICK, BREAK_THICK / 2]) { path(dy); g.fill(); }
+      path(0);
+      g.fillStyle = top;
+      g.fill();
+      g.save();
+      g.clip();
+      g.drawImage(tile as CanvasImageSource, 0, 0, C, C);
+      g.restore();
+      g.lineJoin = "round";
+      g.strokeStyle = CRUMBLE_CHIP; // the fresh break: pale, to read on the sea
+      g.globalAlpha = 0.75;
+      g.lineWidth = 1.3;
+      g.stroke();
+    });
+    return { img, x, y, dx: left - x, dy: up - y, w, h };
+  });
+  stones.set(key, list);
+  return list;
+}
+
+let foamArt: Sprite | null = null;
+
+/** A ring of foam on the water, seen at a slant. */
+const foamRing = (): Sprite => (foamArt ??= sprite((g) => {
+  g.translate(C / 2, C / 2);
+  g.scale(1, 0.72);
+  for (const [r, w, color] of [[15, 5, "rgba(169,216,255,0.45)"], [16, 2.2, "#f2fbff"]] as const) {
+    g.beginPath();
+    g.arc(0, 0, r, 0, Math.PI * 2);
+    g.strokeStyle = color;
+    g.lineWidth = w;
+    g.stroke();
+  }
+}));
+
+/** The ring that just fell: each cell breaks into stones that drift apart, tip over, shrink and go under, and leaves foam. */
+function drawBreaking(ctx: CanvasRenderingContext2D, time: number): void {
+  if (!breaking) return;
+  const age = time - breaking.t0;
+  if (age < 0 || age >= BREAK_SECS + BREAK_STAGGER) { breaking = null; return; }
+  // As the camera closes in, the border leaves the picture.
+  const seen = worldOnScreen(), cells = breaking.cells.filter((q) => (q.cx + 1.2) * C > seen.x && (q.cy + 1.2) * C > seen.y && (q.cx - 0.2) * C < seen.x + seen.w && (q.cy - 0.2) * C < seen.y + seen.h);
+  ctx.save();
+  const foam = foamRing() as CanvasImageSource;
+  for (const { cx, cy, delay } of cells) {
+    const p = (age - delay) / BREAK_SECS;
+    for (let k = 0; k < 1 + ((cx + cy) % 2); k++) {
+      const f = (p - 0.22 - k * 0.2) / 0.58;
+      if (f <= 0 || f >= 1) continue;
+      const size = C * (0.5 + 0.85 * f);
+      ctx.globalAlpha = 0.85 * (1 - f);
+      ctx.drawImage(foam, centre(cx) + (noise(cx, cy, 120 + k) - 0.5) * 18 - size / 2, centre(cy) + (noise(cx, cy, 122 + k) - 0.5) * 18 - size / 2, size, size);
+    }
+  }
+  for (const q of cells) {
+    const p = (age - q.delay) / BREAK_SECS, x = q.cx * C, y = q.cy * C;
+    if (p >= 1) continue;
+    if (p <= 0) {
+      ctx.globalAlpha = 1;
+      ctx.drawImage(brokenTile(q) as CanvasImageSource, x, y, C, C);
+      continue;
+    }
+    for (const [k, s] of stonesOf(q).entries()) {
+      const own = noise(q.cx * 5 + k, q.cy, 130), f = clamp((p - 0.2 * own) / 0.8, 0, 1);
+      if (f >= 0.95) continue; // too faint to see
+      const out = 0.42 * (1 - (1 - f) ** 2), size = 1 - 0.6 * f ** 1.4;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, 2.2 * (1 - f));
+      ctx.translate(x + s.x + (s.x - C / 2) * out, y + s.y + (s.y - C / 2) * out + 5 * f * f);
+      ctx.rotate((own < 0.5 ? -1 : 1) * (0.5 + 0.9 * noise(q.cx, q.cy * 5 + k, 131)) * f);
+      ctx.scale(size, size * (1 - 0.4 * f)); // it tips: its top turns away
+      ctx.drawImage(s.img as CanvasImageSource, s.dx, s.dy, s.w, s.h);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
 /** Ticks since the last snapshot, at most one: makes tick counters run smoothly. */
 const sinceTick = (time: number): number => clamp((time - latestAt) * config.tickHz, 0, 1);
 
@@ -974,6 +1140,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   if (sea.length) {
     drawWater(ctx, sea, fx.time);
     drawShore(ctx, tiles, fx.time);
+    drawBreaking(ctx, fx.time);
   }
   drawPillars(ctx, tiles, fx.time);
   const rd = playing();
@@ -1588,7 +1755,7 @@ function drawFall(ctx: CanvasRenderingContext2D, e: Entity, from: Point, pit: Po
 }
 
 /** A player in the sea: a splash for the first second, then bubbles until the respawn. Both stay where the player went
- *  under; the ghost shows while it can still take revenge and wherever it has drifted away from there.
+ *  under. The splash has the colour of the rival who got the knockout, if any. The ghost shows while it can still take revenge and wherever it has drifted away from there.
  *  The rules call who fell into a crater drowned too: they fall instead, then their ghost shows. */
 function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
   // The rules count in ticks; the start is remembered so the splash runs smoothly at the frame rate.
@@ -1609,25 +1776,41 @@ function drawDrowned(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string,
   ctx.save();
   if (age < SPLASH_SECS) {
     const t = age / SPLASH_SECS;
-    ctx.strokeStyle = "#c9ecff";
+    const killer = str(d.killer, ""), color = killer ? playerColor(killer) : "";
     for (let k = 0; k < 3; k++) {
       const grow = t * 1.3 - k * 0.18;
       if (grow <= 0 || grow >= 1) continue;
-      ctx.globalAlpha = 1 - grow * grow;
-      ctx.lineWidth = 5 - 2.5 * grow;
-      ctx.beginPath();
-      ctx.arc(x, y, 6 + grow * 32, 0, Math.PI * 2);
-      ctx.stroke();
+      if (!color) {
+        ctx.globalAlpha = 1 - grow * grow;
+        ctx.strokeStyle = "#c9ecff";
+        ctx.lineWidth = 5 - 2.5 * grow;
+        ctx.beginPath();
+        ctx.arc(x, y, 6 + grow * 32, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (k !== 1) {
+        // Two broad rings that stay strong until they are past the ghost: whose knockout it is.
+        ctx.globalAlpha = Math.min(1, 2.5 * (1 - grow));
+        ctx.beginPath();
+        ctx.arc(x, y, 8 + grow * 38, 0, Math.PI * 2);
+        for (const [style, w] of [[SPLASH_EDGE, 9.5 - 2.5 * grow], [color, 7 - 2.5 * grow]] as const) {
+          ctx.strokeStyle = style;
+          ctx.lineWidth = w;
+          ctx.stroke();
+        }
+      }
     }
     // Droplets thrown out and up, falling back into the water.
-    ctx.fillStyle = "#eaf8ff";
+    ctx.fillStyle = color || SPLASH_EDGE;
+    ctx.strokeStyle = SPLASH_EDGE;
+    ctx.lineWidth = 2.4;
     ctx.globalAlpha = 1 - t * t;
     for (let k = 0; k < 9; k++) {
       const a = (k / 9) * Math.PI * 2 + 0.3;
       const out = t * (18 + (k % 3) * 7);
       const up = Math.sin(Math.min(1, t * 1.2) * Math.PI) * (16 + (k % 2) * 10);
       ctx.beginPath();
-      ctx.arc(x + Math.cos(a) * out, y + Math.sin(a) * out * 0.6 - up, 3.6 - t * 1.6, 0, Math.PI * 2);
+      ctx.arc(x + Math.cos(a) * out, y + Math.sin(a) * out * 0.6 - up, (color ? 4.6 : 3.6) - t * 1.6, 0, Math.PI * 2);
+      if (color) ctx.stroke(); // under the fill: a thin pale edge
       ctx.fill();
     }
   } else {
@@ -3046,6 +3229,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
   for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
+  if (!sameRound || dataOf(next["round"]).phase !== "play") breaking = null;
   trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
   for (const e of Object.values(next)) {
@@ -3076,6 +3260,8 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   // a thud where one is sealed, and a little rubble where its pillar crumbles.
   const t0 = tilesOf(prev["round"]), t1 = tilesOf(next["round"]);
   for (const i of pillarPops.keys()) if (pr.round !== nr.round || t1[i] !== PILLAR) pillarPops.delete(i);
+  // First, so that no explosion of the same moment takes the rumble's place.
+  if (t0 && t1 && sameRound && pr.phase === "play" && nr.phase === "play" && num(nr.sunk, 0) > num(pr.sunk, 0)) breakRing(t0, t1, next, fx);
   if (t0 && t1 && pr.round === nr.round) {
     for (let i = 0; i < t1.length; i++) {
       if (t0[i] === t1[i]) continue;
