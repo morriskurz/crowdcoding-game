@@ -1,50 +1,11 @@
 {
-  "intent": "A neutral Hot Potato bomb keeps popping up in the middle of the arena with 5 s on its fuse. Players bat it 3 tiles away with a press while facing it, onto rivals or back at whoever sent it, and the last one to shove it owns everything its blast does.",
+  "intent": "Pillars are no longer safe, fixed cover: the first blast that hits one only cracks it, the next one hurls it two tiles away from the bomb, crushing every player in its way for the bomber's credit, and leaves a crater where it stood.",
   "accept": [
-    "A Hot Potato appears on the centre cell (or directly beside it while the reactor or the swap token occupies that cell) early in the round and then every 12 s, never more than 2 alive, and it blasts exactly 5 s after it appeared, shoved or not",
-    "A living player's fresh press while facing a Hot Potato on the next cell shoves it up to 3 tiles straight ahead (stopped early by walls, bricks, bombs, water and players), and that press neither drops nor triggers their own bomb nor uses up their shoulder-shove cooldown",
-    "It blasts like a normal bomb (same reach, breaks bricks, sets off other bombs), and its knockouts and those of the chain it starts are credited to the last player who shoved it, to nobody if nobody did",
-    "On the board it is unmistakably different from player bombs and the reactor, shows how little time is left without text, visibly slides when shoved, and carries the colour of its last shover",
-    "Bots shove it too, so in the after clip a Hot Potato is seen appearing and exploding, and being shoved when a bot is next to it"
+    "The first blast that hits a standing pillar is blocked and leaves the pillar in place but visibly cracked; the border wall never cracks or moves",
+    "The next blast on a cracked pillar knocks it 2 tiles in the direction of the blast (fewer only when the border wall, a bomb, a warp tile, the centre cell or a protected player stops it), and it stands there as a pillar again",
+    "Players on the tiles the pillar travels over are knocked out, and the knockout counts for whoever the blast counts for (nobody scores for crushing themselves)",
+    "The tile the pillar stood on becomes an ordinary 32 px crater that players can walk through",
+    "On screen the pillar is seen sliding to its new place with dust, and cracked pillars are easy to tell from whole ones on a phone"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "A Hot Potato appears on the centre cell (or directly beside it while the reactor or the swap token occupies that cell) early in the round and then every 12 s, never more than 2 alive, and it blasts exactly 5 s after it appeared, shoved or not",
-          "met": true,
-          "evidence": "after/video 4.0 s (shot-1): first potato pops up directly above the reactor; a second appears on the centre side of the arena at about 16 s, 12 s later. Exact 5 s fuse (shoved or not), max 2 alive and the fallback cells are proven by the passing rules.test.ts 'hot potato > appears' and 'one that app"
-        },
-        {
-          "text": "A living player's fresh press while facing a Hot Potato on the next cell shoves it up to 3 tiles straight ahead (stopped early by walls, bricks, bombs, water and players), and that press neither drops nor triggers their own bomb nor uses up their shoulder-shove cooldown",
-          "met": true,
-          "evidence": "after/video about 16.2 s, 17.3 s and 17.5 s: three shoves in straight lines. rules.ts potatoShoves/potatoReach; passing tests 'a press moves it 3 cells straight ahead', 'stops before a wall, pillar, ...', 'that press drops nothing, triggers nothing and charges nothing', 'neither needs the shoulder's"
-        },
-        {
-          "text": "It blasts like a normal bomb (same reach, breaks bricks, sets off other bombs), and its knockouts and those of the chain it starts are credited to the last player who shoved it, to nobody if nobody did",
-          "met": true,
-          "evidence": "after/video about 6.4 s: the first potato burns a normal cross as part of a chain with the reactor and a bomb. Credit is proven by the passing rules.test.ts 'hot potato > credit' tests (last shover, nobody if unshoved, everything a shoved one sets off)."
-        },
-        {
-          "text": "On the board it is unmistakably different from player bombs and the reactor, shows how little time is left without text, visibly slides when shoved, and carries the colour of its last shover",
-          "met": true,
-          "evidence": "after/shot-3: orange steaming potato, unlike the black/red bombs and green reactor, with a shrinking fuse ring and no text; video 15.7-18 s: ring turns from cream to bot5's pink, then bot6's hotter pink, it rolls with a puff trail and reddens until 19.8 s."
-        },
-        {
-          "text": "Bots shove it too, so in the after clip a Hot Potato is seen appearing and exploding, and being shoved when a bot is next to it",
-          "met": true,
-          "evidence": "after/video: appears at 4 s and about 16 s, explodes at about 6.4 s (in a chain), shoved by bot5 and batted on by bot6 at about 17.5 s. The shoved potato's own explosion falls just after the 20 s clip ends."
-        }
-      ],
-      "findings": [
-        "older: player names stack or float away from their player when several stand close (bot6/bot4 in shot-1, bot7/bot1 late in the clip), and the seconds text sits on the ammo bar; both in assets.ts, equally present in the before shots"
-      ],
-      "packagesTree": "6c8949c48271a508d8b756c18bf0065af578482b+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
-      "at": "2026-12-25T13:34:47.252Z"
-    }
-  ]
+  "rounds": []
 }

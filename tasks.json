@@ -1,82 +1,45 @@
 [
   {
     "id": "t1",
-    "title": "config: Hot Potato timing, fuse, cap and shove distance",
+    "title": "config: numbers for cracking and knocking pillars",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 2.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.4
-      }
-    ]
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: Hot Potato spawns, gets shoved 3 tiles, blasts for its last shover + tests",
+    "title": "rules: a second blast knocks a cracked pillar 2 tiles, crushes players and leaves a crater + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 11.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 11.4
-      }
-    ]
+    "done": false
   },
   {
     "id": "t3",
-    "title": "rules: bots go for the Hot Potato and shove it at rivals + tests",
+    "title": "rules: bots and spawns keep clear of a pillar about to be knocked + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 46.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": false,
-        "minutes": 45.2
-      },
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.5
-      }
-    ]
+    "estMin": 12,
+    "done": false
   },
   {
     "id": "t4",
-    "title": "assets: Hot Potato look, burning-down ring, shover colour, slide and sounds + tests",
+    "title": "assets: cracked pillars, the sliding pillar with dust, crush effect and sound",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 9.6,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 9.6
-      }
-    ]
+    "estMin": 18,
+    "done": false
   }
 ]

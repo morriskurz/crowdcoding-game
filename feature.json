@@ -1,9 +1,9 @@
 {
-  "id": "78",
-  "spec": "Every 12s a neutral Hot Potato bomb spawns at arena center, max 2 alive at once; it lasts 5s, can be shoved 3 tiles, and explodes like a normal bomb; the last player to shove it gets any chain credit.",
+  "id": "81",
+  "spec": "A blast on a pillar knocks it 2 tiles along the blast, crushing anyone hit (credit to the bomber) and leaving a 32px crater; pillars block one hit first.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/78-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-25T13:36:14.556Z"
+  "branch": "f/81-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-25T16:14:46.908Z"
 }
