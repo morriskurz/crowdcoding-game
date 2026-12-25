@@ -7,5 +7,45 @@
     "Bots blow some of their bombs early when a rival is in reach and they are safe themselves, so it happens in normal play (test and capture)",
     "On screen the bar marks the 6 segments the trigger costs while the bomb is out, shows them as a debt that drains before the bar refills, and a remote blast is visibly tied to the player who triggered it, with no new text on the field"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A fresh press while the player's own normal or heavy bomb lies on the field, and they are not standing on it, sets it off on the very next tick; holding the button from the drop, or a double tap while still on the bomb, does not; tests prove it",
+          "met": true,
+          "evidence": "rules.ts triggerBomb/step; passing tests in rules.test.ts 'remote trigger': fresh press blows it on the next tick, heavy bomb too, not by a held button nor a double tap on the bomb's cell"
+        },
+        {
+          "text": "A bomb blown this way costs exactly 6 of 20 segments more recharge than one that burns down (78 instead of 60 ticks); a bomb that blasts by fuse or by someone else's chain without a press costs nothing extra; tests prove it",
+          "met": true,
+          "evidence": "rules.test.ts: next bomb drops exactly 78 ticks after a triggered blast, 60 after one that went off by itself (tested at 77/78 and 59/60); a rival's bomb set off by the chain costs its owner the usual 60"
+        },
+        {
+          "text": "Chain reactions keep their credit rules: everything a remotely blown bomb sets off counts for the player who blew it, and ghosts cannot trigger their old bomb; tests prove it",
+          "met": true,
+          "evidence": "rules.test.ts: a rival's bomb in the chain gives the knockout to whoever pressed; a ghost's press leaves their old bomb on its fuse"
+        },
+        {
+          "text": "Bots blow some of their bombs early when a rival is in reach and they are safe themselves, so it happens in normal play (test and capture)",
+          "met": true,
+          "evidence": "rules.test.ts bots tests (safe themselves, rival in the cross, over 6 a minute). Seeded play run: 2 to 10 remote blasts in the first 30 s on 10 seeds. after/video.mp4 about 2.5 s: bot11 blows its bomb and knocks out bot10"
+        },
+        {
+          "text": "On screen the bar marks the 6 segments the trigger costs while the bomb is out, shows them as a debt that drains before the bar refills, and a remote blast is visibly tied to the player who triggered it, with no new text on the field",
+          "met": true,
+          "evidence": "after/shot-2 and shot-3: 6 orange price segments on the bars of players with a bomb out. trigger/2-spark.png: zigzag and ring in bot0's colour from bot0 to its bomb; trigger/3-debt.png: red debt segments. Draining and refilling proved by assets.test.ts. No new text. In the after clip's one trigger o"
+        }
+      ],
+      "findings": [
+        "minor: when the victim's spilled bomb lands next to the player who pressed, its marker covers the spark; this happens at the only trigger in the after clip (about 2.5 s, bot11), where just the ring shows. In assets.ts drawOverlay, draw the sparks again after drawSpillBomb. In a 12-round bot simulation about 4% of triggers (13 of 359) were almost fully covered",
+        "older: name labels sit on top of each other or on other players when players stand close (bot3/bot0, bot7/bot8 in before and after shot-2); names are placed by assets.ts placeText/nameStyle and the renderer"
+      ],
+      "packagesTree": "d29cca7224f289089d196f04dbac4c2467455854+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-25T02:59:02.502Z"
+    }
+  ]
 }
