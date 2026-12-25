@@ -8,10 +8,11 @@
 // charge until a new press drops a bomb, and the bomb stays a normal one on its own fuse. In all else a heavy bomb counts
 // as the normal bomb it was. Bots charge some of theirs, where they can get out of the longer reach.
 // Remote trigger: while their bomb lies on the field, a living player's fresh press blows it on the next tick, Heavy or not,
-// from anywhere but the bomb's own cell (there a press does nothing). The price: the recharge after it takes 1 s longer.
+// from anywhere but the bomb's own cell (there a press does nothing), unless it shoves a rival (see Shoulder shove). The price: the recharge after it takes 1 s longer.
 // Bots do it with many of their bombs, after 1 s at the earliest: when it hits a rival and they are out of the fire themselves.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in one is
-// credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part.
+// credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part. The exception:
+// whoever was shoved by a rival's shoulder up to 1 s before is that rival's knockout (see Shoulder shove).
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
@@ -27,13 +28,22 @@
 // The island shrinks: its edge collapses in one go. 60 s into the round the outermost ring of land (with the border wall)
 // sinks into the sea, the next two follow 4 s apart, and the 7 x 5 core stays for the rest of the round. A falling ring
 // drowns everyone on it, protected or not: a knockout for the last rival who hit them this round, however long ago, and
-// for nobody without one. A hit is a blast that knocks them out or breaks their shield, or a shockwave that moves them; it
-// counts for whoever started the chain reaction, own blasts never do, and a rival who has left the game gets nothing.
+// for nobody without one. A hit is a blast that knocks them out or breaks their shield, a shockwave that moves them, or a
+// shoulder shove. A shove counts for the shover, the others for whoever the blast is credited to; nobody hits themselves,
+// and a rival who has left the game gets nothing.
 // For the last 3 s before a ring falls it is a warning. From the first warning until the
 // last ring is gone, players and speed pickups are placed on the core, and further out only while it has no free floor.
 // Bots set off for the core some seconds before that, and bomb their way in where bricks are in it.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
-// one cell further away. Shoved into the sea they drown: a knockout for the owner of the bomb that started the chain reaction.
+// one cell further away. Shoved into the sea they drown: a knockout for the owner of the bomb that started the chain reaction
+// (or for a rival whose shoulder shoved them up to 1 s before).
+// Shoulder shove: a living player's fresh press shoves the rival right in front of them, on the next cell the way they walk
+// or face or on their own cell, the nearest one, 2 cells straight ahead. That press does nothing else: no drop, no trigger,
+// no charge. Walls, pillars, bricks and bombs stop the push, craters do not; it ends in the first cell that burns, and in
+// the sea, where the rival drowns: a knockout for the shover. For 1 s any blast that hits the shoved player, their own
+// included, counts for the shover instead of its owner; a crater that opens under them still counts for nobody. Then the
+// shover has to wait 5 s, as a ghost too. During that, and with nobody there who can be shoved, a press is an ordinary one:
+// ghosts, players in transit or under protection and those with no room behind them cannot be.
 // Pot: a knockout, however scored, first waits in the scorer's pot. Once they have been alive for 8 s after their latest
 // knockout the whole pot is banked: each knockout in it adds 1 to their KO chain and 1 point. The clock stands still while
 // they are a ghost, and every new knockout restarts it. Knocked out before that, they lose the pot: half of it (rounded up)
@@ -133,10 +143,10 @@ export interface PlayerData {
   walkCut: number; // ticks walking has taken off the current recharge, up to walkCutMaxTicks (0 while the slot is full)
   steps: number; // whole tiles walked and paid for during the current recharge (0 while the slot is full)
   bomb: string; // bomb type name (BOMB_TYPES)
-  held: boolean; // action held last tick (dropping a bomb and blowing it both need a fresh press)
+  held: boolean; // action held last tick (dropping a bomb, blowing it and shoving a rival all need a fresh press)
   charge: number; // ticks the button has been held for a Heavy bomb, the tick of the drop included (0 = not charging)
-  killer: string; // who was credited with this player's last knockout, on a falling ring the rival in hitBy ("" = nobody / self)
-  hitBy: string; // id of the last rival whose blast hit this player this round: knocked them out, broke their shield or shoved them ("" = nobody yet)
+  killer: string; // who was credited with this player's last knockout: the blast's owner or the shover, on a falling ring the rival in hitBy ("" = nobody / self)
+  hitBy: string; // id of the last rival credited with a hit on this player this round: a blast that knocked them out or broke their shield, a shockwave or a shoulder shove ("" = nobody yet)
   home: number; // cell index of the last (re)spawn
   born: number; // tick of the last (re)spawn
   lead: boolean; // has the most banked knockouts of the round (at most one player); kept through an own knockout
@@ -145,7 +155,10 @@ export interface PlayerData {
   shield: boolean; // holds a shield: the next blast takes it instead of knocking the player out
   shieldSeq: number; // increments each time a shield absorbs a blast (client effect trigger)
   drowned: boolean; // the last knockout was the sea (sinking ring or shove) or a crater opening under them, not a blast (cleared on respawn)
-  shoved: number; // ticks left of the push effect after a shockwave moved this player (0 = none)
+  shoved: number; // ticks left of the push effect after a shockwave, a rival's shoulder or a sealed crater moved this player (0 = none)
+  shoveCd: number; // ticks until this player may shove a rival again (0 = ready); runs down as a ghost and in transit too
+  shovedBy: string; // id of the rival whose shoulder shoved this player, for as long as shovedIn runs, which outlasts `shoved` ("" = none)
+  shovedIn: number; // ticks left in which a blast that hits this player counts for shovedBy (0 = none)
   seal: number; // ticks spent in the crater this player is in, up to sealTicks, where it is sealed (0 = in none)
   warp: number; // ticks left in transit between the warp tiles, off the field (0 = not in transit); x/y stay on the tile they stepped on
   warpCd: number; // ticks until this player may warp again, counted from coming out (0 = may)
@@ -263,7 +276,7 @@ export interface RoundData {
 }
 
 export const ROUND_ID = "round";
-/** Ticks PlayerData.shoved starts at when a shockwave moves a player. */
+/** Ticks PlayerData.shoved starts at when a shockwave, a rival's shoulder or a sealed crater moves a player. */
 export const SHOVE_TICKS = 6;
 /** Tile char of sunk land: nobody walks or spawns there, and blasts stop at it like at a wall. */
 export const WATER = "~";
@@ -636,6 +649,7 @@ function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
   if (p.data.dead) p.data.held = false; // a button held through the respawn drops a bomb on the next tick (unless theirs is still out: see step)
   p.data.charge = 0;
   p.data.seal = 0;
+  clearShover(p.data);
   clearWarp(p.data);
   p.data.dead = false;
   p.data.drowned = false;
@@ -691,6 +705,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.lead = false;
     d.boost = 0;
     d.shield = false;
+    d.shoveCd = 0;
     d.fx = 0;
     d.fy = 1;
     placePlayer(w, r.data, p);
@@ -717,7 +732,7 @@ function endRound(w: World, r: Entity<RoundData>): void {
   r.data.crater = -1;
   r.data.reactorIn = 0; // cleared with the bombs; the next one comes with the new round
   r.data.swapIn = 0;
-  for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; p.data.charge = 0; p.data.seal = 0; clearWarp(p.data); }
+  for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; p.data.charge = 0; p.data.seal = 0; clearShover(p.data); clearWarp(p.data); }
 }
 
 // --- movement --------------------------------------------------------------------------------------------
@@ -760,6 +775,9 @@ function stick(inp: Input | undefined): [number, number] {
   return [axis(inp?.dx ?? 0), axis(inp?.dy ?? 0)];
 }
 
+/** Whether a movement input (its raw axes and its stick()) goes left or right first, rather than up or down. */
+const sideways = (dx: number, dy: number, sx: number, sy: number) => sx !== 0 && (sy === 0 || Math.abs(dx) >= Math.abs(dy));
+
 /** Moves a living player by their input and turns them that way. */
 function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, inp: Input | undefined): void {
   const x0 = p.x, y0 = p.y;
@@ -767,7 +785,7 @@ function movePlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entit
   const [sx, sy] = stick(inp);
   if (sx || sy) {
     const speed = speedOf(p.data);
-    const horizontalFirst = sx !== 0 && (sy === 0 || Math.abs(dx) >= Math.abs(dy));
+    const horizontalFirst = sideways(dx, dy, sx, sy);
     const moved = horizontalFirst ? slide(r, bombs, p, true, sx, speed) : slide(r, bombs, p, false, sy, speed);
     let faceX = horizontalFirst;
     // Pushing diagonally into a wall: take the other axis (turning corners feels natural).
@@ -1014,55 +1032,119 @@ function tickLeader(w: World): void {
   for (const p of all) p.data.lead = p === leader;
 }
 
-/** The push of one full-range blast arm: hits players on the cell just beyond the arm's tip. */
-interface Shockwave {
+/** A push of whoever is on the cell (cx, cy): of one full-range blast arm on the cell just beyond its tip, or of a rival's shoulder. */
+interface Push {
   cx: number;
   cy: number;
   dx: number;
   dy: number;
-  owner: string; // the bomb's root owner
+  owner: string; // the bomb's root owner, or the shover: credited when the push drowns somebody
 }
 
-/** Remembers whose blast hit a player last; their own blasts and ownerless ones do not count. */
+/** Remembers which rival hit a player last, by blast or shove; their own blasts and ownerless ones do not count. */
 function noteHit(p: Entity<PlayerData>, owner: string): void {
   if (owner && owner !== p.id) p.data.hitBy = owner;
 }
 
 /** Shoves every living player hit by a shockwave, at most once per tick (the first wave that can move them). */
-function shovePlayers(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, waves: Shockwave[]): void {
+function shovePlayers(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, waves: Push[]): void {
   if (!waves.length) return;
   for (const p of bodies<PlayerData>(w, "player")) {
     if (p.data.dead || p.data.warp > 0) continue;
     const cx = cellOf(p.x), cy = cellOf(p.y);
     if (p.data.protect <= 0 && blastAt(w, cx, cy)) continue; // burns where they stand
-    for (const s of waves) if (s.cx === cx && s.cy === cy && shove(w, r, bombs, p, s)) {
-      noteHit(p, s.owner);
-      break;
-    }
+    const wave = waves.find((s) => s.cx === cx && s.cy === cy && canPush(r, bombs, p, cx + s.dx, cy + s.dy));
+    if (!wave) continue;
+    const owner = creditOf(w, p, wave.owner);
+    shove(w, r, bombs, p, { ...wave, owner }, config.shoveCells);
+    noteHit(p, owner);
   }
 }
 
-/** Pushes a player along a shockwave, cell by cell; false when the first cell already stops them. */
-function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, s: Shockwave): boolean {
-  let moved = false;
-  for (let k = 1; k <= config.shoveCells; k++) {
+/** Cell (x, y) takes a player who is pushed: floor or a crater without a bomb, or the sea unless they are protected. */
+function canPush(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, x: number, y: number): boolean {
+  const t = tileAt(r, x, y);
+  return t === WATER ? p.data.protect <= 0 : flat(t) && !bombs.has(idx(x, y));
+}
+
+/** Pushes a player from the cell (cx, cy) they are on along (dx, dy), cell by cell, up to `cells` of them. In the sea they drown, for `owner`. `intoFire`: a burning cell ends the push. */
+function shove(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, s: Push, cells: number, intoFire = false): void {
+  for (let k = 1; k <= cells; k++) {
     const x = s.cx + s.dx * k, y = s.cy + s.dy * k;
-    const t = tileAt(r, x, y);
-    const drowns = t === WATER && p.data.protect <= 0;
-    if (!drowns && (!flat(t) || bombs.has(idx(x, y)))) break;
+    if (!canPush(r, bombs, p, x, y)) return;
     p.x = centre(x);
     p.y = centre(y);
     p.data.charge = 0;
-    moved = true;
-    if (drowns) {
+    if (tileAt(r, x, y) === WATER) {
       knockOut(w, r, p, s.owner);
       p.data.drowned = true;
-      return true;
+      return;
     }
     p.data.shoved = SHOVE_TICKS;
+    if (intoFire && blastAt(w, x, y)) return;
   }
-  return moved;
 }
+
+// --- shoulder shove --------------------------------------------------------------------------------------
+
+/** Forgets who shoved this player: blasts count for their owners again. */
+function clearShover(d: PlayerData): void {
+  d.shovedBy = "";
+  d.shovedIn = 0;
+}
+
+/** Who a blast of `owner` that hits this player counts for: a rival still in the game who has just shoved them, or else its owner. */
+function creditOf(w: World, p: Entity<PlayerData>, owner: string): string {
+  return p.data.shovedIn > 0 && get(w, p.data.shovedBy)?.kind === "player" ? p.data.shovedBy : owner;
+}
+
+/** Counts down every player's wait for their next shove and the time blasts count for whoever shoved them. */
+function tickShoulders(w: World): void {
+  for (const { data: d } of bodies<PlayerData>(w, "player")) {
+    if (d.shoveCd > 0) d.shoveCd--;
+    if (d.shovedIn > 0 && --d.shovedIn === 0) d.shovedBy = "";
+  }
+}
+
+/**
+ * Every fresh press with a rival to shove right in front becomes a shoulder shove. All of them are picked from where the
+ * players are now and only then carried out, so two players facing each other both get shoved. Of several shovers of one
+ * player the nearest does it; ties go by id. A press that shoved counts as held from here on: it does nothing else.
+ */
+function shoulderShoves(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, inputs: Readonly<Record<string, Input>>): void {
+  interface Pick { by: Entity<PlayerData>; to: Entity<PlayerData>; dx: number; dy: number; dist: number }
+  const there = bodies<PlayerData>(w, "player").filter((p) => !p.data.dead && p.data.warp === 0);
+  const picks = new Map<string, Pick>(); // by the id of whoever is shoved
+  for (const by of there) {
+    const inp = inputs[by.id];
+    if (!inp?.action || by.data.held || by.data.shoveCd > 0) continue;
+    const [sx, sy] = stick(inp);
+    const side = sideways(inp.dx, inp.dy, sx, sy);
+    const [dx, dy] = sx || sy ? [side ? sx : 0, side ? 0 : sy] : [by.data.fx, by.data.fy];
+    const here = cellUnder(by), ahead = idx(cellOf(by.x) + dx, cellOf(by.y) + dy);
+    let pick: Pick | undefined;
+    for (const to of there) {
+      const cell = cellUnder(to);
+      if (to === by || to.data.protect > 0 || (cell !== here && cell !== ahead)) continue;
+      if (!canPush(r, bombs, to, cellOf(to.x) + dx, cellOf(to.y) + dy)) continue;
+      const dist = Math.hypot(to.x - by.x, to.y - by.y);
+      if (!pick || dist < pick.dist || (dist === pick.dist && to.id < pick.to.id)) pick = { by, to, dx, dy, dist };
+    }
+    if (!pick) continue;
+    const rival = picks.get(pick.to.id);
+    if (!rival || pick.dist < rival.dist || (pick.dist === rival.dist && by.id < rival.by.id)) picks.set(pick.to.id, pick);
+  }
+  for (const { by, to, dx, dy } of picks.values()) {
+    by.data.held = true;
+    by.data.shoveCd = config.shoulderCooldownTicks;
+    to.data.shovedBy = by.id;
+    to.data.shovedIn = config.shoulderCreditTicks;
+    noteHit(to, by.id);
+    shove(w, r, bombs, to, { cx: cellOf(to.x), cy: cellOf(to.y), dx, dy, owner: by.id }, config.shoulderCells, true);
+  }
+}
+
+// --- bombs going off -------------------------------------------------------------------------------------
 
 /**
  * Burns down fuses and sets off due bombs. A bomb inside a blast (new or still burning) goes off in the
@@ -1092,7 +1174,7 @@ function explodeBombs(w: World, r: RoundData): void {
   }
   const broken = new Set<number>(); // blocks broken this tick still stop later arms
   const crates = new Map<string, number>(); // blocks broken this tick per root owner
-  const waves: Shockwave[] = [];
+  const waves: Push[] = [];
   for (let q = 0; q < queue.length; q++) {
     const b = queue[q];
     const revenge = b.data.type === REVENGE_BOMB;
@@ -1171,6 +1253,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   d.boost = 0;
   d.shield = false; // still held when the sea took them
   d.shoved = 0;
+  clearShover(d);
   d.range -= d.koRange;
   d.koRange = 0;
   const pot = d.pend;
@@ -1339,6 +1422,7 @@ function tickSwap(w: World, r: RoundData): void {
     p.data.charge = 0;
     p.data.seal = 0;
     p.data.shoved = 0;
+    clearShover(p.data); // where they are now is not the shover's doing
     p.data.onWarp = warpUnder(r, p) >= 0; // put on a warp tile: they have to step off it first
   }
   by.data.protect = Math.max(by.data.protect, config.swapImmunityTicks);
@@ -2030,7 +2114,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, kos: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, saved: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", hitBy: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, seal: 0, warp: 0, warpCd: 0, warpedAt: 0, onWarp: false, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, kos: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, saved: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", hitBy: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, shoveCd: 0, shovedBy: "", shovedIn: 0, seal: 0, warp: 0, warpCd: 0, warpedAt: 0, onWarp: false, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -2058,10 +2142,12 @@ export const rules: GameRules = {
     // Before explodeBombs: a recharge started by a blast this tick first counts down next tick, so the player
     // can drop the next bomb exactly extraBombTicks ticks after a blast that broke no crates (TRIGGER_COST_TICKS later if they blew it themselves, sooner with ticks saved).
     tickRecharge(w);
+    tickShoulders(w); // before any shove or blast of this tick: both clocks start at their full length
     // Before explodeBombs too: a new reactor stands exactly reactorRespawnTicks ticks after the old one blew up.
     tickReactor(w, r);
     explodeBombs(w, r);
     const bombs = bombMap(w);
+    shoulderShoves(w, r, bombs, inputs); // after the blasts went off, so nobody is shoved past a new one, and before anybody moves or uses their press
     for (const p of players) {
       const d = p.data;
       const inp = inputs[p.id];
@@ -2123,12 +2209,13 @@ export const rules: GameRules = {
       if (p.data.dead || p.data.warp > 0 || p.data.protect > 0) continue;
       const b = blastAt(w, cellOf(p.x), cellOf(p.y));
       if (!b) continue;
-      noteHit(p, b.data.owner);
+      const owner = creditOf(w, p, b.data.owner);
+      noteHit(p, owner);
       if (p.data.shield) {
         p.data.shield = false;
         p.data.shieldSeq++;
         p.data.protect = config.shieldGraceTicks; // outlasts this blast
-      } else knockOut(w, r, p, b.data.owner);
+      } else knockOut(w, r, p, owner);
     }
     tickPillars(r); // before tickSeals: a pillar stands for exactly sealedTicks ticks after the one it was sealed in
     tickSeals(w, r, from); // after the knockouts: whoever burned this tick seals nothing

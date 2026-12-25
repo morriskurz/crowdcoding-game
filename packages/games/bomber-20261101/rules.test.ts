@@ -267,7 +267,7 @@ describe("bombs lie still", () => {
   it("a push for a second, by its owner or a rival, from any side, moves neither the bomb nor its fuse and gets nobody past", () => {
     for (const owner of ["a", "b"]) {
       for (const [dx, dy] of DIRS) {
-        const w = arena({ a: [5, 5], b: [13, 11] });
+        const w = arena({ a: [9, 9], b: [13, 11] }); // nobody else at the drop: that press would shove them
         put(w, owner, 5, 5);
         tick(w, { [owner]: bomb });
         put(w, owner, 13, 11);
@@ -1561,8 +1561,9 @@ describe("knockouts", () => {
     // a's bomb at (1,1) sets off the seven others; v stands between the first two.
     const cells: [number, number][] = [[1, 1], [3, 1], [5, 1], [7, 1], [9, 1], [11, 1], [13, 1], [1, 3]];
     const ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
-    const w = arena({ ...Object.fromEntries(ids.map((id, i) => [id, cells[i]])), v: [1, 2] });
+    const w = arena({ ...Object.fromEntries(ids.map((id, i) => [id, cells[i]])), v: [9, 9] });
     tick(w, Object.fromEntries(ids.map((id) => [id, bomb])));
+    put(w, "v", 1, 2); // only now: next to a, that press would shove them
     ids.forEach((id, i) => put(w, id, 1 + i, 11));
     const a = pl(w, "a").data, v = pl(w, "v").data;
     v.bombs = 0; // nothing to spill
@@ -4501,6 +4502,321 @@ describe("shockwave", () => {
     setTile(w, 9, 3, WATER);
     tick(w);
     expect([pl(w, "v").data.dead, pl(w, "v").data.drowned, pl(w, "b").data.pend]).toEqual([true, false, 1]);
+  });
+});
+
+describe("shoulder shove", () => {
+  const COOLDOWN = config.shoulderCooldownTicks;
+  const WINDOW = config.shoulderCreditTicks;
+  const press: Input = { ...right, action: true };
+  const pressLeft: Input = { dx: -1, dy: 0, action: true };
+  const data = (w: World, id: string) => pl(w, id).data;
+  const cell = (w: World, id: string) => [cellOf(pl(w, id).x), cellOf(pl(w, id).y)];
+  const mid = (w: World, id: string) => [pl(w, id).x, pl(w, id).y];
+
+  /** a at (3,5) with v right of them, c far away; nobody spills a bomb. */
+  function face(more: Record<string, [number, number]> = {}): World {
+    const w = arena({ a: [3, 5], v: [4, 5], c: [13, 11], ...more });
+    data(w, "v").bombs = 0;
+    return w;
+  }
+  /** A blast of `owner` that burns one cell in the next `ticks` ticks. */
+  const fire = (w: World, owner: string, cx: number, cy: number, ticks = 1) =>
+    spawn<BlastData>(w, { kind: "blast", x: centre(cx), y: centre(cy), r: 1, data: { owner, ticksLeft: ticks + 1, cx, cy, up: 0, down: 0, left: 0, right: 0 } });
+  const lay = (w: World, owner: string, cx: number, cy: number, fuse: number) =>
+    spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner, rootOwner: owner, fuse, fuseMax: config.fuseTicks, range: 2, type: "normal", cx, cy } });
+
+  it("a fresh press pushes the rival right in front 2 tiles straight ahead, and drops no bomb", () => {
+    for (const [dx, dy] of DIRS) {
+      for (const moving of [true, false]) {
+        const w = arena({ a: [5, 5], v: [5 + dx, 5 + dy] });
+        if (dx === 0) for (const y of [2, 8]) expect(tileAt(rd(w), 5, y)).toBe("."); // column 5 is open all the way
+        Object.assign(data(w, "a"), moving ? { fx: -dx, fy: -dy } : { fx: dx, fy: dy }); // input comes before facing
+        data(w, "v").charge = 5;
+        pl(w, "v").x += 3;
+        tick(w, { a: { dx: moving ? dx : 0, dy: moving ? dy : 0, action: true } });
+        expect({ dx, dy, moving, v: mid(w, "v") }).toEqual({ dx, dy, moving, v: [centre(5 + 3 * dx), centre(5 + 3 * dy)] });
+        expect(bombs(w)).toEqual([]);
+        expect(data(w, "v")).toMatchObject({ dead: false, charge: 0, shoved: SHOVE_TICKS - 1, shovedBy: "a", shovedIn: WINDOW, hitBy: "a" });
+        expect(data(w, "a")).toMatchObject({ shoveCd: COOLDOWN, shovedBy: "", bombs: 1, charge: 0 });
+        while (data(w, "v").shoved > 0) { expect(data(w, "v").shovedBy).toBe("a"); tick(w); }
+      }
+    }
+  });
+
+  it("with a diagonal input the longer axis counts", () => {
+    const w = arena({ a: [5, 5], v: [6, 5], u: [5, 6] });
+    tick(w, { a: { dx: 0.5, dy: 0.8, action: true } });
+    expect([cell(w, "v"), cell(w, "u")]).toEqual([[6, 5], [5, 8]]);
+  });
+
+  it("also a rival on the same tile, and only the nearest of several; on a tie the one with the lower id", () => {
+    const w = arena({ a: [5, 5], u: [6, 5], v: [5, 5] });
+    tick(w, { a: press });
+    expect([cell(w, "v"), cell(w, "u")]).toEqual([[7, 5], [6, 5]]);
+    for (const order of ["auv", "vua"]) {
+      const at: Record<string, [number, number]> = { a: [5, 5], u: [6, 5], v: [6, 5] };
+      const tie = arena(Object.fromEntries([...order].map((id) => [id, at[id]])));
+      tick(tie, { a: press });
+      expect({ order, u: cell(tie, "u"), v: cell(tie, "v") }).toEqual({ order, u: [8, 5], v: [6, 5] });
+    }
+  });
+
+  it("a wall, pillar, brick or bomb behind the first tile stops them after 1; an open crater does not", () => {
+    const things: [string, (w: World) => void, number][] = [
+      ["wall", (w) => setTile(w, 6, 5, "#"), 5],
+      ["sealed crater", (w) => setTile(w, 6, 5, PILLAR), 5],
+      ["brick", (w) => setTile(w, 6, 5, "b"), 5],
+      ["bomb", (w) => { lay(w, "c", 6, 5, 40); }, 5],
+      ["crater", (w) => setTile(w, 5, 5, CRATER), 6],
+    ];
+    for (const [name, prepare, x] of things) {
+      const w = face();
+      prepare(w);
+      tick(w, { a: press });
+      expect({ name, v: cell(w, "v"), cd: data(w, "a").shoveCd }).toEqual({ name, v: [x, 5], cd: COOLDOWN });
+    }
+  });
+
+  it("with no room for the first tile the press drops the bomb and costs no cooldown", () => {
+    const things: [string, (w: World) => void][] = [
+      ["wall", (w) => setTile(w, 5, 5, "#")],
+      ["sealed crater", (w) => setTile(w, 5, 5, PILLAR)],
+      ["brick", (w) => setTile(w, 5, 5, "b")],
+      ["bomb", (w) => { lay(w, "c", 5, 5, 40); }],
+    ];
+    for (const [name, prepare] of things) {
+      const w = face();
+      prepare(w);
+      tick(w, { a: press });
+      expect({ name, v: cell(w, "v"), cd: data(w, "a").shoveCd, by: data(w, "v").shovedBy }).toEqual({ name, v: [4, 5], cd: 0, by: "" });
+      expect(bombs(w).filter((b) => b.data.owner === "a").length).toBe(1);
+    }
+  });
+
+  it("a rival elsewhere, a ghost, one under protection or in transit: an ordinary press", () => {
+    const cases: [string, (w: World) => void][] = [
+      ["behind", (w) => put(w, "v", 2, 5)],
+      ["beside", (w) => put(w, "v", 3, 4)],
+      ["two tiles ahead", (w) => put(w, "v", 5, 5)],
+      ["ghost", (w) => Object.assign(data(w, "v"), { dead: true, respawn: 30 })],
+      ["protected", (w) => { data(w, "v").protect = 1; }],
+      ["in transit", (w) => { data(w, "v").warp = 3; }],
+    ];
+    for (const [name, prepare] of cases) {
+      const w = face();
+      prepare(w);
+      const before = mid(w, "v");
+      tick(w, { a: press });
+      expect({ name, v: mid(w, "v"), bombs: bombs(w).length, cd: data(w, "a").shoveCd }).toEqual({ name, v: before, bombs: 1, cd: 0 });
+    }
+    const w = face(); // the same scene without any of that is a shove
+    tick(w, { a: press });
+    expect([cell(w, "v"), bombs(w).length]).toEqual([[6, 5], 0]);
+  });
+
+  it("neither a ghost nor a player in transit shoves", () => {
+    const ghost = face();
+    Object.assign(data(ghost, "a"), { dead: true, respawn: 30, revenge: 20 });
+    tick(ghost, { a: press });
+    expect([cell(ghost, "v"), bombs(ghost).map((b) => b.data.type)]).toEqual([[4, 5], [REVENGE_BOMB]]);
+    const transit = face();
+    data(transit, "a").warp = 3;
+    tick(transit, { a: press });
+    expect([cell(transit, "v"), bombs(transit).length, data(transit, "a").shoveCd]).toEqual([[4, 5], 0, 0]);
+  });
+
+  it("the next one is possible exactly 75 ticks later; until then a press is a bomb", () => {
+    expect(COOLDOWN).toBe(75);
+    for (const [wait, shoves] of [[COOLDOWN - 1, false], [COOLDOWN, true]] as const) {
+      const w = face();
+      tick(w, { a: press }); // tick 0
+      tick(w, {}, wait - 1);
+      put(w, "a", 3, 5);
+      put(w, "v", 4, 5);
+      tick(w, { a: press }); // tick `wait`
+      expect({ wait, v: cell(w, "v"), bombs: bombs(w).length }).toEqual({ wait, v: [shoves ? 6 : 4, 5], bombs: shoves ? 0 : 1 });
+    }
+  });
+
+  it("the cooldown runs down as a ghost, through the respawn and in transit", () => {
+    const w = face();
+    tick(w, { a: press });
+    Object.assign(data(w, "a"), { dead: true, respawn: 10 });
+    tick(w, {}, 20);
+    expect(data(w, "a")).toMatchObject({ dead: false, shoveCd: COOLDOWN - 20 });
+    data(w, "a").warp = 3;
+    tick(w, {}, 3);
+    expect(data(w, "a").shoveCd).toBe(COOLDOWN - 23);
+  });
+
+  it("while the own bomb lies on the field the press shoves first, and the next one blows the bomb", () => {
+    const w = face();
+    const own = lay(w, "a", 9, 9, 40);
+    tick(w, { a: press });
+    expect([cell(w, "v"), own.data.fuse, own.data.remote]).toEqual([[6, 5], 39, undefined]);
+    tick(w);
+    tick(w, { a: bomb });
+    expect([own.data.fuse, own.data.remote]).toEqual([1, true]);
+  });
+
+  it("holding the button after it neither drops nor charges nor blows anything; a new press does", () => {
+    const w = face();
+    tick(w, { a: press });
+    for (let t = 0; t < 2 * config.heavyChargeTicks; t++) {
+      tick(w, { a: bomb });
+      expect([bombs(w).length, data(w, "a").charge]).toEqual([0, 0]);
+    }
+    tick(w);
+    tick(w, { a: bomb });
+    expect([bombs(w).length, data(w, "a").charge]).toEqual([1, 1]);
+  });
+
+  it("two players facing each other shove each other in the same tick, whoever joined first", () => {
+    for (const order of ["av", "va"]) {
+      const at: Record<string, [number, number]> = { a: [5, 5], v: [6, 5] };
+      const w = arena(Object.fromEntries([...order].map((id) => [id, at[id]])));
+      tick(w, { a: press, v: pressLeft });
+      expect({ order, a: cell(w, "a"), v: cell(w, "v") }).toEqual({ order, a: [3, 5], v: [8, 5] });
+      expect([data(w, "a").shovedBy, data(w, "v").shovedBy, bombs(w).length]).toEqual(["v", "a", 0]);
+      // Both into the sea: a knockout each, and the consumed press drops no revenge bomb.
+      const sea = arena(Object.fromEntries([...order].map((id) => [id, at[id]])));
+      setTile(sea, 4, 5, WATER);
+      setTile(sea, 7, 5, WATER);
+      tick(sea, { a: press, v: pressLeft });
+      for (const id of ["a", "v"]) expect(data(sea, id)).toMatchObject({ dead: true, drowned: true, pend: 1, held: true });
+      expect(bombs(sea)).toEqual([]);
+    }
+  });
+
+  it("two shovers of one player: the nearer one shoves, the other's press is an ordinary one, whoever joined first", () => {
+    for (const order of ["abv", "vba"]) {
+      const at: Record<string, [number, number]> = { a: [4, 5], b: [6, 5], v: [5, 5] };
+      const w = arena(Object.fromEntries([...order].map((id) => [id, at[id]])));
+      pl(w, "b").x -= 5;
+      tick(w, { a: press, b: pressLeft });
+      expect({ order, v: cell(w, "v"), by: data(w, "v").shovedBy }).toEqual({ order, v: [3, 5], by: "b" });
+      expect([data(w, "a").shoveCd, data(w, "b").shoveCd, bombs(w).map((b) => b.data.owner)]).toEqual([0, COOLDOWN, ["a"]]);
+      const tie = arena(Object.fromEntries([...order].map((id) => [id, at[id]])));
+      tick(tie, { a: press, b: pressLeft }); // equally near: the lower id
+      expect({ order, v: cell(tie, "v"), by: data(tie, "v").shovedBy }).toEqual({ order, v: [7, 5], by: "a" });
+    }
+  });
+
+  it("into the sea: drowned, a knockout for the shover", () => {
+    for (const x of [5, 6]) {
+      const w = face();
+      setTile(w, x, 5, WATER);
+      tick(w, { a: press });
+      expect(data(w, "v")).toMatchObject({ dead: true, drowned: true, killer: "a", hitBy: "a", shoved: 0, shovedBy: "", shovedIn: 0 });
+      expect([cell(w, "v"), data(w, "a").pend, data(w, "a").koRange]).toEqual([[x, 5], 1, 1]);
+    }
+  });
+
+  it("into a blast: they stop in the first burning tile and burn for the shover, pot, range and refund included, whoever's blast it is", () => {
+    for (const owner of ["c", "v", "a"]) {
+      const w = face();
+      fire(w, owner, 5, 5);
+      Object.assign(data(w, "v"), { pend: 3, pendIn: 50 });
+      Object.assign(data(w, "a"), { bombs: 0, extraIn: 100 });
+      tick(w, { a: press });
+      expect({ owner, v: cell(w, "v") }).toEqual({ owner, v: [5, 5] });
+      expect(data(w, "v")).toMatchObject({ dead: true, drowned: false, killer: "a", hitBy: "a", pend: 0, shovedBy: "", shovedIn: 0 });
+      expect(data(w, "a")).toMatchObject({ pend: 3, koRange: 1, extraIn: 100 - 1 - config.koRefundTicks });
+      expect([data(w, "c").pend, data(w, "c").koRange]).toEqual([0, 0]);
+    }
+  });
+
+  it("a blast 14 ticks after the shove still counts for the shover, one 15 ticks after it for its owner", () => {
+    expect(WINDOW).toBe(15);
+    for (const owner of ["c", "v"]) {
+      for (const [after, scorer] of [[WINDOW - 1, "a"], [WINDOW, owner]] as const) {
+        const w = face();
+        const b = lay(w, owner, 6, 4, 99); // beside where v ends up
+        setTile(w, 6, 4, ".");
+        tick(w, { a: press });
+        tick(w, {}, after - 1);
+        expect([cell(w, "v"), data(w, "v").shovedIn]).toEqual([[6, 5], WINDOW - after + 1]);
+        b.data.fuse = 1;
+        tick(w);
+        expect({ owner, after, dead: data(w, "v").dead, killer: data(w, "v").killer }).toEqual({ owner, after, dead: true, killer: scorer === "v" ? "" : scorer });
+        expect([data(w, "a").pend, data(w, "c").pend]).toEqual([scorer === "a" ? 1 : 0, scorer === "c" ? 1 : 0]);
+      }
+    }
+  });
+
+  it("a shield broken, or a shockwave's push, within that time is the shover's hit too", () => {
+    const w = face();
+    data(w, "v").shield = true;
+    tick(w, { a: press });
+    data(w, "v").hitBy = "";
+    fire(w, "c", 6, 5);
+    tick(w);
+    expect(data(w, "v")).toMatchObject({ dead: false, shield: false, hitBy: "a" });
+
+    for (const [wait, scorer] of [[1, "a"], [WINDOW, "c"]] as const) {
+      const wave = face();
+      tick(wave, { a: press });
+      tick(wave, {}, wait - 1);
+      put(wave, "a", 1, 9);
+      setTile(wave, 7, 5, WATER);
+      lay(wave, "c", 3, 5, 1); // its right arm ends at (5,5), beside v
+      tick(wave);
+      expect({ wait, killer: data(wave, "v").killer, drowned: data(wave, "v").drowned }).toEqual({ wait, killer: scorer, drowned: true });
+    }
+  });
+
+  it("when the shover has left, the blast counts for its owner", () => {
+    const w = face();
+    tick(w, { a: press });
+    leavePlayer(w, rules, "a");
+    fire(w, "c", 6, 5);
+    tick(w);
+    expect([data(w, "v").killer, data(w, "c").pend]).toEqual(["c", 1]);
+  });
+
+  it("counts as a hit when the ring sinks later; a crater that opens under them scores for nobody", () => {
+    const ring = face();
+    noCraters(ring);
+    tick(ring, { a: press });
+    tick(ring, {}, 5 * WINDOW);
+    put(ring, "a", 5, 5);
+    put(ring, "v", 1, 5);
+    rd(ring).sinkIn = 1;
+    tick(ring);
+    expect([data(ring, "v").drowned, data(ring, "v").killer, data(ring, "a").pend]).toEqual([true, "a", 1]);
+
+    const pit = face();
+    tick(pit, { a: press });
+    Object.assign(rd(pit), { crater: idx(6, 5), craterIn: 1 });
+    tick(pit);
+    expect([data(pit, "v").dead, data(pit, "v").killer, data(pit, "a").pend]).toEqual([true, "", 0]);
+  });
+
+  it("a swap ends the shover's claim, and so do the results; a new round starts ready to shove", () => {
+    const swap = face();
+    tick(swap, { a: press });
+    Object.assign(data(swap, "c"), { lead: true, ko: 1 });
+    spawn<PickupData>(swap, { id: SWAP_ID, kind: "pickup", x: centre(6), y: centre(5), r: 12, data: { type: SWAP_PICKUP, cx: 6, cy: 5 } });
+    tick(swap);
+    expect(cell(swap, "v")).toEqual([13, 11]);
+    expect(data(swap, "v")).toMatchObject({ shovedBy: "", shovedIn: 0, shoved: 0 });
+
+    const w = face();
+    rd(w).ticksLeft = 2;
+    tick(w, { a: press });
+    expect(data(w, "v")).toMatchObject({ shovedBy: "a", shovedIn: WINDOW });
+    tick(w);
+    expect(rd(w).phase).toBe("results");
+    expect(data(w, "v")).toMatchObject({ shovedBy: "", shovedIn: 0, shoved: 0 });
+    put(w, "a", 3, 5);
+    put(w, "v", 4, 5);
+    tick(w, { a: press }); // nobody shoves during the results
+    expect(cell(w, "v")).toEqual([4, 5]);
+    expect(data(w, "a").shoveCd).toBeGreaterThan(0);
+    rd(w).ticksLeft = 1;
+    tick(w);
+    expect([rd(w).phase, data(w, "a").shoveCd]).toEqual(["play", 0]);
   });
 });
 
