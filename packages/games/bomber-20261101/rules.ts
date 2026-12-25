@@ -121,6 +121,8 @@
 // the press is an ordinary one. Of two players who press at once the nearest shoves it. Its blast counts for the last player who
 // shoved it, whatever set it off; for them it takes nobody's bomb slot and starts no recharge. One nobody has shoved counts for
 // whoever's blast set it off, or else for nobody.
+// A bot beside one shoves it, a second after it appeared at the earliest (sooner when another bomb is about to set it off), unless that leaves the bot no way out of the fire: rather at a rival,
+// else out of its own way. About one bot in three walks up to a potato close by for that while there is time; nobody chases one they shoved last.
 //
 // Swap token: once per round, 30 s in, it appears on the centre cell; a standing reactor gives way without a blast, any
 // other bomb there is waited for. The first player on the cell trades places with the leader and is safe from blasts for 1 s;
@@ -1245,9 +1247,9 @@ function shoulderShoves(w: World, r: RoundData, bombs: Map<number, Entity<BombDa
 
 /**
  * How many cells a shove along (dx, dy) takes the hot potato `b`: to the furthest one within potatoShoveCells where it may
- * stop, or to the first of those that burns (0 = no room). `taken`: cells with a player who is in the way.
+ * stop, or to the first of those that `burns` (0 = no room). `taken`: cells with a player who is in the way.
  */
-function potatoReach(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, b: BombData, dx: number, dy: number, taken: Set<number>): number {
+function potatoReach(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, b: BombData, dx: number, dy: number, taken: Set<number>, burns = (i: number): boolean => blastAt(w, i % COLS, Math.floor(i / COLS)) !== undefined): number {
   let reach = 0;
   for (let k = 1; k <= config.potatoShoveCells; k++) {
     const x = b.cx + dx * k, y = b.cy + dy * k;
@@ -1255,7 +1257,7 @@ function potatoReach(w: World, r: RoundData, bombs: Map<number, Entity<BombData>
     if (!flat(tileAt(r, x, y)) || bombs.has(i) || taken.has(i)) break;
     if (!landable(r, x, y) || i === r.crater || i === tokenCell(w)) continue; // passes over
     reach = k;
-    if (blastAt(w, x, y)) break;
+    if (burns(i)) break;
   }
   return reach;
 }
@@ -1722,6 +1724,13 @@ const BOT_CORE_LEAD = 150; // bots set off for the core this many ticks before t
 const BOT_CORE_STEPS = 14; // ... and look this many steps ahead for a way in between the blasts
 const BOT_BRICK_STEPS = 10; // a brick on the way to the core counts as this many steps: a bomb, its fuse and part of a recharge
 const BOT_BOMB_STEPS = 4; // ... and a bomb lying in the way as this many
+
+const BOT_POTATO_SHARE = 0.34; // share of the bots that walk to a hot potato to shove it, drawn anew for each potato
+const BOT_POTATO_CELLS = 5; // ... from up to this many steps away
+const BOT_POTATO_CLEAR_TICKS = 23; // ... and only with 1.5 s of its fuse left once they are there
+const BOT_POTATO_HIT_STEPS = 2; // ... going this many steps further for a side from which the shove hits a rival
+const BOT_POTATO_WAIT_TICKS = 15; // bots leave a new hot potato alone for its first second: people have the first go, but for one that another bomb is about to set off
+const BOT_POTATO_TURN = 4; // ... and shove one on one tick in this many, the same for all of them: so two never bat it to and fro in a blur
 
 function hash(...n: number[]): number {
   let h = 2166136261;
@@ -2277,7 +2286,90 @@ function botFlees(w: World, r: RoundData, me: Entity<PlayerData>, n: number, tim
   return steer(me, best === start ? start : firstStep(prev, start, best), false);
 }
 
-/** Bot: flee danger, shove a rival, seal the crater it is in, blow its bomb on a rival, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
+/**
+ * What a bot does about the hot potatoes near it, or null: shove the one beside it, or walk to a cell beside one to do that. Call it before
+ * the bot flees, for whoever stands beside a potato stands in its cross. `times`: botTimes.
+ */
+function botPotato(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times: Float64Array, rivals: Entity<PlayerData>[]): Input | null {
+  const start = cellUnder(me);
+  const steps = (b: BombData, i: number) => Math.abs(b.cx - (i % COLS)) + Math.abs(b.cy - Math.floor(i / COLS));
+  /** The bot is one of those who walk to it. By the tick it appeared on, which tells the potatoes of a round apart and never changes. */
+  const drawn = (b: BombData) => b.rootOwner !== me.id && times[idx(b.cx, b.cy)] >= BOT_POTATO_CLEAR_TICKS
+    && hash(n, w.tick + b.fuse - b.fuseMax, r.round, 4) % 100 < BOT_POTATO_SHARE * 100;
+  // Cheap checks first, for this runs for every bot. 1: the last tick of a fuse comes before the press counts.
+  const near = bodies<BombData>(w, "bomb").filter(({ data: b }) => b.type === POTATO_BOMB && b.fuse > 1 && (steps(b, start) === 1 || (steps(b, start) <= BOT_POTATO_CELLS + 1 && drawn(b))));
+  if (!near.length || r.warps.includes(start) || r.tiles[start] !== ".") return null;
+
+  const bombs = bombMap(w);
+  const fire = fireNext(w, r, bombs);
+  const taken = new Set(rivals.map(cellUnder));
+  const perStep = C / speedOf(me.data);
+  /** What a shove of b along (dx, dy) does for the bot, which stands behind it in `wait` ticks: null = no room, or no way out of the fire after it. */
+  const shoved = (b: Entity<BombData>, dx: number, dy: number, wait: number): { hits: boolean; clear: boolean } | null => {
+    const from = idx(b.data.cx - dx, b.data.cy - dy);
+    const cells = potatoReach(w, r, bombs, b.data, dx, dy, taken, (i) => fire.has(i));
+    if (!cells) return null;
+    const cx = b.data.cx + dx * cells, cy = b.data.cy + dy * cells;
+    // The world after it, for the same look at danger as ever: shoved, the potato also sets off the reactor.
+    const moved: Entity<BombData> = { ...b, data: { ...b.data, cx, cy, rootOwner: me.id } };
+    const after: World = { ...w, entities: { ...w.entities, [b.id]: moved as unknown as Entity } };
+    const then = botTimes(after, r);
+    const clear = then[from] === Infinity;
+    if (!clear) {
+      const late = wait + perStep / 2; // the bot need not be in the middle of its cell
+      if (then[from] <= late + perStep) return null;
+      const { passable } = botWays(after, r, me, then);
+      if (!bfs(from, (i, d) => passable(i, d, late)).dist.some((d, i) => d > 0 && then[i] === Infinity)) return null;
+    }
+    const cross = new Set(crossCells(r, cx, cy, b.data.range));
+    return { hits: rivals.some((p) => p.data.protect <= 0 && !p.data.shield && cross.has(cellUnder(p))), clear };
+  };
+
+  // Beside one: shove it.
+  let best: { inp: Input; b: Entity<BombData>; rank: number } | undefined;
+  for (const b of near) {
+    if (steps(b.data, start) !== 1) continue;
+    const dx = b.data.cx - (start % COLS), dy = b.data.cy - Math.floor(start / COLS);
+    const inp: Input = { dx, dy, action: true };
+    // A rival in front of the bot would get the shove instead.
+    if (me.data.shoveCd <= 1 && shoveAim(r, bombs, me, inp, rivals, (i) => fire.has(i))) continue;
+    const does = shoved(b, dx, dy, me.data.held ? 1 : 0);
+    if (!does || (b.data.rootOwner === me.id && !does.hits && !does.clear)) continue;
+    const rank = (does.hits ? 2 : 0) + (does.clear ? 1 : 0);
+    if (!best || rank > best.rank) best = { inp, b, rank };
+  }
+  if (best) {
+    const { cx, cy, fuseMax, fuse } = best.b.data;
+    const age = fuseMax - fuse;
+    const doomed = times[idx(cx, cy)] < fuse; // another bomb is about to set it off
+    const { held } = me.data; // then it lets go on the tick before, for a fresh press
+    if ((doomed || age >= BOT_POTATO_WAIT_TICKS) && (age + (held ? 1 : 0)) % BOT_POTATO_TURN === 0) return { ...best.inp, action: !held };
+  }
+
+  // Walk up to one, through its cross if need be, but through no other fire.
+  if (collapsing(r, BOT_CORE_LEAD) && fallsIn(r, start) < Infinity) return null; // the core comes first
+  for (const b of near) {
+    if (!drawn(b.data)) continue;
+    const { cx, cy } = b.data;
+    const due = times[idx(cx, cy)]; // sooner than its fuse when another bomb sets it off
+    const others = botTimes(w, r, b.id);
+    if (others[start] <= perStep) continue;
+    const { passable } = botWays(w, r, me, others);
+    const { dist, prev } = bfs(start, (i, d) => d <= BOT_POTATO_CELLS && passable(i, d));
+    let goal = -1, cost = Infinity;
+    for (const [dx, dy] of DIRS) {
+      const i = idx(cx - dx, cy - dy), d = dist[i];
+      if (d < 0 || d >= cost || taken.has(i) || due - d * perStep < BOT_POTATO_CLEAR_TICKS) continue;
+      const does = shoved(b, dx, dy, d * perStep);
+      const c = does ? d + (does.hits ? 0 : BOT_POTATO_HIT_STEPS) : Infinity;
+      if (c < cost) { cost = c; goal = i; }
+    }
+    if (goal >= 0) return steer(me, goal === start ? start : firstStep(prev, start, goal), false);
+  }
+  return null;
+}
+
+/** Bot: shove a hot potato, flee danger, shove a rival, seal the crater it is in, blow its bomb on a rival, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
   const me = get<PlayerData>(w, id);
@@ -2299,6 +2391,8 @@ function botInput(w: World, id: string, n: number): Input {
   for (const p of rivals) if (p.data.protect <= 0) targets.add(idx(cellOf(p.x), cellOf(p.y)));
 
   const calm = (i: number) => walkable(i) && !danger.has(i);
+  const potato = botPotato(w, r, me, n, times, rivals); // before it flees: beside one it is always in its cross
+  if (potato) return potato;
   if (danger.has(start)) {
     const run = botFlees(w, r, me, n, times);
     return run.action ? run : botShoves(w, r, me, n, times, rivals, calm, run) ?? run;

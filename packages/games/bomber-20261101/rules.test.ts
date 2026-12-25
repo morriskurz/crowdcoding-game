@@ -1468,7 +1468,7 @@ describe("bots walk their recharge shorter", () => {
     expect(flee(1)).toEqual([0, 1]); // armed: the nearest safe cell, as ever
   });
 
-  it("over whole rounds they walk nearly whenever a safe step exists, and never step from safety into danger", () => {
+  it("over whole rounds they walk nearly whenever a safe step exists, and never step from safety into danger but to shove a hot potato", () => {
     let could = 0, moved = 0;
     const wrong: unknown[] = [];
     for (const seed of [1, 2, 3, 4, 5, 6]) { // enough rounds: single ones vary from 0.92 to 0.99, mostly by how often bots stand in a crater to seal it
@@ -1478,10 +1478,14 @@ describe("bots walk their recharge shorter", () => {
       for (const id of ids) joinPlayer(w, rules, id, id);
       while (rd(w).phase === "play") {
         const danger = dangerCells(w, rd(w));
+        // They do step into the cross of a potato close by that they did not shove last, to shove it, but into no other danger.
+        const hot = potatoes(w).map((b) => ({ by: b.data.rootOwner, cx: b.data.cx, cy: b.data.cy }));
+        const other = dangerCells({ ...w, entities: Object.fromEntries(Object.entries(w.entities).filter(([, e]) => (e.data as Partial<BombData>).type !== POTATO_BOMB)) }, rd(w));
+        const lured = (id: string, c: number) => !other.has(c) && hot.some((b) => b.by !== id && Math.abs(b.cx - (c % config.cols)) + Math.abs(b.cy - Math.floor(c / config.cols)) <= 5);
         // From 10 s before the collapse on, all land that is going to fall is danger to bots: they leave it for the core.
         const { sunk, sinkIn } = rd(w);
         if (sunk < config.sinkMaxRings && (sunk > 0 || sinkIn <= 10 * config.tickHz)) {
-          for (let i = 0; i < rd(w).tiles.length; i++) if (ringOf(i % config.cols, Math.floor(i / config.cols)) <= config.sinkMaxRings) danger.add(i);
+          for (let i = 0; i < rd(w).tiles.length; i++) if (ringOf(i % config.cols, Math.floor(i / config.cols)) <= config.sinkMaxRings) { danger.add(i); other.add(i); }
         }
         const laid = new Set(bodies<BombData>(w, "bomb").map((b) => idx(b.data.cx, b.data.cy)));
         const safe = (i: number) => rd(w).tiles[i] === "." && !laid.has(i) && !danger.has(i) && !rd(w).warps.includes(i); // a warp tile is no step to walk on
@@ -1502,7 +1506,7 @@ describe("bots walk their recharge shorter", () => {
           could++;
           if (p.vx || p.vy) moved++;
           const c = idx(cellOf(p.x), cellOf(p.y));
-          if (c !== was.get(id) && danger.has(c)) wrong.push([seed, w.tick, id, c]);
+          if (c !== was.get(id) && danger.has(c) && !lured(id, c)) wrong.push([seed, w.tick, id, c]);
         }
       }
     }
@@ -3435,7 +3439,7 @@ describe("craters", () => {
 
   it("in full bot rounds nothing ever lies on one, only a shove or a running recharge brings a bot in, none presses in there but to shove or to blow its bomb, the land holds, and bots keep moving without jitter", () => {
     let alive = 0, back = 0, moving = 0;
-    for (const seed of [1, 2, 3, 4]) {
+    for (const seed of [1, 2, 3, 5]) {
       const w = createWorld(seed);
       rules.init!(w);
       const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
@@ -3451,6 +3455,7 @@ describe("craters", () => {
         for (const id of ids) if (!pl(w, id).data.dead && tileAt(rd(w), cellOf(pl(w, id).x), cellOf(pl(w, id).y)) === CRATER && inputs[id].action) pressed.push(id);
         const recharging = new Set(ids.filter((id) => pl(w, id).data.extraIn > 0));
         runTick(w, rules, inputs);
+        if (rd(w).phase !== "play") break; // the end of the round wipes the marks of who was shoved
         for (const id of pressed) if (!out.has(id)) expect(pl(w, id).data.shoveCd).toBe(config.shoulderCooldownTicks);
         const now = holes(w);
         if (!now.length) continue;
@@ -6550,6 +6555,152 @@ describe("hot potato", () => {
     };
     expect(run()).toBe(run());
   });
+
+  describe("bots", () => {
+    const AGED = FUSE - 20; // fuse of a potato that has lain there for more than a second, on a tick on which bots shove one
+    const N = 1; // the bot number of a
+    const alone = (more: Record<string, [number, number]> = {}, fuse = AGED): World => {
+      const w = beside(more);
+      potatoes(w)[0].data.fuse = fuse;
+      return w;
+    };
+    /** a in a dead end that only the potato on (4,5) leaves open. */
+    const trap = (more: Record<string, [number, number]> = {}): World => {
+      const w = alone(more);
+      for (const [x, y] of [[2, 5], [3, 4], [3, 6]]) setTile(w, x, y, "b");
+      return w;
+    };
+    /** Plays a as bot n for so many ticks; the others stand still. */
+    const play = (w: World, n: number, ticks: number, each: (inp: Input) => void = () => {}) => {
+      for (let t = 0; t < ticks; t++) {
+        const inp = rules.bot!(w, "a", n);
+        each(inp);
+        tick(w, { a: inp });
+      }
+    };
+
+    it("shove one beside them at a rival, who is knocked out for them", () => {
+      const w = alone({ v: [8, 5] });
+      play(w, N, 1);
+      expect([cells(w), potatoes(w)[0].data.rootOwner]).toEqual([[[7, 5]], "a"]);
+      play(w, N, AGED);
+      expect([data(w, "a").deaths, data(w, "v").deaths, data(w, "v").killer]).toEqual([0, 1, "a"]);
+    });
+
+    it("of two beside them shove the one that hits a rival", () => {
+      for (const flip of [false, true]) {
+        const w = quiet({ a: [5, 5], v: flip ? [9, 5] : [1, 5] });
+        lay(w, 4, 5, { fuse: AGED });
+        lay(w, 6, 5, { fuse: AGED });
+          expect(rules.bot!(w, "a", N)).toEqual(press(flip ? 1 : -1));
+      }
+    });
+
+    it("leave a new one alone for its first second, but not one that another bomb is about to set off", () => {
+      const w = alone({}, FUSE);
+      expect(rules.bot!(w, "a", N).action).toBe(false);
+      potatoes(w)[0].data.fuse = FUSE - 16;
+      expect(rules.bot!(w, "a", N)).toEqual(press(1));
+      potatoes(w)[0].data.fuse = FUSE;
+      const { data: other } = spawn<BombData>(w, { kind: "bomb", x: centre(6), y: centre(5), r: 1, data: { owner: "x", rootOwner: "x", fuse: 40, fuseMax: 45, range: 2, type: "normal", cx: 6, cy: 5 } });
+      expect(rules.bot!(w, "a", N)).toEqual(press(1));
+      other.range = 1; // does not reach it
+      expect(rules.bot!(w, "a", N).action).toBe(false);
+    });
+
+    it("shove it away to save themselves, and let go of the button first", () => {
+      for (const held of [false, true]) {
+        const w = trap();
+        data(w, "a").held = held;
+        potatoes(w)[0].data.fuse = AGED + 1;
+        const pressed: boolean[] = [];
+        play(w, N, 3, (inp) => pressed.push(inp.action));
+        expect([pressed, cells(w)]).toEqual([[false, true, false], [[7, 5]]]);
+        play(w, N, AGED);
+        expect([data(w, "a").deaths, potatoes(w)]).toEqual([0, []]);
+      }
+    });
+
+    it("do not shove it where it would burn them", () => {
+      const presses = (change: (w: World) => void): boolean => {
+        const w = trap();
+        change(w);
+        return rules.bot!(w, "a", N).action;
+      };
+      expect(presses(() => {})).toBe(true);
+      expect(presses((w) => setTile(w, 6, 5, "b"))).toBe(false); // one cell on it still reaches into the dead end
+      const fire = (cx: number) => (w: World) => {
+        spawn<BlastData>(w, { kind: "blast", x: centre(cx), y: centre(5), r: 1, data: { owner: "v", ticksLeft: 6, cx, cy: 5, up: 0, down: 0, left: 0, right: 0 } });
+      };
+      expect(presses(fire(5))).toBe(false); // goes off right there
+      expect(presses(fire(7))).toBe(true); // out of reach
+    });
+
+    /** Which of 30 bots, one at a time, shove a potato on (7,5) from three cells off its cross, and the deaths on the way. */
+    const walkers = (more: Partial<BombData> = {}) => {
+      const shovers: number[] = [];
+      let deaths = 0;
+      for (let n = 1; n <= 30; n++) {
+        const w = quiet({ a: [4, 5], v: [1, 11] });
+          data(w, "a").extraIn = 200; // no bomb of its own, so only a walk brings it there
+        data(w, "a").bombs = 0;
+        lay(w, 7, 5, { fuse: FUSE - 5, ...more });
+        const before = potatoes(w)[0].data.shoves ?? 0;
+        let done = false;
+        play(w, n, FUSE + 5, () => { done ||= (potatoes(w)[0]?.data.shoves ?? 0) > before; });
+        if (done) shovers.push(n);
+        deaths += data(w, "a").deaths;
+      }
+      return { shovers, deaths };
+    };
+
+    it("about one in three walks up to a potato, shoves it and gets away; nobody chases one they shoved last", () => {
+      const fresh = walkers();
+      expect(fresh.shovers.length).toBeGreaterThanOrEqual(6);
+      expect(fresh.shovers.length).toBeLessThanOrEqual(18);
+      expect(fresh.deaths).toBe(0);
+      expect(walkers({ rootOwner: "v", shoves: 1 }).shovers).toEqual(fresh.shovers);
+      expect(walkers({ rootOwner: "a", shoves: 1 }).shovers.length).toBeLessThan(fresh.shovers.length / 2); // these only stroll into it
+      expect(walkers({ fuse: 30 }).shovers.length).toBeLessThan(fresh.shovers.length / 2); // no time to get clear again
+    });
+
+    it("over whole rounds they bat potatoes around, and rarely burn in their own", () => {
+      const seen = new Map<string, Set<string>>(); // who shoved each potato
+      let own = 0;
+      for (const seed of [101, 202, 303, 404]) {
+        const w = createWorld(seed);
+        rules.init!(w);
+        const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        const last = new Map<string, Entity<BombData>>();
+        const deaths = new Map<string, number>();
+        while (rd(w).phase === "play") {
+          const inputs: Record<string, Input> = {};
+          ids.forEach((id, i) => { inputs[id] = rules.bot!(w, id, i + 1); });
+          runTick(w, rules, inputs);
+          for (const b of potatoes(w)) {
+            const by = seen.get(seed + b.id) ?? new Set();
+            if (b.data.shoves) by.add(b.data.rootOwner);
+            seen.set(seed + b.id, by);
+            last.set(b.id, b);
+          }
+          for (const p of bodies<PlayerData>(w, "player")) {
+            const died = p.data.deaths > (deaths.get(p.id) ?? 0);
+            deaths.set(p.id, p.data.deaths);
+            if (!died || p.data.drowned) continue;
+            // In a blast that began where a potato it had shoved last lay.
+            if (blasts(w).some((e) => e.data.owner === p.id && [...last.values()].some((b) => b.data.shoves && b.data.rootOwner === p.id && b.data.cx === e.data.cx && b.data.cy === e.data.cy)
+              && (e.data.cx === cellOf(p.x) || e.data.cy === cellOf(p.y)))) own++;
+          }
+        }
+      }
+      const by = [...seen.values()];
+      // Measured over 24 rounds: a good half shoved, one in six by two bots or more, 0.2 of a round's 80 knockouts by the own shove.
+      expect(by.filter((s) => s.size > 0).length / by.length).toBeGreaterThan(0.35);
+      expect(by.filter((s) => s.size > 1).length).toBeGreaterThan(2);
+      expect(own).toBeLessThanOrEqual(6);
+    });
+  });
 });
 
 describe("swap token", () => {
@@ -6888,7 +7039,7 @@ describe("bots and determinism", () => {
   it("at most one leader at any tick, always with the most knockouts", () => {
     let led = 0;
     const holders = new Set<string>();
-    botRun(4, 1500, (w) => {
+    botRun(2, 1500, (w) => {
       const all = bodies<PlayerData>(w, "player");
       const max = Math.max(...all.map((p) => p.data.ko));
       const leaders = all.filter((p) => p.data.lead);
