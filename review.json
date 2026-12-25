@@ -7,5 +7,46 @@
     "In a recording past 30 s the token is easy to spot in the middle and unlike the other pickups, and a swap visibly links the two places",
     "Bots go for the token, so swaps happen in ordinary rounds"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A test shows exactly one token per round, on the centre cell, 30 s into the round (as soon as no bomb lies there), and the reactor neither stands nor returns while the token lies there",
+          "met": true,
+          "evidence": "rules.test.ts 'swap token': 'appears on the centre cell exactly 30 s into the round, once per round', 'the reactor gives way without a blast, stays away while it lies there...', 'waits for any other bomb on the cell'; suite re-run, 569 passed. after/shot-3: token on the centre cell at 2:29 left."
+        },
+        {
+          "text": "A test shows that a player stepping on the token and the chain leader trade positions, the token is gone, and only the grabber is safe from blasts for 1 s",
+          "met": true,
+          "evidence": "rules.test.ts 'whoever steps on its cell trades places with the leader, to the pixel' and 'the taker is safe from blasts for exactly 1 s, the leader not at all' pass. After video about 31 s: bot5 takes it, bot9 (red ring) lands in the centre."
+        },
+        {
+          "text": "The token cannot be used up without effect: it stays, visibly dimmed, for the leader themself and while there is no leader on the field to swap with",
+          "met": true,
+          "evidence": "rules.test.ts 'stays for the leader, without a leader, for a ghost leader, one in transit...' and assets.test.ts 'is dim and still...' (alpha 0.4) pass. swap-dim.png: greyed token without glow while leader bot2 is a ghost."
+        },
+        {
+          "text": "In a recording past 30 s the token is easy to spot in the middle and unlike the other pickups, and a swap visibly links the two places",
+          "met": true,
+          "evidence": "after/shot-3: magenta glowing coin with two white arrows, unlike the orange, green and purple pickups. After video about 31.5 s and swap-beam.png: two thick magenta arrows and rings link the leader's old place and the centre."
+        },
+        {
+          "text": "Bots go for the token, so swaps happen in ordinary rounds",
+          "met": true,
+          "evidence": "rules.test.ts bots 'walk to it past a brick they could bomb, and swap' passes; own simulation of 30 seeded rounds with 8 bots: a swap in all 30, 0.4 to 29.9 s after the token appeared. The recorded round has one too."
+        }
+      ],
+      "findings": [
+        "Minor: the 'SWAPPED!' text sits on top of the swap's own upper arc (after video about 31.5 s, swap-beam.png), so both are harder to read: in assets.ts startSwap/offerText, place it clear of the arcs.",
+        "Note, no game-file fix: the token appears at 30 s as the idea asks, but the recording defaults are 12 s (scripts/preview.mjs) and 20 s (scripts/present). A clip that short shows only the HUD line 'Swap token in Ns'; visible was judged on the 35 s recording.",
+        "older: names, recharge bars and second counters of players standing close overlap (before/shot-2: bot10/bot5 and '3s' over a bar), drawn in assets.ts (placeName/nameStyle and the recharge bar)."
+      ],
+      "packagesTree": "0d5cdb44525ef698777f5b0f3468059072bb63e3+dadbb75bc15f232b309c4ef2c22aefa3b39fe26f",
+      "at": "2026-12-25T09:54:58.401Z"
+    }
+  ]
 }
