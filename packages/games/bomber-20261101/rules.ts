@@ -2,17 +2,19 @@
 // Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
 // A dropped bomb lies still on the tile where it was placed and blasts exactly 3 s later (a Heavy bomb later, see below),
 // whenever in the round and whoever dropped it, unless its owner or another blast sets it off before that: a cross that stops at pillars and breaks the first brick it meets. Nothing
-// moves a bomb. It blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
+// moves it; the only bomb that moves is the hot potato (see below). It blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
 // Heavy bomb: whoever keeps the button held after a drop and stands still on that bomb for 1 s makes it heavy: 2 cells more
 // reach, and it blasts 5 s after that moment instead. Letting go, any movement input, a shove or a knockout ends the
 // charge until a new press drops a bomb, and the bomb stays a normal one on its own fuse. In all else a heavy bomb counts
 // as the normal bomb it was. Bots charge some of theirs, where they can get out of the longer reach.
 // Remote trigger: while their bomb lies on the field, a living player's fresh press blows it on the next tick, Heavy or not,
-// from anywhere but the bomb's own cell (there a press does nothing), unless it shoves a rival (see Shoulder shove). The price: the recharge after it takes 1 s longer.
+// from anywhere but the bomb's own cell (there a press does nothing), unless it shoves a rival (see Shoulder shove) or the hot potato. The price: the recharge after it takes 1 s longer.
 // Bots do it with many of their bombs, after 1 s at the earliest: when it hits a rival and they are out of the fire themselves.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in one is
-// credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part. The exception:
-// whoever was shoved by a rival's shoulder up to 1 s before is that rival's knockout (see Shoulder shove).
+// credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part. The exceptions:
+// whoever was shoved by a rival's shoulder up to 1 s before is that rival's knockout (see Shoulder shove), and a hot potato
+// somebody shoved, with all it sets off, counts for the last player who shoved it. A chain that counts for nobody takes no
+// bomb's credit away: what it sets off goes off for its own owner.
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
@@ -35,14 +37,14 @@
 // last ring is gone, players and speed pickups are placed on the core, and further out only while it has no free floor.
 // Bots set off for the core some seconds before that, and bomb their way in where bricks are in it.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
-// one cell further away. Shoved into the sea they drown: a knockout for the owner of the bomb that started the chain reaction
+// one cell further away. Shoved into the sea they drown: a knockout for whoever the blast is credited to
 // (or for a rival whose shoulder shoved them up to 1 s before).
 // Shoulder shove: a living player's fresh press shoves the rival right in front of them, on the next cell the way they walk
 // or face or on their own cell, the nearest one, 2 cells straight ahead. That press does nothing else: no drop, no trigger,
 // no charge. Walls, pillars, bricks and bombs stop the push, craters do not; it ends in the first cell that burns, and in
 // the sea, where the rival drowns: a knockout for the shover. For 1 s any blast that hits the shoved player, their own
 // included, counts for the shover instead of its owner; a crater that opens under them still counts for nobody. Then the
-// shover has to wait 5 s, as a ghost too. During that, and with nobody there who can be shoved, a press is an ordinary one:
+// shover has to wait 5 s, as a ghost too. During that, and with nobody there who can be shoved, a press is an ordinary one, or shoves the hot potato:
 // ghosts, players in transit or under protection, those already in a burning blast and those with no room behind them cannot be.
 // Bots shove a rival into fire, into a cell that burns within that 1 s or into the cross of their own bomb, which they then
 // blow at once, within a second, unless the rival's spilled bomb would reach them. For the sea they look only every 16 s, and without any
@@ -68,8 +70,8 @@
 // Each one also adds a cell of blast range (up to 5). The cells earned this way are lost on the scorer's own next
 // knockout; range from pickups stays.
 // Spilled bomb: the bomb a knocked-out player still has in hand falls onto their cell, or else onto a free cell next to it,
-// and blasts 0.25 s later at full range; only its own fuse sets it off. It, and every bomb it sets off, blasts for
-// whoever scored the knockout. The victim's slot stays full; the drowned, and those with an empty slot, spill nothing.
+// and blasts 0.25 s later at full range; only its own fuse sets it off. It, and every bomb it sets off but a shoved
+// hot potato, blasts for whoever scored the knockout; when nobody did, it counts for nobody. The victim's slot stays full; the drowned, and those with an empty slot, spill nothing.
 // Shield: a broken brick may leave one (20%); uncollected it is gone after 10 s. A player holds at most one, and it takes
 // the next blast for them, whoever's it is: no knockout, only the shield is lost. The sea drowns its carrier all the
 // same. A knockout or a new round takes an unused shield away.
@@ -98,14 +100,29 @@
 // Bots flee over a tile when that is the shortest or only way out of the fire, bomb where one is their way out, and take one now
 // and then on their walks; they look first whether they can get off its twin safely. Out of a dead end behind one they always do.
 //
-// Longer blasts: 110 s into a round, and again every 20 s, every normal bomb reaches a cell further. Bombs already
+// Longer blasts: 110 s into a round, and again every 20 s, every normal bomb reaches a cell further, the hot potato too. Bombs already
 // lying grow along; revenge and spilled bombs do not, and the reactor grows on its own clock. Fuses stay the same.
 //
 // Reactor: a neutral bomb on the centre cell, with open floor left and right of it. It has no running fuse; its range
 // grows by a cell every 12 s (2 up to 6). A blast sets it off as part of the chain reaction, so its
-// knockouts and shockwaves belong to the player who started that. A revenge bomb does not. A new one appears 25 s later.
+// knockouts and shockwaves belong to the player that blast counts for. A revenge bomb does not, nor a blast that counts for
+// nobody (a hot potato nobody shoved): it only stops there. A new one appears 25 s later.
 // While the swap token is due or lies on its cell there is none; the next one comes 25 s after the token was taken.
 // Bots set it off on rivals standing in its cross, and only when they can get out of that cross first.
+//
+// Hot potato: a second neutral bomb, which players shove around. The first one appears 4 s into a round and then one every 12 s,
+// at most 2 at a time: one more waits. It lands on the centre cell or, while a bomb or the swap token is there, right above,
+// below, left or right of it, and crushes a brick there without a drop. It blasts exactly 5 s after it appeared, shoved or not,
+// as far as a normal bomb without pickups; a blast sets it off sooner. A living player's fresh press with it on the next cell
+// the way they walk or face shoves it 3 cells straight ahead, less when a wall, a pillar, a brick, a bomb, a player or the sea is
+// in the way. That press does nothing else, and it neither needs nor starts the wait of the shoulder shove, which comes first
+// where both are possible. The potato passes over craters, the tile about to fall in, warp tiles and the swap token but never
+// stops on them, and it stops in the first cell that burns, where it goes off on the next tick. With no room to move it,
+// the press is an ordinary one. Of two players who press at once the nearest shoves it. Its blast counts for the last player who
+// shoved it, whatever set it off; for them it takes nobody's bomb slot and starts no recharge. One nobody has shoved counts for
+// whoever's blast set it off, or else for nobody.
+// A bot beside one shoves it, a second after it appeared at the earliest (sooner when another bomb is about to set it off), unless that leaves the bot no way out of the fire: rather at a rival,
+// else out of its own way. About one bot in three walks up to a potato close by for that while there is time; nobody chases one they shoved last.
 //
 // Swap token: once per round, 30 s in, it appears on the centre cell; a standing reactor gives way without a blast, any
 // other bomb there is waited for. The first player on the cell trades places with the leader and is safe from blasts for 1 s;
@@ -147,7 +164,7 @@ export interface PlayerData {
   walkCut: number; // ticks walking has taken off the current recharge, up to walkCutMaxTicks (0 while the slot is full)
   steps: number; // whole tiles walked and paid for during the current recharge (0 while the slot is full)
   bomb: string; // bomb type name (BOMB_TYPES)
-  held: boolean; // action held last tick (dropping a bomb, blowing it and shoving a rival all need a fresh press)
+  held: boolean; // action held last tick (dropping a bomb, blowing it and shoving a rival or a hot potato all need a fresh press)
   charge: number; // ticks the button has been held for a Heavy bomb, the tick of the drop included (0 = not charging)
   killer: string; // who was credited with this player's last knockout: the blast's owner or the shover, on a falling ring the rival in hitBy ("" = nobody / self)
   hitBy: string; // id of the last rival credited with a hit on this player this round: a blast that knocked them out or broke their shield, a shockwave or a shoulder shove ("" = nobody yet)
@@ -221,11 +238,14 @@ export const REACTOR_BOMB = "reactor";
 /** Entity id of the reactor: at most one stands at a time. */
 export const REACTOR_ID = "reactor";
 
+/** The neutral bomb players shove around. Not in BOMB_TYPES, so no player ever holds it; its owner is always "". */
+export const POTATO_BOMB = "potato";
+
 // --- entity data ---------------------------------------------------------------------------------------
 
 export interface BombData {
-  owner: string;
-  rootOwner: string; // owner of the bomb that started the chain reaction this bomb goes off in ("" = a reactor nothing has set off)
+  owner: string; // whose slot it is from ("" = nobody's: the reactor and hot potatoes)
+  rootOwner: string; // who its blast counts for: the owner of the bomb that started the chain reaction it goes off in, for a hot potato the last player who shoved it ("" = nobody: a reactor or potato no player has set off or shoved, or a bomb spilled in a blast that counts for nobody)
   fuse: number; // ticks left
   fuseMax: number;
   range: number;
@@ -234,10 +254,11 @@ export interface BombData {
   cy: number;
   grow?: number; // reactor only: ticks until its range next grows (0 = at its maximum)
   remote?: boolean; // its owner pressed to blow it: it goes off next tick, and their recharge starts TRIGGER_COST_TICKS longer
+  shoves?: number; // hot potato only: increments each time a player shoves it (client effect trigger)
 }
 
 export interface BlastData {
-  owner: string; // the bomb's root owner: credited with knockouts
+  owner: string; // the bomb's root owner: credited with knockouts ("" = nobody)
   ticksLeft: number;
   cx: number;
   cy: number;
@@ -273,6 +294,7 @@ export interface RoundData {
   reactorIn: number; // ticks until a new reactor appears (0 while one stands or the swap token lies there, or outside play)
   swapIn: number; // ticks until the swap token appears, held at 1 while a bomb lies on its cell (0 = it has appeared this round, or outside play)
   swapped: { by: string; leader: string; x: number; y: number } | null; // this round's swap: who took the token, the leader, and the spot in px where the leader stood and the taker landed; the leader landed on the centre cell (null = none yet)
+  potatoIn: number; // ticks until the next hot potato appears, held at 1 while potatoMax lie there or no place is free (0 = outside play)
   craterIn: number; // ticks until the next crater opens (0 = none left this round, or outside play)
   crater: number; // cell index of the tile about to fall in, marked for the last craterWarnTicks (-1 = none)
   pillars: Array<{ i: number; left: number }>; // sealed craters: cell index and ticks until each is an open crater again
@@ -298,6 +320,10 @@ export const REACTOR_CX = Math.floor(COLS / 2);
 export const REACTOR_CY = Math.floor(ROWS / 2);
 /** The reactor's fuse stays at this value: long enough that nothing takes it for a bomb about to go off. */
 const REACTOR_FUSE = 1_000_000;
+/** Where a hot potato appears, best first: the middle, then above and below it, where the corridors leave room to shove it sideways. */
+const POTATO_CELLS: ReadonlyArray<readonly [number, number]> = [
+  [REACTOR_CX, REACTOR_CY], [REACTOR_CX, REACTOR_CY - 1], [REACTOR_CX, REACTOR_CY + 1], [REACTOR_CX - 1, REACTOR_CY], [REACTOR_CX + 1, REACTOR_CY],
+];
 export const ARENA = { w: COLS * C, h: ROWS * C };
 /** The pairs of warp tiles on the core, which never sinks: point-symmetric, as the pair a round starts with. */
 const CORE_WARPS: ReadonlyArray<readonly [number, number]> = [
@@ -409,8 +435,10 @@ export function blastCovers(b: BlastData, cx: number, cy: number): boolean {
   return cx === b.cx && cy >= b.cy - b.up && cy <= b.cy + b.down;
 }
 
+/** A blast burning on this cell, rather one that counts for somebody. */
 function blastAt(w: World, cx: number, cy: number): Entity<BlastData> | undefined {
-  return bodies<BlastData>(w, "blast").find((b) => blastCovers(b.data, cx, cy));
+  const all = bodies<BlastData>(w, "blast").filter((b) => blastCovers(b.data, cx, cy));
+  return all.find((b) => b.data.owner !== "") ?? all[0];
 }
 
 /** Cells a bomb at (cx, cy) with this range would hit, as the grid stands now. */
@@ -430,19 +458,23 @@ export function crossCells(r: RoundData, cx: number, cy: number, range: number):
 
 /**
  * Ticks until each cell burns, sinks or falls in, as things stand now (0 = burning, Infinity = safe). A bomb in reach of an
- * earlier one goes off along with it; that is the only way the reactor does, while a spilled bomb waits for its own fuse.
+ * earlier one goes off along with it; that is the only way the reactor does, and only by a blast that counts for somebody,
+ * while a spilled bomb waits for its own fuse.
  * `without`: id of a bomb to leave out. `fires`: gets, per cell, the tick every single blast there starts at (below 0: burning).
  */
 function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Float64Array {
   const times = new Float64Array(COLS * ROWS).fill(Infinity);
+  const credited = new Float64Array(COLS * ROWS).fill(Infinity); // the same for blasts that count for somebody only
   for (const b of bodies<BlastData>(w, "blast")) for (const i of blastCells(b.data)) {
     times[i] = 0;
+    if (b.data.owner) credited[i] = 0;
     fires?.[i].push(b.data.ticksLeft - config.blastTicks);
   }
   const left = bodies<BombData>(w, "bomb").filter((b) => b.id !== without).map((b) => b.data);
   const due = (b: BombData) => {
     if (b.type === SPILL_BOMB) return b.fuse;
-    return Math.min(b.type === REACTOR_BOMB ? Infinity : b.fuse, times[idx(b.cx, b.cy)]);
+    if (b.type === REACTOR_BOMB) return credited[idx(b.cx, b.cy)];
+    return Math.min(b.fuse, times[idx(b.cx, b.cy)]);
   };
   while (left.length) {
     let k = 0;
@@ -450,8 +482,10 @@ function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Fl
     const [b] = left.splice(k, 1);
     const at = due(b);
     if (at === Infinity) break; // only an untouched reactor is left
+    const counts = b.rootOwner !== "" || credited[idx(b.cx, b.cy)] <= at; // by itself, or for whoever sets it off
     for (const i of crossCells(r, b.cx, b.cy, b.range)) {
       times[i] = Math.min(times[i], at);
+      if (counts) credited[i] = Math.min(credited[i], at);
       fires?.[i].push(at);
     }
   }
@@ -519,6 +553,9 @@ function spawnReactor(w: World): void {
   });
 }
 
+/** The cell the swap token lies on, or -1. */
+const tokenCell = (w: World) => (get<PickupData>(w, SWAP_ID)?.kind === "pickup" ? idx(REACTOR_CX, REACTOR_CY) : -1);
+
 /** Counts down to the swap token and puts it on the centre cell in place of the reactor; any other bomb there holds it back. True while it is due or lies there: no reactor appears. */
 function tickSwapToken(w: World, r: RoundData): boolean {
   if (r.swapIn > 1) {
@@ -552,6 +589,40 @@ function tickReactor(w: World, r: RoundData): void {
   }
 }
 
+// --- hot potato: appearing -------------------------------------------------------------------------------
+
+/**
+ * Counts down to the next hot potato and puts it on the first free one of POTATO_CELLS. Call it after tickReactor, so the
+ * reactor and the swap token have the first pick of the centre cell, and before explodeBombs.
+ */
+function tickPotato(w: World, r: RoundData): void {
+  if (r.potatoIn > 1) {
+    r.potatoIn--;
+    return;
+  }
+  const bombs = bombMap(w);
+  if ([...bombs.values()].filter((b) => b.data.type === POTATO_BOMB).length >= config.potatoMax) return;
+  const times = burnTimes(w, r);
+  const token = tokenCell(w);
+  const spot = POTATO_CELLS.find(([cx, cy]) => {
+    const i = idx(cx, cy);
+    const floor = landable(r, cx, cy) || blockOf(r.tiles[i])?.breakable;
+    return floor && !bombs.has(i) && i !== token && i !== r.crater && times[i] > 1; // 1: what goes off in this very tick
+  });
+  if (!spot) return;
+  const [cx, cy] = spot;
+  setTile(r, idx(cx, cy), "."); // a brick is crushed, and drops nothing
+  spawn<BombData>(w, {
+    kind: "bomb",
+    x: centre(cx),
+    y: centre(cy),
+    r: C * 0.38,
+    // + 1: explodeBombs takes the first tick off in this same tick
+    data: { owner: "", rootOwner: "", fuse: config.potatoFuseTicks + 1, fuseMax: config.potatoFuseTicks, range: config.blastRange + r.level * config.blastGrowCells, type: POTATO_BOMB, cx, cy },
+  });
+  r.potatoIn = config.potatoEveryTicks;
+}
+
 // --- round -----------------------------------------------------------------------------------------------
 
 function round(w: World): Entity<RoundData> {
@@ -563,7 +634,7 @@ function round(w: World): Entity<RoundData> {
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: SINK_START, ...blastGrowthAt(0), reactorIn: 0, craterIn: nextCrater(0, CRATER_START), crater: -1, pillars: [], warps: [], swapIn: config.swapTokenTicks, swapped: null },
+      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: SINK_START, ...blastGrowthAt(0), reactorIn: 0, potatoIn: config.potatoFirstTicks, craterIn: nextCrater(0, CRATER_START), crater: -1, pillars: [], warps: [], swapIn: config.swapTokenTicks, swapped: null },
     });
     startWarps(w, r.data);
     spawnReactor(w);
@@ -578,7 +649,7 @@ function round(w: World): Entity<RoundData> {
 function freeCells(w: World, r: RoundData): { best: number[]; good: number[]; ok: number[] } {
   const bombs = bombMap(w);
   const danger = dangerCells(w, r);
-  const token = get<PickupData>(w, SWAP_ID)?.kind === "pickup" ? idx(REACTOR_CX, REACTOR_CY) : -1; // open to walk on, but no place to be put on
+  const token = tokenCell(w); // open to walk on, but no place to be put on
   const floor = (x: number, y: number) => landable(r, x, y) && !bombs.has(idx(x, y)) && idx(x, y) !== r.crater;
   const taken = new Set<number>();
   for (const p of bodies<PlayerData>(w, "player")) if (!p.data.dead) taken.add(idx(cellOf(p.x), cellOf(p.y)));
@@ -686,6 +757,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
   r.data.crater = -1;
   r.data.pillars = [];
   r.data.reactorIn = 0;
+  r.data.potatoIn = config.potatoFirstTicks;
   r.data.swapIn = config.swapTokenTicks;
   r.data.swapped = null;
   spawnReactor(w);
@@ -735,6 +807,7 @@ function endRound(w: World, r: Entity<RoundData>): void {
   r.data.craterIn = 0;
   r.data.crater = -1;
   r.data.reactorIn = 0; // cleared with the bombs; the next one comes with the new round
+  r.data.potatoIn = 0;
   r.data.swapIn = 0;
   for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; p.data.charge = 0; p.data.seal = 0; clearShover(p.data); clearWarp(p.data); }
 }
@@ -854,7 +927,7 @@ function triggerBomb(b: BombData, p: Entity<PlayerData>): void {
 
 /** One more tick of a running charge; at heavyChargeTicks the bomb under the player becomes heavy. `holds`: button held, no movement input. */
 function tickCharge(bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, holds: boolean): void {
-  const b = bombs.get(idx(cellOf(p.x), cellOf(p.y)))?.data; // nobody else's bomb can lie there but a ghost's
+  const b = bombs.get(idx(cellOf(p.x), cellOf(p.y)))?.data; // nobody else's bomb can lie there but a ghost's or a hot potato
   if (!holds || !b || b.owner !== p.id) {
     p.data.charge = 0; // for good: the button is still down or already up, so only a new press starts another
     return;
@@ -1114,6 +1187,13 @@ function tickShoulders(w: World): void {
   }
 }
 
+/** The way a shove with this input goes: where the stick points, or else where the player faces. */
+function shoveDir(by: Entity<PlayerData>, inp: Input): [number, number] {
+  const [sx, sy] = stick(inp);
+  const side = sideways(inp.dx, inp.dy, sx, sy);
+  return sx || sy ? [side ? sx : 0, side ? 0 : sy] : [by.data.fx, by.data.fy];
+}
+
 interface Aim { to: Entity<PlayerData>; dx: number; dy: number; cells: number; dist: number }
 
 /**
@@ -1122,9 +1202,7 @@ interface Aim { to: Entity<PlayerData>; dx: number; dy: number; cells: number; d
  * caller. `burns`: cells on fire at that moment; whoever burns there already is not saved from it by a shove.
  */
 function shoveAim(r: RoundData, bombs: Map<number, Entity<BombData>>, by: Entity<PlayerData>, inp: Input, others: readonly Entity<PlayerData>[], burns: (i: number) => boolean): Aim | undefined {
-  const [sx, sy] = stick(inp);
-  const side = sideways(inp.dx, inp.dy, sx, sy);
-  const [dx, dy] = sx || sy ? [side ? sx : 0, side ? 0 : sy] : [by.data.fx, by.data.fy];
+  const [dx, dy] = shoveDir(by, inp);
   const here = cellUnder(by), ahead = idx(cellOf(by.x) + dx, cellOf(by.y) + dy);
   let aim: Aim | undefined;
   for (const to of others) {
@@ -1165,13 +1243,72 @@ function shoulderShoves(w: World, r: RoundData, bombs: Map<number, Entity<BombDa
   }
 }
 
+// --- hot potato: shoving ---------------------------------------------------------------------------------
+
+/**
+ * How many cells a shove along (dx, dy) takes the hot potato `b`: to the furthest one within potatoShoveCells where it may
+ * stop, or to the first of those that `burns` (0 = no room). `taken`: cells with a player who is in the way.
+ */
+function potatoReach(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, b: BombData, dx: number, dy: number, taken: Set<number>, burns = (i: number): boolean => blastAt(w, i % COLS, Math.floor(i / COLS)) !== undefined): number {
+  let reach = 0;
+  for (let k = 1; k <= config.potatoShoveCells; k++) {
+    const x = b.cx + dx * k, y = b.cy + dy * k;
+    const i = idx(x, y);
+    if (!flat(tileAt(r, x, y)) || bombs.has(i) || taken.has(i)) break;
+    if (!landable(r, x, y) || i === r.crater || i === tokenCell(w)) continue; // passes over
+    reach = k;
+    if (burns(i)) break;
+  }
+  return reach;
+}
+
+/**
+ * Every fresh press with a hot potato on the next cell and room behind it shoves that potato, one shove per potato and tick: the
+ * nearest player does it, ties go by id. Call it after shoulderShoves, whose presses are held by then. All these presses
+ * count as held from here on, the ones that came second too: they do nothing else.
+ */
+function potatoShoves(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, inputs: Readonly<Record<string, Input>>): void {
+  const potatoes = [...bombs.values()].filter((b) => b.data.type === POTATO_BOMB);
+  if (!potatoes.length) return;
+  const there = bodies<PlayerData>(w, "player").filter((p) => !p.data.dead && p.data.warp === 0);
+  const taken = new Set(there.map(cellUnder));
+  for (const b of potatoes) {
+    const cell = idx(b.data.cx, b.data.cy);
+    let pick: { by: Entity<PlayerData>; dx: number; dy: number; cells: number; dist: number } | undefined;
+    for (const by of there) {
+      const inp = inputs[by.id];
+      if (!inp?.action || by.data.held) continue;
+      const [dx, dy] = shoveDir(by, inp);
+      if (idx(cellOf(by.x) + dx, cellOf(by.y) + dy) !== cell) continue;
+      const cells = potatoReach(w, r, bombs, b.data, dx, dy, taken);
+      if (cells === 0) continue;
+      by.data.held = true;
+      const dist = Math.hypot(b.x - by.x, b.y - by.y);
+      if (!pick || dist < pick.dist || (dist === pick.dist && by.id < pick.by.id)) pick = { by, dx, dy, cells, dist };
+    }
+    if (!pick) continue;
+    bombs.delete(cell);
+    b.data.cx += pick.dx * pick.cells;
+    b.data.cy += pick.dy * pick.cells;
+    b.x = centre(b.data.cx);
+    b.y = centre(b.data.cy);
+    b.data.rootOwner = pick.by.id;
+    b.data.shoves = (b.data.shoves ?? 0) + 1;
+    bombs.set(idx(b.data.cx, b.data.cy), b);
+  }
+}
+
 // --- bombs going off -------------------------------------------------------------------------------------
+
+/** Who a bomb counts for once a blast of `owner` ("" = nobody) sets it off. */
+const setOffFor = (b: BombData, owner: string): string => (owner === "" || (b.type === POTATO_BOMB && b.rootOwner !== "") ? b.rootOwner : owner);
 
 /**
  * Burns down fuses and sets off due bombs. A bomb inside a blast (new or still burning) goes off in the
  * same tick and inherits the root owner of the bomb that set it off; this repeats until no bomb is left to trigger.
  * Revenge bombs go off here too, but a bomb set off by a revenge blast keeps its own root owner.
- * The reactor has no fuse to burn down and no owner to fall back on: only a blast that is no revenge blast sets it off.
+ * So does one set off by a blast that counts for nobody, and a hot potato somebody shoved always does (setOffFor).
+ * The reactor has no fuse to burn down and no owner to fall back on: only a blast that counts for somebody and is no revenge blast sets it off.
  * A spilled bomb is the opposite: only its own fuse sets it off.
  */
 function explodeBombs(w: World, r: RoundData): void {
@@ -1188,9 +1325,9 @@ function explodeBombs(w: World, r: RoundData): void {
       continue;
     }
     const lit = bodies<BlastData>(w, "blast").filter((e) => blastCovers(e.data, b.data.cx, b.data.cy));
-    const chain = lit.find((e) => !e.data.revenge);
+    const chain = lit.find((e) => !e.data.revenge && e.data.owner !== "");
     const burning = reactor ? chain !== undefined : lit.length > 0;
-    if (chain) b.data.rootOwner = chain.data.owner;
+    if (chain) b.data.rootOwner = setOffFor(b.data, chain.data.owner);
     if (b.data.fuse <= 0 || burning) { queue.push(b); going.add(b.id); }
   }
   const broken = new Set<number>(); // blocks broken this tick still stop later arms
@@ -1220,8 +1357,9 @@ function explodeBombs(w: World, r: RoundData): void {
         }
         const other = bombs.get(i);
         if (other) {
-          if (!going.has(other.id) && other.data.type !== SPILL_BOMB) {
-            other.data.rootOwner = b.data.rootOwner;
+          const deaf = other.data.type === SPILL_BOMB || (other.data.type === REACTOR_BOMB && b.data.rootOwner === "");
+          if (!going.has(other.id) && !deaf) {
+            other.data.rootOwner = setOffFor(other.data, b.data.rootOwner);
             going.add(other.id);
             queue.push(other);
           }
@@ -1587,6 +1725,13 @@ const BOT_CORE_STEPS = 14; // ... and look this many steps ahead for a way in be
 const BOT_BRICK_STEPS = 10; // a brick on the way to the core counts as this many steps: a bomb, its fuse and part of a recharge
 const BOT_BOMB_STEPS = 4; // ... and a bomb lying in the way as this many
 
+const BOT_POTATO_SHARE = 0.34; // share of the bots that walk to a hot potato to shove it, drawn anew for each potato
+const BOT_POTATO_CELLS = 5; // ... from up to this many steps away
+const BOT_POTATO_CLEAR_TICKS = 23; // ... and only with 1.5 s of its fuse left once they are there
+const BOT_POTATO_HIT_STEPS = 2; // ... going this many steps further for a side from which the shove hits a rival
+const BOT_POTATO_WAIT_TICKS = 15; // bots leave a new hot potato alone for its first second: people have the first go, but for one that another bomb is about to set off
+const BOT_POTATO_TURN = 4; // ... and shove one on one tick in this many, the same for all of them: so two never bat it to and fro in a blur
+
 function hash(...n: number[]): number {
   let h = 2166136261;
   for (const v of n) h = Math.imul(h ^ (v | 0), 16777619) >>> 0;
@@ -1792,6 +1937,7 @@ function blowable(w: World, me: Entity<PlayerData>): BombData | undefined {
 /**
  * Whether blowing its bomb `own` now would hurt one of these rivals, each on the cell `at` gives, but not the bot where it
  * stands. The blast comes next tick, from this bomb and all it sets off, and a moment later from the bombs its victims spill.
+ * A hot potato a rival shoved goes off for that rival: whoever it hits does not count.
  */
 function blowHits(w: World, r: RoundData, me: Entity<PlayerData>, own: BombData, rivals: readonly Entity<PlayerData>[], at: (p: Entity<PlayerData>) => number = cellUnder): boolean {
   const prey = rivals.filter((p) => p.data.protect <= 0 && !p.data.shield);
@@ -1799,20 +1945,23 @@ function blowHits(w: World, r: RoundData, me: Entity<PlayerData>, own: BombData,
 
   const start = cellUnder(me);
   const fire = new Set<number>();
-  const going: Array<{ cx: number; cy: number; range: number }> = [own]; // grows while the chain reaction runs
+  const going: Array<{ cx: number; cy: number; range: number; by: string }> = [{ cx: own.cx, cy: own.cy, range: own.range, by: me.id }]; // grows while the chain reaction runs
   const waiting = bodies<BombData>(w, "bomb").map((b) => b.data).filter((b) => b !== own && b.type !== SPILL_BOMB);
   let hits = 0;
   for (const b of going) {
     for (const i of crossCells(r, b.cx, b.cy, b.range)) fire.add(i);
     if (fire.has(start)) return false;
-    for (let k = waiting.length - 1; k >= 0; k--) if (fire.has(idx(waiting[k].cx, waiting[k].cy))) going.push(...waiting.splice(k, 1));
+    for (let k = waiting.length - 1; k >= 0; k--) if (fire.has(idx(waiting[k].cx, waiting[k].cy))) {
+      const [o] = waiting.splice(k, 1);
+      going.push({ cx: o.cx, cy: o.cy, range: o.range, by: setOffFor(o, b.by) });
+    }
     for (let k = prey.length - 1; k >= 0; k--) {
       if (!fire.has(at(prey[k]))) continue;
       const [p] = prey.splice(k, 1);
-      hits++;
+      if (b.by === me.id) hits++;
       // The bomb in their hand spills and blasts too, too soon to get away from it.
       const cx = at(p) % COLS, cy = Math.floor(at(p) / COLS);
-      if (tileAt(r, cx, cy) === "." && liveBombs(w, p.id) < p.data.bombs) going.push({ cx, cy, range: bombRange(r, p.data) });
+      if (tileAt(r, cx, cy) === "." && liveBombs(w, p.id) < p.data.bombs) going.push({ cx, cy, range: bombRange(r, p.data), by: b.by });
     }
   }
   if (!hits) return false;
@@ -2137,7 +2286,90 @@ function botFlees(w: World, r: RoundData, me: Entity<PlayerData>, n: number, tim
   return steer(me, best === start ? start : firstStep(prev, start, best), false);
 }
 
-/** Bot: flee danger, shove a rival, seal the crater it is in, blow its bomb on a rival, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
+/**
+ * What a bot does about the hot potatoes near it, or null: shove the one beside it, or walk to a cell beside one to do that. Call it before
+ * the bot flees, for whoever stands beside a potato stands in its cross. `times`: botTimes.
+ */
+function botPotato(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times: Float64Array, rivals: Entity<PlayerData>[]): Input | null {
+  const start = cellUnder(me);
+  const steps = (b: BombData, i: number) => Math.abs(b.cx - (i % COLS)) + Math.abs(b.cy - Math.floor(i / COLS));
+  /** The bot is one of those who walk to it. By the tick it appeared on, which tells the potatoes of a round apart and never changes. */
+  const drawn = (b: BombData) => b.rootOwner !== me.id && times[idx(b.cx, b.cy)] >= BOT_POTATO_CLEAR_TICKS
+    && hash(n, w.tick + b.fuse - b.fuseMax, r.round, 4) % 100 < BOT_POTATO_SHARE * 100;
+  // Cheap checks first, for this runs for every bot. 1: the last tick of a fuse comes before the press counts.
+  const near = bodies<BombData>(w, "bomb").filter(({ data: b }) => b.type === POTATO_BOMB && b.fuse > 1 && (steps(b, start) === 1 || (steps(b, start) <= BOT_POTATO_CELLS + 1 && drawn(b))));
+  if (!near.length || r.warps.includes(start) || r.tiles[start] !== ".") return null;
+
+  const bombs = bombMap(w);
+  const fire = fireNext(w, r, bombs);
+  const taken = new Set(rivals.map(cellUnder));
+  const perStep = C / speedOf(me.data);
+  /** What a shove of b along (dx, dy) does for the bot, which stands behind it in `wait` ticks: null = no room, or no way out of the fire after it. */
+  const shoved = (b: Entity<BombData>, dx: number, dy: number, wait: number): { hits: boolean; clear: boolean } | null => {
+    const from = idx(b.data.cx - dx, b.data.cy - dy);
+    const cells = potatoReach(w, r, bombs, b.data, dx, dy, taken, (i) => fire.has(i));
+    if (!cells) return null;
+    const cx = b.data.cx + dx * cells, cy = b.data.cy + dy * cells;
+    // The world after it, for the same look at danger as ever: shoved, the potato also sets off the reactor.
+    const moved: Entity<BombData> = { ...b, data: { ...b.data, cx, cy, rootOwner: me.id } };
+    const after: World = { ...w, entities: { ...w.entities, [b.id]: moved as unknown as Entity } };
+    const then = botTimes(after, r);
+    const clear = then[from] === Infinity;
+    if (!clear) {
+      const late = wait + perStep / 2; // the bot need not be in the middle of its cell
+      if (then[from] <= late + perStep) return null;
+      const { passable } = botWays(after, r, me, then);
+      if (!bfs(from, (i, d) => passable(i, d, late)).dist.some((d, i) => d > 0 && then[i] === Infinity)) return null;
+    }
+    const cross = new Set(crossCells(r, cx, cy, b.data.range));
+    return { hits: rivals.some((p) => p.data.protect <= 0 && !p.data.shield && cross.has(cellUnder(p))), clear };
+  };
+
+  // Beside one: shove it.
+  let best: { inp: Input; b: Entity<BombData>; rank: number } | undefined;
+  for (const b of near) {
+    if (steps(b.data, start) !== 1) continue;
+    const dx = b.data.cx - (start % COLS), dy = b.data.cy - Math.floor(start / COLS);
+    const inp: Input = { dx, dy, action: true };
+    // A rival in front of the bot would get the shove instead.
+    if (me.data.shoveCd <= 1 && shoveAim(r, bombs, me, inp, rivals, (i) => fire.has(i))) continue;
+    const does = shoved(b, dx, dy, me.data.held ? 1 : 0);
+    if (!does || (b.data.rootOwner === me.id && !does.hits && !does.clear)) continue;
+    const rank = (does.hits ? 2 : 0) + (does.clear ? 1 : 0);
+    if (!best || rank > best.rank) best = { inp, b, rank };
+  }
+  if (best) {
+    const { cx, cy, fuseMax, fuse } = best.b.data;
+    const age = fuseMax - fuse;
+    const doomed = times[idx(cx, cy)] < fuse; // another bomb is about to set it off
+    const { held } = me.data; // then it lets go on the tick before, for a fresh press
+    if ((doomed || age >= BOT_POTATO_WAIT_TICKS) && (age + (held ? 1 : 0)) % BOT_POTATO_TURN === 0) return { ...best.inp, action: !held };
+  }
+
+  // Walk up to one, through its cross if need be, but through no other fire.
+  if (collapsing(r, BOT_CORE_LEAD) && fallsIn(r, start) < Infinity) return null; // the core comes first
+  for (const b of near) {
+    if (!drawn(b.data)) continue;
+    const { cx, cy } = b.data;
+    const due = times[idx(cx, cy)]; // sooner than its fuse when another bomb sets it off
+    const others = botTimes(w, r, b.id);
+    if (others[start] <= perStep) continue;
+    const { passable } = botWays(w, r, me, others);
+    const { dist, prev } = bfs(start, (i, d) => d <= BOT_POTATO_CELLS && passable(i, d));
+    let goal = -1, cost = Infinity;
+    for (const [dx, dy] of DIRS) {
+      const i = idx(cx - dx, cy - dy), d = dist[i];
+      if (d < 0 || d >= cost || taken.has(i) || due - d * perStep < BOT_POTATO_CLEAR_TICKS) continue;
+      const does = shoved(b, dx, dy, d * perStep);
+      const c = does ? d + (does.hits ? 0 : BOT_POTATO_HIT_STEPS) : Infinity;
+      if (c < cost) { cost = c; goal = i; }
+    }
+    if (goal >= 0) return steer(me, goal === start ? start : firstStep(prev, start, goal), false);
+  }
+  return null;
+}
+
+/** Bot: shove a hot potato, flee danger, shove a rival, seal the crater it is in, blow its bomb on a rival, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
   const me = get<PlayerData>(w, id);
@@ -2159,6 +2391,8 @@ function botInput(w: World, id: string, n: number): Input {
   for (const p of rivals) if (p.data.protect <= 0) targets.add(idx(cellOf(p.x), cellOf(p.y)));
 
   const calm = (i: number) => walkable(i) && !danger.has(i);
+  const potato = botPotato(w, r, me, n, times, rivals); // before it flees: beside one it is always in its cross
+  if (potato) return potato;
   if (danger.has(start)) {
     const run = botFlees(w, r, me, n, times);
     return run.action ? run : botShoves(w, r, me, n, times, rivals, calm, run) ?? run;
@@ -2312,9 +2546,11 @@ export const rules: GameRules = {
     tickShoulders(w); // before any shove or blast of this tick: both clocks start at their full length
     // Before explodeBombs too: a new reactor stands exactly reactorRespawnTicks ticks after the old one blew up.
     tickReactor(w, r);
+    tickPotato(w, r);
     explodeBombs(w, r);
     const bombs = bombMap(w);
     shoulderShoves(w, r, bombs, inputs); // after the blasts went off, so nobody is shoved past a new one, and before anybody moves or uses their press
+    potatoShoves(w, r, bombs, inputs); // likewise, with the presses that shoved nobody
     for (const p of players) {
       const d = p.data;
       const inp = inputs[p.id];

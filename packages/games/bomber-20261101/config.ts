@@ -74,6 +74,13 @@ export const config = {
   reactorMaxRange: 6, // it never grows past this
   reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
 
+  // Hot Potato (neutral bomb players shove around; its blast reaches as far as a normal bomb's: blastRange plus the late-round growth)
+  potatoFirstTicks: 60, // the first one of a round appears after 4 s
+  potatoEveryTicks: 180, // and another one every 12 s after that
+  potatoMax: 2, // never more than this many alive at once; one that is due waits
+  potatoFuseTicks: 75, // 5 s from appearing to its blast, shoved or not
+  potatoShoveCells: 3, // tiles a player's press shoves it straight ahead (fewer when something is in the way)
+
   // Swap token (one per round, on the centre cell; whoever takes it trades places with the chain leader)
   swapTokenTicks: 450, // 30 s into a round it appears
   swapImmunityTicks: 15, // 1 s in which blasts do not hurt whoever took it
