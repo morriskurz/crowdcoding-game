@@ -1109,6 +1109,115 @@ describe("bomb slot", () => {
   });
 });
 
+describe("bots walk their recharge shorter", () => {
+  /** A bot alone with an empty slot, and nothing coming up that could disturb it. */
+  function lone(cx: number, cy: number): World {
+    const w = arena({ bot: [cx, cy] });
+    noSink(w);
+    noCraters(w);
+    rd(w).speedIn = 1e9;
+    delete w.entities[REACTOR_ID];
+    rd(w).reactorIn = 1e9;
+    Object.assign(pl(w, "bot").data, { bombs: 0, extraIn: config.extraBombTicks });
+    return w;
+  }
+  /** Lets bot n play until its slot is full; returns the ticks that took and the cells it was on, one entry per change. */
+  function refill(w: World, n: number): { ticks: number; path: number[] } {
+    const at = () => idx(cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y));
+    const path = [at()];
+    let ticks = 0;
+    while (pl(w, "bot").data.bombs === 0) {
+      tick(w, { bot: rules.bot!(w, "bot", n) });
+      ticks++;
+      if (at() !== path[path.length - 1]) path.push(at());
+    }
+    return { ticks, path };
+  }
+  const EARLY = config.extraBombTicks - config.walkCutTicks; // one cut: a second one would need 64 ticks of walking
+
+  it("in the open they never pause or turn back, so the slot is full 1 s early", () => {
+    for (let n = 0; n < 12; n++) {
+      for (const [cx, cy] of [[5, 5], [1, 1], [13, 6], [7, 11]] as const) {
+        const { ticks, path } = refill(lone(cx, cy), n);
+        expect({ n, cx, cy, ticks }).toEqual({ n, cx, cy, ticks: EARLY });
+        expect(path.some((c, i) => i > 1 && c === path[i - 2])).toBe(false);
+      }
+    }
+  });
+
+  it("in a pocket of two cells they go to and fro between the middles, in one of a single cell they stay", () => {
+    const w = lone(1, 1);
+    setTile(w, 1, 2, "#");
+    setTile(w, 3, 1, "#");
+    const xs: number[] = [];
+    for (let t = 0; t < EARLY; t++) {
+      tick(w, { bot: rules.bot!(w, "bot", 1) });
+      xs.push(pl(w, "bot").x);
+    }
+    expect(pl(w, "bot").data.bombs).toBe(1);
+    const turns = xs.filter((x, i) => i > 0 && i < xs.length - 1 && (x - xs[i - 1]) * (xs[i + 1] - x) < 0);
+    expect(turns.length).toBeGreaterThanOrEqual(4);
+    expect(turns.every((x) => x === centre(1) || x === centre(2))).toBe(true);
+
+    const cell = lone(1, 1);
+    setTile(cell, 1, 2, "#");
+    setTile(cell, 2, 1, "#");
+    expect(refill(cell, 1)).toEqual({ ticks: config.extraBombTicks, path: [idx(1, 1)] });
+  });
+
+  it("fleeing without a bomb to drop, they go two steps further for a safe place with room to walk", () => {
+    // The bomb burns the top row up to (6,1). One step down from the bot is a dead end of one cell; right of the fire is room.
+    const flee = (bombsHeld: number) => {
+      const w = lone(5, 1);
+      setTile(w, 5, 2, ".");
+      setTile(w, 5, 3, "#");
+      for (const x of [1, 2, 3]) setTile(w, x, 1, "#");
+      Object.assign(pl(w, "bot").data, bombsHeld ? { bombs: 1, extraIn: 0 } : {});
+      spawn<BombData>(w, { kind: "bomb", x: centre(4), y: centre(1), r: 1, data: { owner: "x", rootOwner: "x", fuse: 45, fuseMax: 45, range: 2, type: "normal", cx: 4, cy: 1 } });
+      const { dx, dy } = rules.bot!(w, "bot", 1);
+      return [dx, dy];
+    };
+    expect(flee(0)).toEqual([1, 0]);
+    expect(flee(1)).toEqual([0, 1]); // armed: the nearest safe cell, as ever
+  });
+
+  it("over whole rounds they walk nearly whenever a safe step exists, and never step from safety into danger", () => {
+    let could = 0, moved = 0;
+    const wrong: unknown[] = [];
+    for (const seed of [1, 2, 3]) {
+      const w = createWorld(seed);
+      rules.init!(w);
+      const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
+      for (const id of ids) joinPlayer(w, rules, id, id);
+      while (rd(w).phase === "play") {
+        const danger = dangerCells(w, rd(w));
+        const laid = new Set(bodies<BombData>(w, "bomb").map((b) => idx(b.data.cx, b.data.cy)));
+        const safe = (i: number) => rd(w).tiles[i] === "." && !laid.has(i) && !danger.has(i);
+        const free = ids.filter((id) => {
+          const { x, y, data: d } = pl(w, id);
+          const c = idx(cellOf(x), cellOf(y));
+          return !d.dead && d.extraIn > 1 && !danger.has(c) && DIRS.some(([dx, dy]) => safe(c + dx + dy * config.cols));
+        });
+        const was = new Map(free.map((id) => [id, idx(cellOf(pl(w, id).x), cellOf(pl(w, id).y))]));
+        const inputs = Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)]));
+        const shoves = new Map(free.map((id) => [id, pl(w, id).data.shoved]));
+        tick(w, inputs);
+        for (const id of free) {
+          const p = pl(w, id);
+          if (p.data.dead || p.data.shoved > shoves.get(id)!) continue; // knocked out or pushed, not walked
+          could++;
+          if (p.vx || p.vy) moved++;
+          const c = idx(cellOf(p.x), cellOf(p.y));
+          if (c !== was.get(id) && danger.has(c)) wrong.push([seed, w.tick, id, c]);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(could).toBeGreaterThan(3000);
+    expect(moved / could).toBeGreaterThan(0.95); // measured 0.99, and 0.79 when they walked to a target and waited there
+  });
+});
+
 describe("knockouts", () => {
   it("chain reaction: every knockout goes to the owner of the bomb that started it", () => {
     const w = arena({ a: [1, 1], b: [3, 1], c: [5, 1] });

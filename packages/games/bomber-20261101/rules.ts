@@ -1083,6 +1083,7 @@ const BOT_PICKUP_CELLS = 8; // bots go for a speed pickup or shield up to this m
 const BOT_AWAY_TICKS = 45; // ... and do not walk back onto their spawn cell for 3 s
 const BOT_ESCAPE_CELLS = 4; // bots bomb only with a safe cell this many steps away: 32 ticks at normal speed, well within the fuse
 const BOT_HEAVY_ESCAPE_CELLS = 6; // ... and charge one only with such a cell this close: 48 ticks, well within the heavy fuse
+const BOT_ROOM_DETOUR = 2; // a fleeing bot without a bomb to drop goes this many steps further for a safe cell with room to walk
 const BOT_HEAVY_SHARE = 0.6; // share of cells on which a bot charges its bomb, if it can get away from it
 
 function hash(...n: number[]): number {
@@ -1209,6 +1210,26 @@ function botHolds(w: World, r: RoundData, me: Entity<PlayerData>, n: number): bo
   return botWays(w, r, me, times).escape(start, own.data.range + config.heavyRangeBonus, BOT_HEAVY_ESCAPE_CELLS, config.heavyChargeTicks - me.data.charge);
 }
 
+/**
+ * A walk that never rests, for a bot whose recharge runs: every walkCutTiles tiles shorten it. Which way it faces is all it
+ * has to remember, so this needs no target: straight on until the middle of the next cell, there any way but back, and back
+ * only where nothing else is open (in a dead end, or to and fro in a pocket of two cells). `open`: safe to step on now.
+ */
+function strollStep(me: Entity<PlayerData>, n: number, salt: number, open: (i: number) => boolean): number {
+  const cx = cellOf(me.x), cy = cellOf(me.y);
+  const { fx, fy } = me.data;
+  const start = idx(cx, cy);
+  const ahead = idx(cx + fx, cy + fy);
+  const past = (me.x - centre(cx)) * fx + (me.y - centre(cy)) * fy; // px beyond the middle, below 0 on the way to it
+  const near = speedOf(me.data) / 2; // as in steer
+  if (past > near && open(ahead)) return ahead; // on the way out of this cell: go through with it
+  if (past < -near) return start; // to the middle first: a turn shows as facing, and would be chosen anew from there
+  const ways = DIRS.filter(([dx, dy]) => dx !== -fx || dy !== -fy).map(([dx, dy]) => idx(cx + dx, cy + dy)).filter(open);
+  if (ways.length) return ways[hash(n, start, salt) % ways.length];
+  const back = idx(cx - fx, cy - fy);
+  return open(back) ? back : start;
+}
+
 /** Bot: flee danger, fetch pickups, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
@@ -1231,8 +1252,16 @@ function botInput(w: World, id: string, n: number): Input {
 
   if (danger.has(start)) {
     const { dist, prev } = bfs(start, (i, d) => passable(i, d));
-    let best = -1;
-    for (let i = 0; i < dist.length; i++) if (dist[i] > 0 && !danger.has(i) && (best < 0 || dist[i] < dist[best])) best = i;
+    // The nearest safe cell. With the bomb out or the slot empty, one with a safe cell beside it may lie a little further:
+    // there the bot can walk its recharge shorter instead of waiting on the spot.
+    const paces = liveBombs(w, id) >= me.data.bombs;
+    const roomy = (i: number) => DIRS.some(([dx, dy]) => { const c = i + dx + dy * COLS; return walkable(c) && !danger.has(c); });
+    let best = -1, cost = Infinity;
+    for (let i = 0; i < dist.length; i++) {
+      if (dist[i] <= 0 || danger.has(i)) continue;
+      const c = dist[i] + (paces && !roomy(i) ? BOT_ROOM_DETOUR : 0);
+      if (c < cost) { cost = c; best = i; }
+    }
     if (best < 0) {
       // No safe cell in reach: go (or stay) where it burns last, and hope.
       best = start;
@@ -1256,8 +1285,8 @@ function botInput(w: World, id: string, n: number): Input {
 
   // Fresh spawn: first step off the spawn cell to a fixed open neighbour, so a crowd that spawns
   // together spreads out (and visibly starts moving) before anyone bombs. Not when the spawn cell is going or gone:
-  // the bot fled it, and the way to that neighbour may lead back over it.
-  if (me.data.protect > config.protectTicks - BOT_SETTLE_TICKS && me.data.home >= 0 && r.tiles[me.data.home] === "." && stays(me.data.home)) {
+  // the bot fled it, and the way to that neighbour may lead back over it. Nor while the slot recharges: that walk (below) leaves by itself.
+  if (me.data.extraIn <= 0 && me.data.protect > config.protectTicks - BOT_SETTLE_TICKS && me.data.home >= 0 && r.tiles[me.data.home] === "." && stays(me.data.home)) {
     const hx = me.data.home % COLS, hy = Math.floor(me.data.home / COLS);
     const open: number[] = [];
     for (const [dx, dy] of DIRS) {
@@ -1288,9 +1317,12 @@ function botInput(w: World, id: string, n: number): Input {
     return steer(me, start, false); // wait here for the turn
   }
 
+  const slot = Math.floor((w.tick + n * 11) / 30);
+  // An empty slot: nothing to bomb with, and walking fills it sooner. The step keeps off danger like every other one below.
+  if (me.data.extraIn > 0) return steer(me, strollStep(me, n, slot, (i) => walkable(i) && !danger.has(i)), false);
+
   // Never step into a line of fire or onto land about to sink or fall in: the bot would turn back to flee, over and over.
   const { dist, prev } = bfs(start, (i) => walkable(i) && !danger.has(i));
-  const slot = Math.floor((w.tick + n * 11) / 30);
   let best = -1;
   if (armed) {
     // Nearest first (ties broken by a fixed per-bot order), so every step brings the bot closer and it
