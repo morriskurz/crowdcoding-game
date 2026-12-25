@@ -7,5 +7,47 @@
     "The rules are unchanged: rules.ts has no diff, craters still open and swallow players, and standing in one for 1 s still makes a blocking pillar for 10 s (existing rules tests)",
     "No new text on the field"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "An open crater is drawn as one 32 px dark-gray tile with dark cracks, centred in its cell and clearly different from floor, brick and wall in a late-round screenshot",
+          "met": true,
+          "evidence": ".orchestrator/played/after-phone-seal.png and after-wide-seal.png (real rules, 8 bots, 0:05 left, 5 open craters): gray cracked squares, distinct from navy floor and violet walls; bricks compared in craters/close-half.png. assets.test.ts checks the 32 px centred square."
+        },
+        {
+          "text": "A sealed crater is drawn as the same cracked tile plus a 4 px white rim, readable at phone size as 'blocked' (screenshot)",
+          "met": true,
+          "evidence": "played/after-phone-seal.png: the one pillar is the only tile with a thick white frame and stands out among 5 open craters at 390x844. assets.test.ts checks same square, same cracks, rim width 4."
+        },
+        {
+          "text": "The old pit art, the raised stone block, the cracks growing over it and the stones filling the pit are deleted from assets.ts, and nothing new is drawn in their place",
+          "met": true,
+          "evidence": "Diff removes drawCrater, drawSealed, FILL_STONES, FRONT_STONES, drawStones, drawSealing and SEAL_CRACK_TICKS; grep finds none left. The amber sealing arc became the white rim building up. Base render of the same state (.orchestrator/craters-before/close-half.png) shows the old art, craters/close-hal"
+        },
+        {
+          "text": "The rules are unchanged: rules.ts has no diff, craters still open and swallow players, and standing in one for 1 s still makes a blocking pillar for 10 s (existing rules tests)",
+          "met": true,
+          "evidence": "rules.ts and rules.test.ts have no diff against origin/main; sealTicks 15 and sealedTicks 150 unchanged in config.ts; I ran the game's tests: 503 of 503 pass."
+        },
+        {
+          "text": "No new text on the field",
+          "met": true,
+          "evidence": "played/before-phone-seal.png and after-phone-seal.png of the same played round show the same texts; the diff adds no text drawing and assets.test.ts expects none while sealing and on pillars."
+        }
+      ],
+      "findings": [
+        "note: the standard before/after clip does not show this feature (it ends at 2:50 on the clock, craters open 90 s into a round). visible=true rests on a played late round rendered with both versions (.orchestrator/played/{before,after}-phone-seal.png), not on the clip that voters see. No game-file fix without changing the rules.",
+        "minor: while your own player seals a crater, the white rim merges with their white outline (craters/close-own-player.png), so progress is harder to read than the old amber arc: drawSealRim in assets.ts. It lasts 1 s; not blocking.",
+        "older: the recharge seconds ('3s') are drawn over the charge bar above a player, and in crowds several charge bars stack over each other and over players (played/before-phone-seal.png): the charge bar drawing in assets.ts.",
+        "older: the 'bot3 +1 KO' popup lies over tiles at the edge of the island, covering a crater (played/before-phone-seal.png): the KO event text in assets.ts."
+      ],
+      "packagesTree": "b5600a691bb39d50d9ea85ebc2db816db0408296+dadbb75bc15f232b309c4ef2c22aefa3b39fe26f",
+      "at": "2026-12-25T07:12:30.971Z"
+    }
+  ]
 }
