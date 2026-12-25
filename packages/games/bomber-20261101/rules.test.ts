@@ -1179,9 +1179,9 @@ describe("remote trigger", () => {
     }
   });
 
-  it("costs 6 of 20 segments: the next bomb drops exactly 78 ticks after the blast, 60 after one that went off by itself", () => {
-    expect(TRIGGER_COST_TICKS).toBe(18);
-    for (const [press, ticks] of [[true, 78], [false, 60]] as const) {
+  it("costs exactly 1 s: the next bomb drops 75 ticks after the blast, 60 after one that went off by itself", () => {
+    expect(TRIGGER_COST_TICKS).toBe(15);
+    for (const [press, ticks] of [[true, 75], [false, 60]] as const) {
       for (const wait of [ticks - 1, ticks]) {
         const w = out();
         if (press) tick(w, { a: bomb });

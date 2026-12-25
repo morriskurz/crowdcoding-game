@@ -8,14 +8,14 @@
 // charge until a new press drops a bomb, and the bomb stays a normal one on its own fuse. In all else a heavy bomb counts
 // as the normal bomb it was. Bots charge some of theirs, where they can get out of the longer reach.
 // Remote trigger: while their bomb lies on the field, a living player's fresh press blows it on the next tick, Heavy or not,
-// from anywhere but the bomb's own cell (there a press does nothing). The price: the recharge after it takes 1.2 s longer.
+// from anywhere but the bomb's own cell (there a press does nothing). The price: the recharge after it takes 1 s longer.
 // Bots do it with many of their bombs, after 1 s at the earliest: when it hits a rival and they are out of the fire themselves.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in one is
 // credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part.
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
-// is empty and recharges: 4 s later they can drop the next one (5.2 s after a remote trigger). Their own knockout neither refills the slot nor stops
+// is empty and recharges: 4 s later they can drop the next one (5 s after a remote trigger). Their own knockout neither refills the slot nor stops
 // the recharge, which runs on while they are a ghost. A bomb lost without a blast (sunk, fallen in) leaves the slot full.
 // Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included.
 // Like knockouts, crates count for whoever started the chain reaction, ghosts too. A full slot gains nothing from them.
@@ -226,8 +226,8 @@ export const WATER = "~";
 export const CRATER = "o";
 /** Tile char of a sealed crater: like '#' it stops walkers, shoves, bombs and blasts and cannot be broken. After sealedTicks it is a CRATER again. */
 export const PILLAR = "P";
-/** Ticks a remote trigger adds to the recharge after it: triggerCostSegments segments of the bar over the player. */
-export const TRIGGER_COST_TICKS = Math.round((config.extraBombTicks * config.triggerCostSegments) / config.barSegments);
+/** Ticks a remote trigger adds to the recharge after it (1 s). */
+export const TRIGGER_COST_TICKS = config.triggerCostTicks;
 const COLS = config.cols;
 const ROWS = config.rows;
 const C = config.cell;
