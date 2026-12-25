@@ -14,9 +14,8 @@
 // One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
 // is empty and recharges: 4 s later they can drop the next one. Their own knockout neither refills the slot nor stops
 // the recharge, which runs on while they are a ghost. A bomb lost without a blast (sunk, fallen in) leaves the slot full.
-// Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included,
-// and every 5th of the round fills an empty slot at once. Like knockouts, crates count for whoever started the chain
-// reaction, ghosts too. With the slot full they only count: never a second bomb. The count starts at 0 each round.
+// Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included.
+// Like knockouts, crates count for whoever started the chain reaction, ghosts too. A full slot gains nothing from them.
 // Walking: while the slot recharges, every tile the player really walks takes about 1/4 s off it at once (4 tiles: exactly
 // 1 s), at most 10 s per recharge.
 // Pushing against a wall, being shoved and drifting as a ghost do not count, and nothing is saved up while the slot is full.
@@ -92,7 +91,6 @@ export interface PlayerData {
   walked: number; // px walked towards the next tile that shortens the recharge, below one cell (0 = slot full, or walking has cut all it can)
   walkCut: number; // ticks walking has taken off the current recharge, up to walkCutMaxTicks (0 while the slot is full)
   steps: number; // whole tiles walked and paid for during the current recharge (0 while the slot is full)
-  crates: number; // blocks broken this round, kept through an own knockout; every cratesPerRefund-th fills an empty slot
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (a bomb needs a fresh press)
   charge: number; // ticks the button has been held for a Heavy bomb, the tick of the drop included (0 = not charging)
@@ -549,7 +547,6 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.range = config.blastRange;
     d.koRange = 0;
     fillSlot(d);
-    d.crates = 0;
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
     d.lead = false;
@@ -763,16 +760,13 @@ function fillSlot(d: PlayerData): void {
   d.steps = 0;
 }
 
-/** Counts `n` blocks broken in one tick for a player. An empty slot recharges faster by them, or is full at once. */
+/** `n` blocks broken in one tick shorten the running recharge of the player credited with them. A full slot gains nothing. */
 function creditCrates(w: World, owner: string, n: number): void {
   const p = get<PlayerData>(w, owner);
   if (!p || p.kind !== "player") return;
   const d = p.data;
-  const refunds = Math.floor(d.crates / config.cratesPerRefund);
-  d.crates += n;
   if (d.extraIn <= 0) return; // the slot is full: never a second bomb
-  const refund = Math.floor(d.crates / config.cratesPerRefund) > refunds;
-  d.extraIn = refund ? 0 : Math.max(0, d.extraIn - n * config.crateCutTicks);
+  d.extraIn = Math.max(0, d.extraIn - n * config.crateCutTicks);
   if (d.extraIn === 0) fillSlot(d);
 }
 
@@ -1353,7 +1347,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, walked: 0, walkCut: 0, steps: 0, crates: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
