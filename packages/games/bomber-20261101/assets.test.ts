@@ -3635,7 +3635,7 @@ describe("craters", () => {
     const rects: { style: string; alpha: number; x: number; y: number }[] = [];
     const fills: string[] = [], strokes: { style: string; len: number; w: number; reach: number }[] = [], scales: number[] = [], texts: string[] = [];
     const images: { img: unknown; x: number; y: number; w: number }[] = [];
-    const shapes: { style: string; x: number; y: number; w: number; h: number }[] = []; // the box of each filled path
+    const shapes: { style: string; alpha: number; x: number; y: number; w: number; h: number }[] = []; // the box of each filled path
     let len = 0, px = 0, py = 0, xs: number[] = [], ys: number[] = [];
     const add = (x: number, y: number) => { xs.push(x); ys.push(y); };
     const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
@@ -3649,9 +3649,10 @@ describe("craters", () => {
         if (prop === "fill") return () => {
           fills.push(String(t.fillStyle));
           const x = Math.min(...xs), y = Math.min(...ys);
-          shapes.push({ style: String(t.fillStyle), x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y });
+          shapes.push({ style: String(t.fillStyle), alpha: Number(t.globalAlpha), x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y });
         };
         if (prop === "stroke") return () => { strokes.push({ style: String(t.strokeStyle), len, w: Number(t.lineWidth), reach: Math.max(...xs) - Math.min(...xs) }); };
+        if (prop === "strokeRect") return (_x: number, _y: number, w: number, h: number) => { strokes.push({ style: String(t.strokeStyle), len: 2 * (w + h), w: Number(t.lineWidth), reach: w }); };
         if (prop === "scale") return (k: number) => { scales.push(k); };
         if (prop === "drawImage") return (img: unknown, x: number, y: number, w: number) => { images.push({ img, x, y, w }); };
         if (prop === "fillText" || prop === "strokeText") return (s: string) => { texts.push(s); };
@@ -3687,7 +3688,7 @@ describe("craters", () => {
     expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(10); // neutral
     expect(open.strokes.find((q) => q.style === CRACK)!.reach).toBeCloseTo(32, 0); // the cracks reach its edges
     // The rim lies under the marker: 4 px of it show, up to the edges of the cell. Nothing else differs.
-    expect(sealed.shapes).toEqual([{ style: "#ffffff", x: 0, y: 0, w: cell, h: cell }, tile]);
+    expect(sealed.shapes).toEqual([{ style: "#ffffff", alpha: 1, x: 0, y: 0, w: cell, h: cell }, tile]);
     expect((cell - tile.w) / 2).toBe(config.pillarRimPx);
     expect(sealed.strokes).toEqual(open.strokes);
 
@@ -3702,16 +3703,23 @@ describe("craters", () => {
     }
   });
 
-  it("warns on the marked tile only, while it is marked, with cracks that grow to its edges", () => {
-    const hot = (c: ReturnType<typeof recCtx>) => c.rects.filter((q) => q.style === HOT);
+  it("warns on the marked tile only, while it is marked, in the marker's footprint without a white rim, with cracks that grow to its edges", () => {
+    const hot = (c: ReturnType<typeof recCtx>) => [...c.rects, ...c.shapes].filter((q) => q.style === HOT);
     expect(hot(background(round()))).toEqual([]);
     expect(hot(background(round({ phase: "results", crater: AT, craterIn: 5 })))).toEqual([]);
     let before = 0;
     for (const left of [config.craterWarnTicks, 10, 5, 1]) {
       const c = background(marked(left));
       expect(hot(c)).toHaveLength(1);
-      expect(Math.abs(hot(c)[0].x - (X - cell / 2))).toBeLessThanOrEqual(2); // it trembles
-      expect(Math.abs(hot(c)[0].y - (Y - cell / 2))).toBeLessThanOrEqual(2);
+      const size = config.craterMarkerPx, over = c.shapes.filter((q) => q.style === HOT || q.style === "#ffffff");
+      expect(over).toHaveLength(2); // the tile and its flash
+      for (const q of over) {
+        expect([q.w, q.h]).toEqual([expect.closeTo(size), expect.closeTo(size)]);
+        expect(Math.abs(q.x - (X - size / 2))).toBeLessThanOrEqual(2); // it trembles
+        expect(Math.abs(q.y - (Y - size / 2))).toBeLessThanOrEqual(2);
+      }
+      expect(c.strokes.map((q) => q.style)).toEqual([CRACK]); // no white rim: that means a pillar
+      expect(c.strokes[0].reach).toBeLessThanOrEqual(size + 0.01);
       const len = c.strokes.find((q) => q.style === CRACK)!.len;
       expect(len).toBeGreaterThan(before);
       before = len;
@@ -3722,7 +3730,7 @@ describe("craters", () => {
   it("flashes three times in that second, smoothly between snapshots", () => {
     const alphas = Array.from({ length: 60 }, (_, i) => {
       const c = background(marked(config.craterWarnTicks - Math.floor(i / 4)), 80100, (i % 4) / 60);
-      return c.rects.find((q) => q.style === "#ffffff")!.alpha;
+      return c.shapes.find((q) => q.style === "#ffffff")!.alpha;
     });
     const peaks = alphas.filter((v, i) => i > 0 && i < 59 && v > alphas[i - 1] && v >= alphas[i + 1]);
     expect(peaks).toHaveLength(3);

@@ -902,7 +902,7 @@ function drawCraters(ctx: CanvasRenderingContext2D, tiles: string, time: number)
   }
 }
 
-/** The tile about to fall in: red-hot with three white flashes in its second, trembling, while cracks run out to its edges. */
+/** The tile about to fall in: the crater's marker in hot red, with three white flashes in its second, trembling, while the marker's cracks grow to its edges. It turns gray in place when it opens. */
 function drawCraterWarning(ctx: CanvasRenderingContext2D, time: number): void {
   const rd = playing();
   const i = rd ? num(rd.crater, -1) : -1;
@@ -912,43 +912,28 @@ function drawCraterWarning(ctx: CanvasRenderingContext2D, time: number): void {
   const flash = 0.5 - 0.5 * Math.cos(secs * 3 * Math.PI * 2);
   const shake = 0.6 + 1.4 * t;
   const x = centre(i % COLS) + Math.sin(secs * 61) * shake, y = centre(Math.floor(i / COLS)) + Math.cos(secs * 47) * shake;
-  const half = C / 2;
+  const size = config.craterMarkerPx, k = size / C;
   ctx.save();
   clipToArena(ctx);
   drawGlow(ctx, x, y, C * 1.5, CRATER_HOT, 0.75);
   ctx.globalAlpha = 1;
   ctx.fillStyle = CRATER_HOT;
-  ctx.fillRect(x - half, y - half, C, C);
+  roundRect(ctx, x - size / 2, y - size / 2, size, size, CRATER_ROUND);
+  ctx.fill();
   ctx.globalAlpha = 0.6 * flash;
   ctx.fillStyle = "#ffffff";
-  ctx.fillRect(x - half, y - half, C, C);
+  ctx.fill();
+  ctx.clip(); // like the marker's: no crack ends stick out
   ctx.globalAlpha = 1;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.strokeStyle = CRATER_CRACK;
-  ctx.lineWidth = 1.5 + 1.5 * t;
+  ctx.lineWidth = 1.6 + 0.6 * t; // the marker's at the end
   ctx.beginPath();
-  // Long and forked from the first frame (short bare ones look like a stick figure), at the edges just before it opens.
-  const grown = 0.6 + 0.4 * Math.min(1, t * 1.15);
-  for (const [c, line] of CRACK_LINES.entries()) {
-    const n = grown * (line.length - 1);
-    crackTo(ctx, x, y, line, n);
-    // Two thin side branches, one to each side.
-    for (const [from, side] of [[1 + (c % 2), 1], [2 + (c % 2), -1]]) {
-      const [px, py] = line[from], a = Math.atan2(py, px) + side * 0.95;
-      const len = C * 0.24 * clamp((n - from + 0.6) / 2, 0, 1);
-      const to = (d: number, turn: number) => ctx.lineTo(
-        x + clamp(px + Math.cos(a + turn) * d, -half, half), y + clamp(py + Math.sin(a + turn) * d, -half, half));
-      ctx.moveTo(x + px, y + py);
-      to(len * 0.5, side * 0.35);
-      to(len, 0);
-    }
-  }
+  // Nearly full length from the first frame (short ones look like an insect), at the edges just before it opens.
+  const grown = 0.82 + 0.18 * Math.min(1, t * 1.15);
+  for (const line of CRACK_LINES) crackTo(ctx, x, y, line.map(([px, py]): [number, number] => [px * k, py * k]), grown * (line.length - 1));
   ctx.stroke();
-  ctx.lineJoin = "miter";
-  ctx.strokeStyle = "#ffffff";
-  ctx.lineWidth = 3.5;
-  ctx.strokeRect(x - half - 1, y - half - 1, C + 2, C + 2);
   ctx.restore();
 }
 
