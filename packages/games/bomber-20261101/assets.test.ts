@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
-import { barFill, bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { barFill, bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
+import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -2780,6 +2780,7 @@ describe("reactor", () => {
     const put = (cx: number, cy: number, t: string) => { const i = cy * config.cols + cx; return FLOOR.slice(0, i) + t + FLOOR.slice(i + 1); };
     expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, "#"), 4)[0]).toHaveLength(1);
     expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, WATER), 4)[0]).toHaveLength(1);
+    expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, PILLAR), 4)[0]).toHaveLength(1);
     expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, "b"), 4)[0]).toHaveLength(4);
     expect(reactorReach(put(REACTOR_CX + 2, REACTOR_CY, CRATER), 4)[0]).toHaveLength(4); // no cover
 
@@ -3139,6 +3140,131 @@ describe("craters", () => {
     const sea = fall("h", WATER);
     expect(sea.map((s) => s.scales.length)).toEqual([0, 0, 0, 0, 0]);
     expect(sea.slice(1).every((s) => s.wet)).toBe(true); // the first ring takes a frame to appear
+    expect(fall("j", PILLAR).map((s) => s.wet)).toEqual([false, false, false, false, false]); // sealed while they are a ghost
+  });
+
+  const RIM = "#ffc14d";
+  const sealer = (seal: number, over: Record<string, unknown> = {}, id = "s", x = X) => ent(id, "player", { seal, dead: false, ...over }, x, Y);
+  const pit = (over: Record<string, unknown> = {}) => round({ tiles: tiles({ [AT]: CRATER }), ...over });
+  const pillar = (left: number, over: Record<string, unknown> = {}) => round({ tiles: tiles({ [AT]: PILLAR }), pillars: [{ i: AT, left }], ...over });
+
+  it("fills a crater with stone and closes an arc while a living player stays in it, smoothly", () => {
+    const share = (ents: Ents, since = 0) => {
+      onSnapshot(null, ents, mockFx(80500));
+      return sealing(80500 + since).get(AT);
+    };
+    expect(share({ round: pit(), s: sealer(1) })).toBe(0);
+    expect(share({ round: pit(), s: sealer(8) })).toBeCloseTo(0.5);
+    expect(share({ round: pit(), s: sealer(7) }, 1 / config.tickHz)).toBeCloseTo(0.5); // up to the next snapshot's
+    expect(share({ round: pit(), s: sealer(config.sealTicks) }, 1)).toBe(1); // no free tile: it waits
+    expect(share({ round: pit(), a: sealer(3, {}, "a"), s: sealer(8), z: sealer(5, {}, "z") })).toBeCloseTo(0.5); // the longest stay
+    for (const ents of [{ round: pit() } as Ents, { round: pit(), s: sealer(0) }, { round: pit(), s: sealer(8, { dead: true }) },
+      { round: pit(), s: sealer(8, {}, "s", X + cell) }, { round: pit({ phase: "results" }), s: sealer(8) }]) expect(share(ents)).toBeUndefined();
+
+    const look = (seal: number) => {
+      const p = sealer(seal), c = recCtx();
+      onSnapshot(null, { round: pit(), s: p }, mockFx(80600));
+      drawBackground(c.ctx, mockFx(80600));
+      const under = c.fills.length;
+      drawEntity(c.ctx, p, mockFx(80600));
+      return { under, arc: c.strokes.find((q) => q.style === RIM)?.len ?? 0, texts: c.texts };
+    };
+    const steps = [0, 3, 6, 9, 12, 15].map(look);
+    for (let i = 1; i < steps.length; i++) {
+      if (i < 5) expect(steps[i].under).toBeGreaterThan(steps[i - 1].under); // more stones, all there a little before the end
+      expect(steps[i].arc).toBeGreaterThan(steps[i - 1].arc);
+    }
+    expect(steps[5].arc).toBeGreaterThan(4 * cell); // all around the tile
+    expect(steps.flatMap((s) => s.texts)).toEqual([]);
+  });
+
+  it("draws a sealed crater as a block of its own that pops up, cracks and trembles at the end", () => {
+    const wall = AT + 1, brick = AT + 2, floor = AT + 3;
+    const look = (left: number, time = 80700, since = 0) => {
+      const c = background(pillar(left, { tiles: tiles({ [AT]: PILLAR, [wall]: "#", [brick]: "b" }) }), time, since);
+      const near = c.images.filter((m) => Math.abs(m.x - (X - cell / 2)) < 15 && Math.abs(m.y - (Y - cell / 2)) < 15);
+      return { ...c, top: near[near.length - 1], crack: c.strokes.find((q) => q.style === CRACK)?.len ?? 0 };
+    };
+    const fresh = look(config.sealedTicks);
+    for (const i of [wall, brick, floor]) {
+      const other = fresh.images.find((m) => m.x === (i % cols) * cell && m.y === Math.floor(i / cols) * cell)!;
+      expect(other.img).not.toBe(fresh.top.img);
+    }
+    expect(background(pit()).images.some((m) => m.img === fresh.top.img)).toBe(false);
+    const cracks = [150, 130, 100, 60, 30].map((left) => look(left).crack);
+    expect(cracks.slice(0, 2)).toEqual([0, 0]);
+    for (let i = 2; i < cracks.length; i++) expect(cracks[i]).toBeGreaterThan(cracks[i - 1]);
+    const off = (left: number) => Math.hypot(look(left).top.x - (X - cell / 2), look(left).top.y - (Y - cell / 2));
+    expect(Math.max(...[150, 90, 40, 25].map(off))).toBe(0);
+    const shakes = [18, 14, 10, 6, 2].map(off);
+    expect(Math.min(...shakes)).toBeGreaterThan(0);
+    expect(Math.max(...shakes)).toBeLessThan(2.5);
+    expect(look(10).texts).toEqual([]);
+
+    // The pop: only for one that was just sealed.
+    onSnapshot({ round: pit() }, { round: pillar(150) }, mockFx(80800));
+    const x = (since: number) => {
+      const c = recCtx();
+      drawBackground(c.ctx, mockFx(80800 + since));
+      return c.images[c.images.length - 1].x;
+    };
+    expect(x(0)).toBeGreaterThan(X - cell / 2 + 5);
+    expect(x(0.2)).toBe(X - cell / 2);
+  });
+
+  it("thuds when a crater is sealed and crumbles softly afterwards: no new crater's explosion", () => {
+    const run = (prev: Entity | null, next: Entity) => {
+      const fx = mockFx(80900);
+      fx.camera.shake = vi.fn();
+      onSnapshot(prev && { round: prev }, { round: next }, fx);
+      const count = fx.particles.emit.mock.calls.reduce((n: number, [o]: any[]) => n + o.count, 0);
+      return { count, sounds: fx.sfx.play.mock.calls, shakes: fx.camera.shake.mock.calls.length };
+    };
+    const sealed = run(pit(), pillar(150)), crumbled = run(pillar(1), pit()), opened = run(marked(1), pit());
+    expect(sealed.sounds.map(([s]: any[]) => s)).toEqual(["hit"]);
+    expect(crumbled.sounds.map(([s]: any[]) => s)).toEqual(["hit"]);
+    expect(crumbled.sounds[0][1].volume).toBeLessThan(sealed.sounds[0][1].volume);
+    expect([sealed.shakes, crumbled.shakes]).toEqual([0, 0]);
+    expect(sealed.count).toBeGreaterThan(0);
+    expect(crumbled.count).toBeGreaterThan(0);
+    expect(crumbled.count).toBeLessThan(opened.count / 2);
+    const quiet = { count: 0, sounds: [], shakes: 0 };
+    expect(run(pillar(9), pillar(8))).toEqual(quiet);
+    expect(run(pillar(9), round({ tiles: tiles({ [AT]: WATER }) }))).toEqual(quiet);
+    expect(run(pillar(9), round({ round: 2 }))).toEqual(quiet);
+    expect(run(null, pillar(9))).toEqual(quiet);
+  });
+
+  it("lets who sealed it hop aside without the speed lines of a shockwave", () => {
+    const look = (to: Entity) => {
+      const from = sealer(14, { shoved: 0 }), p = sealer(0, { shoved: 6 }, "s", X + cell);
+      onSnapshot({ round: pit(), s: from }, { round: to, s: p }, mockFx(81000));
+      return [0, 0.15, 0.4].map((t) => {
+        const c = recCtx();
+        const ys: number[] = [];
+        const ctx = new Proxy(c.ctx, { get: (o, k) => (k === "ellipse" ? (_x: number, y: number) => { ys.push(y); } : o[k]), set: (o, k, v) => { o[k] = v; return true; } });
+        drawEntity(ctx, p, mockFx(81000 + t));
+        return { y: ys[0], lines: c.strokes.filter((q) => q.style === "#ffffff").length };
+      });
+    };
+    const hop = look(pillar(150));
+    expect(hop.map((s) => s.lines)).toEqual([0, 0, 0]);
+    expect(hop[1].y).toBeLessThan(hop[0].y - 5);
+    expect(hop[2].y).toBeCloseTo(hop[0].y);
+    const pushed = look(pit()); // by a blast
+    expect(pushed.every((s) => s.lines > 0)).toBe(true);
+    expect(pushed[1].y).toBe(pushed[0].y);
+  });
+
+  it("fills the sealer's bar at once: no jump, no prints in flight", () => {
+    const me = (d: Record<string, unknown>, x = X) => ent("s", "player", { bombs: 0, extraIn: 40, crates: 2, steps: 0, walked: 0, ...d }, x, Y);
+    const fx = Object.assign(mockFx(81100), { me: "s" });
+    const full = me({ bombs: 1, extraIn: 0, shoved: 6 }, X + cell);
+    onSnapshot({ round: pit(), s: me({ seal: 14 }) }, { round: pillar(150, { ticksLeft: 1199 }), s: full }, fx);
+    expect(fx.sfx.play.mock.calls.map(([s]: any[]) => s)).toEqual(["hit", "blip"]);
+    expect(fx.particles.emit.mock.calls.every(([o]: any[]) => o.color !== "#ff9a4d")).toBe(true);
+    const [bar] = barsOf([full], 81101);
+    expect(total(lit(bar, BAR.lit, BAR.goldLit))).toBeCloseTo(20);
   });
 });
 
