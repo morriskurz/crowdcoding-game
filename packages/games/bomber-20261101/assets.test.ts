@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
-import { barFill, barLabel, bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { barFill, barLabel, bombSlot, chargeShare, closeUpFor, crumbleGlow, crumbleStage, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, WATER } from "./rules.js";
 
@@ -1520,12 +1520,12 @@ describe("HUD layout", () => {
     expect(texts.filter((t) => t.s === GOAL_TEXT)).toHaveLength(1);
   });
 
-  const STATUS = /next round|revenge bomb|back in|ring sinks|KO x|SPEED|longer blasts|reactor in/i;
+  const STATUS = /next round|revenge bomb|back in|edge crumbles|KO x|SPEED|longer blasts|reactor in/i;
   it("writes nothing over the arena and exactly one status line, in the timer panel, on every screen", () => {
     const calm = { level: 0, nextIn: 400, ticksLeft: 1500, reactorIn: 200 };
     const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
       ["Reactor in 14s", calm, {}],
-      ["RING SINKS 3", { ...calm, sinkIn: 45 }, {}],
+      ["EDGE CRUMBLES 3", { ...calm, sinkIn: 45 }, {}],
       ["LONGER BLASTS IN 9", { ...calm, nextIn: 135 }, {}],
       ["REVENGE BOMB · 3", { ...calm, sinkIn: 45 }, { dead: true, respawn: 45, revenge: 45, killer: "p2" }],
       ["BACK IN 2", { ...calm, sinkIn: 45 }, { dead: true, respawn: 30, revenge: 0, killer: "p2" }],
@@ -1650,7 +1650,7 @@ describe("status line", () => {
       ["LONGER BLASTS IN 10", { nextIn: 10 * T }, {}],
       ["SPEED 5.5s", {}, { boost: 5.5 * T }],
       ["CRATER OPENS 1", { crater: 40, craterIn: config.craterWarnTicks }, {}],
-      ["RING SINKS 3", { sinkIn: config.sinkWarnTicks }, {}],
+      ["EDGE CRUMBLES 3", { sinkIn: config.sinkWarnTicks }, {}],
       ["BACK IN 2", {}, { dead: true, respawn: 2 * T }],
       ["DROP REVENGE BOMB · 2", {}, { revenge: 2 * T }],
       ["Next round in 5", { phase: "results", ticksLeft: 5 * T }, {}],
@@ -1660,12 +1660,12 @@ describe("status line", () => {
   });
 
   it("shows the sooner of the calm countdowns, and none that would only end after the round", () => {
-    expect(text({ sinkIn: 300, nextIn: 400, reactorIn: 350 }, {})).toBe("Ring sinks in 20s");
+    expect(text({ sinkIn: 300, nextIn: 400, reactorIn: 350 }, {})).toBe("Edge crumbles in 20s");
     expect(text({ sinkIn: 300, nextIn: 200, reactorIn: 350 }, {})).toBe("Longer blasts in 14s");
     expect(text({ sinkIn: 300, nextIn: 200, level: 2 }, {})).toBe("Longer blasts in 14s");
     expect(text({ nextIn: 60, level: 1 }, {})).toBe("LONGER BLASTS IN 4");
     expect(text({ sinkIn: 300, reactorIn: 150 }, {})).toBe("Reactor in 10s");
-    expect(text({ sinkIn: 300, reactorIn: 150 }, {}, true)).toBe("Ring sinks in 20s");
+    expect(text({ sinkIn: 300, reactorIn: 150 }, {}, true)).toBe("Edge crumbles in 20s");
     expect(text({ sunk: config.sinkMaxRings, sinkIn: 20 }, {})).toBe("");
     expect(text({ nextIn: 100, reactorIn: 200, ticksLeft: 90 }, {})).toBe("");
     expect(text({ crater: -1, craterIn: 150, reactorIn: 350 }, {})).toBe("Crater in 10s");
@@ -2212,7 +2212,7 @@ describe("sinking rings", () => {
   const { cols, rows, cell } = config;
   const SEA = "#123f78";
   const BRICK = "#b8612e";
-  const WARN = "#ff3d14";
+  const HOT = "#ff5a1f", DARK = "#0b0709", CHIP = "#d8c3a4"; // glow, cracks, broken edge
 
   /** Records rects, strokes, line starts and texts with the style they were drawn in. */
   function recCtx() {
@@ -2271,51 +2271,157 @@ describe("sinking rings", () => {
     expect(background(island(0, 300)).rects.some((q) => q.style === SEA)).toBe(false);
   });
 
-  it("flashes only the warned ring, and only while it is warned", () => {
-    const flashed = (round: Entity) => background(round).rects.filter((q) => q.style === WARN);
-    expect(flashed(island(1, config.sinkWarnTicks + 1))).toHaveLength(0);
-    expect(flashed(island(config.sinkMaxRings, 0))).toHaveLength(0);
-    expect(flashed(island(1, 20, "results"))).toHaveLength(0);
-    const second = flashed(island(1, 20));
-    expect(new Set(second.map((q) => ringOf(q.x / cell, q.y / cell)))).toEqual(new Set([2]));
-    // The first sink takes the border wall along.
-    const first = flashed(island(0, 20));
-    expect(new Set(first.map((q) => ringOf(q.x / cell, q.y / cell)))).toEqual(new Set([0, 1]));
-    const alphas = Array.from({ length: config.sinkWarnTicks }, (_, i) => flashed(island(0, i + 1))[0].alpha);
-    expect(Math.min(...alphas)).toBeGreaterThanOrEqual(0.25);
-    expect(Math.max(...alphas)).toBeLessThanOrEqual(0.6);
-    expect(Math.max(...alphas) - Math.min(...alphas)).toBeGreaterThan(0.25);
+  /** How each cell is drawn: the place and size of its picture, and the length and widths of the dark cracks in it. */
+  function crumble(round: Entity, time = 2000) {
+    const made = new Map<unknown, { len: number; width: number }>(), images: Array<{ img: unknown; x: number; y: number; w: number }> = [];
+    const canvas = (keep: boolean) => {
+      const own = { len: 0, width: 0 }, lines: Array<{ style: string; width: number; pts: number[][] }> = [];
+      let len = 0, at = [0, 0], pts: number[][] = [];
+      const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+        get(t, prop) {
+          if (prop === "beginPath") return () => { len = 0; pts = []; };
+          if (prop === "moveTo") return (...p: number[]) => { at = p; pts.push(p); };
+          if (prop === "lineTo") return (...p: number[]) => { len += Math.hypot(p[0] - at[0], p[1] - at[1]); at = p; pts.push(p); };
+          if (prop === "stroke") return () => {
+            lines.push({ style: String(t.strokeStyle), width: Number(t.lineWidth), pts });
+            if (t.strokeStyle === DARK && t.globalCompositeOperation !== "destination-out") { own.len += len; own.width = Number(t.lineWidth); }
+          };
+          if (prop === "drawImage" && keep) return (img: unknown, x: number, y: number, w: number) => { images.push({ img, x, y, w }); };
+          if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+          return prop in t ? t[prop as string] : () => undefined;
+        },
+      });
+      return { ctx, own, lines };
+    };
+    vi.stubGlobal("document", { createElement: () => { const c = canvas(false), el = { width: 0, height: 0, getContext: () => c.ctx }; made.set(el, c.own); return el; } });
+    const draw = (r: Entity) => {
+      onSnapshot(null, { round: r }, mockFx(time));
+      images.length = 0;
+      const c = canvas(true);
+      drawBackground(c.ctx, mockFx(time));
+      return c.lines;
+    };
+    draw(island(0, 0, "results")); // forgets the art of the test before
+    made.clear();
+    const lines = draw(round);
+    const cells = images.filter((m) => m.w <= cell + 1).map((m) => {
+      const cx = Math.floor((m.x + cell / 2) / cell), cy = Math.floor((m.y + cell / 2) / cell);
+      return { cx, cy, ring: ringOf(cx, cy), dx: m.x + m.w / 2 - (cx + 0.5) * cell, dy: m.y + m.w / 2 - (cy + 0.5) * cell, w: m.w, len: 0, width: 0, ...made.get(m.img) };
+    });
+    return { cells, cracked: cells.filter((c) => c.len > 0), edge: lines.filter((l) => l.style === DARK || l.style === CHIP), sprites: made.size };
+  }
+  const inRings = (rings: number[]) => Array.from({ length: cols * rows }, (_, i) => ringOf(i % cols, Math.floor(i / cols))).filter((r) => rings.includes(r)).length;
+  const START = config.sinkStartSeconds * config.tickHz, WARNED = config.sinkWarnTicks;
+
+  it("cracks every cell of the ring that falls next, from the first second, and no other", () => {
+    for (const [sunk, sinkIn, rings] of [[0, START, [0, 1]], [0, 300, [0, 1]], [0, WARNED + 1, [0, 1]]] as Array<[number, number, number[]]>) {
+      const { cracked, cells } = crumble(island(sunk, sinkIn));
+      expect(cells).toHaveLength(cols * rows);
+      expect(cracked).toHaveLength(inRings(rings));
+      expect(new Set(cracked.map((c) => c.ring))).toEqual(new Set(rings));
+      for (const c of cracked) expect(c.len).toBeGreaterThan(8);
+    }
+    for (const round of [island(config.sinkMaxRings, 0), island(0, 300, "results"), island(1, 20, "results")]) {
+      const { cracked, edge } = crumble(round);
+      expect(cracked).toEqual([]);
+      expect(edge).toEqual([]);
+    }
   });
 
-  it("marks the next ring in blue with a foam line for the whole countdown", () => {
-    const WASH = "#2f8fea", FOAM = "#ffffff";
-    const marks = (round: Entity, time?: number) => {
-      const { rects } = background(round, time);
-      return { wash: rects.filter((q) => q.style === WASH), foam: rects.filter((q) => q.style === FOAM) };
+  it("cracks the rings after it more lightly while the edge falls, and never the core", () => {
+    for (const [sunk, sinkIn, next, later] of [[0, WARNED, [0, 1], [2, 3]], [1, config.sinkStepTicks, [2], [3]], [1, 20, [2], [3]], [2, 20, [3], []]] as Array<[number, number, number[], number[]]>) {
+      const { cracked } = crumble(island(sunk, sinkIn));
+      expect(new Set(cracked.map((c) => c.ring))).toEqual(new Set([...next, ...later]));
+      expect(cracked).toHaveLength(inRings([...next, ...later]));
+      const widths = (rings: number[]) => cracked.filter((c) => rings.includes(c.ring)).map((c) => c.width);
+      for (const w of widths(later)) expect(w).toBeLessThan(Math.min(...widths(next)) * 0.6);
+    }
+  });
+
+  it("breaks up more and more as the time runs down, not all cells at once", () => {
+    const at = (sinkIn: number) => crumble(island(0, sinkIn)).cracked;
+    const looks = [START, 600, 300, WARNED + 1, 1].map(at);
+    const sum = (list: typeof looks[0], k: "len" | "width") => list.reduce((s, c) => s + c[k], 0);
+    for (let i = 1; i < looks.length; i++) {
+      expect(sum(looks[i], "len")).toBeGreaterThan(sum(looks[i - 1], "len"));
+      expect(sum(looks[i], "width")).toBeGreaterThan(sum(looks[i - 1], "width"));
+    }
+    expect(sum(looks[4], "len")).toBeGreaterThan(2 * sum(looks[0], "len"));
+    let most = 0;
+    const stages = (sinkIn: number) => {
+      onSnapshot(null, { round: island(0, sinkIn) }, mockFx(2000));
+      return Array.from({ length: cols * rows }, (_, i) => crumbleStage(i % cols, Math.floor(i / cols), 2000)).filter((s) => s > 0);
     };
-    const count = (rings: number[]) => Array.from({ length: cols * rows }, (_, i) => ringOf(i % cols, Math.floor(i / cols))).filter((r) => rings.includes(r)).length;
-    for (const [sunk, rings] of [[0, [0, 1]], [1, [2]], [2, [3]]] as Array<[number, number[]]>) {
-      for (const sinkIn of [config.sinkEveryTicks, 200, 20]) {
-        const { wash, foam } = marks(island(sunk, sinkIn));
-        expect(wash).toHaveLength(count(rings)); // every cell once, and no inner ring
-        expect(new Set(wash.map((q) => ringOf(q.x / cell, q.y / cell)))).toEqual(new Set(rings));
-        // Four 4 px strips that end exactly where the land that stays begins.
-        expect(foam).toHaveLength(4);
-        for (const q of foam) expect(Math.min(q.w, q.h)).toBe(4);
-        const edge = (sunk + 2) * cell;
-        expect(Math.min(...foam.map((q) => q.x))).toBe(edge - 4);
-        expect(Math.min(...foam.map((q) => q.y))).toBe(edge - 4);
-        expect(Math.max(...foam.map((q) => q.x + q.w))).toBe(cols * cell - edge + 4);
-        expect(Math.max(...foam.map((q) => q.y + q.h))).toBe(rows * cell - edge + 4);
+    let before = stages(START);
+    for (let left = START - 1; left > 0; left--) {
+      const now = stages(left);
+      most = Math.max(most, now.filter((s, i) => s !== before[i]).length);
+      expect(now.every((s, i) => s >= before[i])).toBe(true); // never heals
+      before = now;
+    }
+    expect(most).toBeLessThan(before.length / 4); // new art comes a few cells at a time
+  });
+
+  it("makes the art of a cell once per look, not once per frame", () => {
+    expect(crumble(island(0, 300)).sprites).toBeGreaterThanOrEqual(inRings([0, 1]));
+    let made = 0;
+    vi.stubGlobal("document", { createElement: () => { made++; return { width: 0, height: 0, getContext: () => recCtx().ctx }; } });
+    for (let i = 0; i < 5; i++) background(island(0, 300), 2000 + i);
+    expect(made).toBe(0);
+  });
+
+  it("breaks off along a jagged line on the falling side of the border to the land that stays", () => {
+    for (const sunk of [0, 1, 2]) {
+      const { edge } = crumble(island(sunk, 50));
+      expect(edge.map((l) => l.style)).toEqual([CHIP, DARK]);
+      const near = (sunk + 2) * cell, right = cols * cell - near, bottom = rows * cell - near;
+      const out = edge[1].pts.map(([x, y]) => Math.max(near - x, x - right, near - y, y - bottom));
+      expect(Math.min(...out)).toBeGreaterThan(0);
+      expect(Math.max(...out)).toBeLessThan(cell / 3);
+      expect(new Set(out.map((v) => v.toFixed(1))).size).toBeGreaterThan(10); // not a straight line
+    }
+  });
+
+  it("makes only the ring about to fall tremble by a px or two, with gaps between its tiles", () => {
+    for (const c of crumble(island(0, WARNED + 1)).cells) expect(Math.hypot(c.dx, c.dy)).toBeLessThan(0.5);
+    for (const [sunk, rings] of [[0, [0, 1]], [1, [2]]] as Array<[number, number[]]>) {
+      const { cells } = crumble(island(sunk, 5));
+      const loose = cells.filter((c) => c.w < cell);
+      expect(loose).toHaveLength(inRings(rings));
+      for (const c of loose) {
+        expect(rings).toContain(c.ring);
+        expect(Math.max(Math.abs(c.dx), Math.abs(c.dy))).toBeLessThanOrEqual(2);
       }
+      expect(Math.max(...loose.map((c) => Math.abs(c.dx)))).toBeGreaterThan(1);
+      for (const c of cells) if (c.w >= cell) expect(Math.hypot(c.dx, c.dy)).toBeLessThan(0.5);
     }
-    // Steady: a gentle shimmer, never a flash.
-    const alphas = Array.from({ length: 40 }, (_, i) => marks(island(0, 300), 2000 + i * 0.2).wash.map((q) => q.alpha)).flat();
-    expect(Math.min(...alphas)).toBeGreaterThanOrEqual(0.3);
-    expect(Math.max(...alphas)).toBeLessThanOrEqual(0.45);
-    for (const round of [island(config.sinkMaxRings, 0), island(0, 300, "results"), island(1, 20, "results")]) {
-      expect(marks(round)).toEqual({ wash: [], foam: [] });
+  });
+
+  it("glows only under the ring about to fall, in slow soft swells", () => {
+    const hot = (round: Entity) => background(round).rects.filter((q) => q.style === HOT);
+    for (const round of [island(0, START), island(1, WARNED + 1), island(config.sinkMaxRings, 0), island(1, 20, "results")]) expect(hot(round)).toEqual([]);
+    for (const [sunk, rings] of [[0, [0, 1]], [1, [2]], [2, [3]]] as Array<[number, number[]]>) {
+      const cells = hot(island(sunk, 20));
+      expect(cells).toHaveLength(inRings(rings));
+      expect(new Set(cells.map((q) => ringOf(q.x / cell, q.y / cell)))).toEqual(new Set(rings));
     }
+    // The whole collapse at 60 frames a second, through all three warnings.
+    const glow: number[] = [], wash: number[] = [];
+    let sunk = 0, left = WARNED + 5;
+    while (sunk < config.sinkMaxRings) {
+      const round = island(sunk, left);
+      onSnapshot(null, { round }, mockFx(3000));
+      for (let f = 0; f < 4; f++) glow.push(crumbleGlow(3000 + f / 60));
+      wash.push(...hot(round).slice(0, 1).map((q) => q.alpha));
+      if (--left === 0) { sunk++; left = config.sinkStepTicks; }
+    }
+    const peaks = glow.flatMap((v, i) => (i && v > 0.05 && v > glow[i - 1] && v >= (glow[i + 1] ?? 0) ? [i] : []));
+    expect(peaks).toHaveLength(9);
+    for (let i = 1; i < peaks.length; i++) expect(peaks[i] - peaks[i - 1]).toBeGreaterThanOrEqual(56); // about a second, give or take the last swell's growth
+    for (let i = 1; i < glow.length; i++) expect(Math.abs(glow[i] - glow[i - 1])).toBeLessThan(0.08); // no hard edge, not even when the ring falls
+    expect(Math.max(...glow)).toBeGreaterThan(0.8);
+    expect(Math.max(...glow)).toBeLessThanOrEqual(1);
+    expect(Math.max(...wash)).toBeLessThanOrEqual(0.25); // players and bombs on it stay easy to read
   });
 
   it("counts down to the next sink in the HUD until the last ring is gone", () => {
@@ -2323,11 +2429,11 @@ describe("sinking rings", () => {
       onSnapshot(null, { round }, mockFx(2100));
       const c = recCtx();
       drawOverlay(c.ctx, mockFx(2100));
-      return c.texts.filter((t) => /ring sinks/i.test(t));
+      return c.texts.filter((t) => /ring sinks|crumbles/i.test(t));
     };
-    expect(hud(island(0, 12 * config.tickHz))).toEqual(["Ring sinks in 12s"]);
-    expect(hud(island(1, 45))).toEqual(["RING SINKS 3"]);
-    expect(hud(island(1, 1))).toEqual(["RING SINKS 1"]);
+    expect(hud(island(0, 12 * config.tickHz))).toEqual(["Edge crumbles in 12s"]);
+    expect(hud(island(1, 45))).toEqual(["EDGE CRUMBLES 3"]);
+    expect(hud(island(1, 1))).toEqual(["EDGE CRUMBLES 1"]);
     expect(hud(island(config.sinkMaxRings, 0))).toEqual([]);
     expect(hud(island(1, 45, "results"))).toEqual([]);
   });

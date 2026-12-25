@@ -67,10 +67,15 @@ const STREAK_CORE = "#ff3b0a";
 const STREAK_PIP_R = 7;
 const STREAK_PIP_GAP = 17;
 const WATER_COLOR = "#123f78";
-const WARN_COLOR = "#ff3d14";
-const DOOMED_COLOR = "#2f8fea"; // wash over the ring that sinks next: the sea's blue, lit up to read on grass and walls
-const DOOMED_FOAM = "#ffffff";
-const FOAM_W = 4; // px
+const CRUMBLE_HOT = "#ff5a1f"; // the glow under tiles that are about to fall
+const CRUMBLE_STAGES = 5; // looks of the ring that falls next, from the first cracks to the widest
+const CRUMBLE_LIGHT = 0; // the lighter look of the rings after it, once the edge is falling
+const CRUMBLE_OPEN = CRUMBLE_STAGES + 1; // the last seconds: its cracks are open and the glow below shines through
+const CRUMBLE_DARK = "#0b0709"; // cracks and gaps
+const CRUMBLE_CHIP = "#d8c3a4"; // the broken edge of the land that stays
+const CRUMBLE_SHAKE = 1.8; // px, the most a tile trembles
+const CRUMBLE_GAP = 1.5; // px, how far each tile shrinks from its sides
+const CRUMBLE_PULSE_SECS = 1; // one slow swell of the glow
 const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring and event text
 const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
 const REVENGE_DARK = "#2a0a4a";
@@ -376,6 +381,14 @@ function tileArt(): NonNullable<typeof art> {
   return art;
 }
 
+/** The art of a whole tile. */
+function tileImage(t: string, cx: number, cy: number): Sprite {
+  const a = tileArt();
+  if (t === "#") return ringOf(cx, cy) === 0 ? a.wall : a.pillar;
+  if (t === ".") return a.floor[(cx + cy) % 2];
+  return t === CRATER || t === PILLAR ? a.craters[(cx + 2 * cy) % CRATER_ARTS] : a.brick;
+}
+
 const HUD_COL = 208; // px, the HUD column left of the arena
 const HUD_ROW = 70; // px, a compact scoreboard of three rows; the timer beside it is lower
 const HUD_STATUS_W = 400; // px, the host's status line for keyboard players at the top left ends before this
@@ -535,59 +548,176 @@ function playing(): RoundData | null {
   return rd.phase === "play" ? (rd as unknown as RoundData) : null;
 }
 
-/** The ring that sinks next, during the whole countdown, or -1 (all sunk, or no play). */
-function nextRing(): number {
+/** How broken a cell looks: -1 = whole, CRUMBLE_LIGHT, 1..CRUMBLE_STAGES as its countdown runs, CRUMBLE_OPEN just before it falls. */
+export function crumbleStage(cx: number, cy: number, time: number): number {
   const rd = playing();
-  return rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0 ? rd.sunk + 1 : -1;
+  if (!rd || !(rd.sunk < config.sinkMaxRings && rd.sinkIn > 0)) return -1;
+  const ring = Math.max(1, ringOf(cx, cy)); // the border falls with the first ring
+  if (ring <= rd.sunk || ring > config.sinkMaxRings) return -1;
+  const warned = warnedRing(rd) >= 0;
+  if (ring > rd.sunk + 1) return warned || rd.sunk > 0 ? CRUMBLE_LIGHT : -1;
+  // Each cell takes its steps at a time of its own: the ring does not change as one, nor is all of its art made in one frame.
+  const own = noise(cx, cy, 9), left = rd.sinkIn - sinceTick(time);
+  if (warned && config.sinkWarnTicks - left >= own * 0.6 * config.tickHz) return CRUMBLE_OPEN;
+  const all = config.sinkStartSeconds * config.tickHz - config.sinkWarnTicks;
+  const grown = clamp(1 - (left - config.sinkWarnTicks) / all, 0, 1);
+  return 1 + Math.min(CRUMBLE_STAGES - 1, Math.floor(grown * (CRUMBLE_STAGES - 1) + own * 0.9));
 }
 
-/** Whether a cell goes under when `ring` sinks. The first sink takes the border along. */
-function sinksWith(cx: number, cy: number, ring: number): boolean {
-  const at = ringOf(cx, cy);
-  return at === ring || (ring === 1 && at === 0);
+/** Seconds into the warning of the ring about to fall, smooth between snapshots, or -1. */
+function crumbleSecs(time: number): number {
+  const rd = playing();
+  return rd && warnedRing(rd) >= 0 ? (config.sinkWarnTicks - rd.sinkIn + sinceTick(time)) / config.tickHz : -1;
 }
 
-/** Water-blue wash with a slow swell over everything that sinks next. */
-function drawDoomedRing(ctx: CanvasRenderingContext2D, ring: number, time: number): void {
-  ctx.save();
-  ctx.fillStyle = DOOMED_COLOR;
-  for (let cy = 0; cy < ROWS; cy++) {
-    for (let cx = 0; cx < COLS; cx++) {
-      if (!sinksWith(cx, cy, ring)) continue;
-      ctx.globalAlpha = 0.37 + 0.05 * Math.sin(time * 1.3 + (cx + cy) * 0.7);
-      ctx.fillRect(cx * C, cy * C, C, C);
+/** The glow under the ring about to fall, 0..1: slow swells from nothing, each stronger than the last. Never a flash. */
+export function crumbleGlow(time: number): number {
+  const secs = crumbleSecs(time);
+  if (secs < 0) return 0;
+  const share = clamp((secs * config.tickHz) / config.sinkWarnTicks, 0, 1);
+  return (0.5 + 0.5 * share) * (0.5 - 0.5 * Math.cos((secs / CRUMBLE_PULSE_SECS) * Math.PI * 2));
+}
+
+/** 0..1, always the same for the same numbers. */
+function noise(a: number, b: number, c: number): number {
+  const v = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+/** The cracks of a cell at `stage`. They leave it where its neighbours' come in, so they run on from tile to tile. */
+function crackCell(g: CanvasRenderingContext2D, cx: number, cy: number, stage: number): void {
+  const s = Math.max(1, stage);
+  const nx = C * (0.34 + 0.32 * noise(cx, cy, 1)), ny = C * (0.32 + 0.3 * noise(cx, cy, 2));
+  // Where a crack crosses each side, and the stage from which it does; both cells at that side get the same numbers.
+  const sides = ([[cx, cy, 0], [cx + 1, cy, 0], [cx, cy, 1], [cx, cy + 1, 1]] as const).map(([x, y, flat], k) => {
+    const at = C * (0.2 + 0.6 * noise(x, y, 3 + flat));
+    return { x: flat ? at : k * C, y: flat ? (k - 2) * C : at, from: 1 + Math.floor(noise(x, y, 5 + flat) * 3.4) };
+  });
+  const first = Math.min(...sides.map((q) => q.from)); // no tile without a crack
+  for (const [k, q] of sides.entries()) {
+    const from = q.from === first ? 1 : q.from;
+    if (s < from) continue;
+    const dx = q.x - nx, dy = q.y - ny, len = Math.hypot(dx, dy) || 1;
+    const bend = (j: number) => (j % 2 ? 1 : -1) * (0.3 + 3.4 * noise(cx * 4 + k, cy, 10 + j));
+    const line = Array.from({ length: 6 }, (_, j): [number, number] => {
+      const off = j === 0 || j === 5 ? 0 : bend(j);
+      return [(dx * j) / 5 - (dy / len) * off, (dy * j) / 5 + (dx / len) * off];
+    });
+    crackTo(g, nx, ny, line, 5);
+    // Few and long side branches: many short ones look like thorns.
+    for (let b = 0; b < Math.min(2, (s - from) >> 1); b++) {
+      const [px, py] = line[2 + b], a = Math.atan2(dy, dx) + (b % 2 ? -1 : 1) * (0.7 + 0.4 * noise(cx, cy, 20 + k * 3 + b));
+      const reach = 9 + 6 * noise(cx, cy, 40 + k * 3 + b);
+      g.moveTo(nx + px, ny + py);
+      g.lineTo(nx + px + Math.cos(a + 0.35) * reach * 0.5, ny + py + Math.sin(a + 0.35) * reach * 0.5);
+      g.lineTo(nx + px + Math.cos(a) * reach, ny + py + Math.sin(a) * reach);
     }
   }
-  ctx.restore();
 }
 
-/** White foam line on the doomed side of the border to the land that stays. */
-function drawDoomedFoam(ctx: CanvasRenderingContext2D, ring: number): void {
-  const x0 = (ring + 1) * C - FOAM_W, y0 = x0;
-  const w = COLS * C - 2 * x0, h = ROWS * C - 2 * y0;
-  ctx.fillStyle = DOOMED_FOAM;
-  ctx.fillRect(x0, y0, w, FOAM_W);
-  ctx.fillRect(x0, y0 + h - FOAM_W, w, FOAM_W);
-  ctx.fillRect(x0, y0 + FOAM_W, FOAM_W, h - 2 * FOAM_W);
-  ctx.fillRect(x0 + w - FOAM_W, y0 + FOAM_W, FOAM_W, h - 2 * FOAM_W);
-}
-
-/** Flashes the ring about to sink, 3 times a second and faster in the last one. */
-function drawSinkWarning(ctx: CanvasRenderingContext2D, time: number): void {
-  const rd = playing();
-  const ring = rd ? warnedRing(rd) : -1;
-  if (!rd || ring < 0) return;
-  // Seconds into the warning, smooth between snapshots.
-  const t = (config.sinkWarnTicks - rd.sinkIn) / config.tickHz + clamp(time - latestAt, 0, 1 / config.tickHz);
-  const calm = config.sinkWarnTicks / config.tickHz - 1;
-  const flashes = t < calm ? t * 3 : calm * 3 + (t - calm) * 4.5;
-  ctx.save();
-  ctx.globalAlpha = 0.425 - 0.175 * Math.cos(flashes * Math.PI * 2);
-  ctx.fillStyle = WARN_COLOR;
-  for (let cy = 0; cy < ROWS; cy++) {
-    for (let cx = 0; cx < COLS; cx++) {
-      if (sinksWith(cx, cy, ring)) ctx.fillRect(cx * C, cy * C, C, C);
+/** A tile that is breaking up: dusty stone with cracks, more and wider with the stage. */
+function drawCrumbled(g: CanvasRenderingContext2D, t: string, cx: number, cy: number, stage: number): void {
+  const light = stage === CRUMBLE_LIGHT, brick = t !== "." && t !== "#";
+  g.drawImage(tileImage(t, cx, cy) as CanvasImageSource, 0, 0, C, C);
+  roundRect(g, 1, 1, C - 2, C - 2, 5);
+  // The floor is nearly as dark as a crack: its dust is pale enough to show them. Bricks keep their colour.
+  g.globalAlpha = (brick ? 0.22 : t === "." ? 0.8 : 0.62) * (light ? 0.5 : 1);
+  g.fillStyle = brick ? "#3a2c2a" : t === "." ? ((cx + cy) % 2 ? "#564f56" : "#5f575d") : "#4a4350";
+  g.fill();
+  g.globalAlpha = 1;
+  g.lineCap = "round";
+  g.lineJoin = "round";
+  const width = (light ? 1.3 : 1.4 + 0.36 * stage) * (brick ? 0.65 : 1);
+  g.translate(0.7, 1);
+  g.beginPath();
+  crackCell(g, cx, cy, stage);
+  g.strokeStyle = "rgba(255,236,210,0.28)"; // light on the lower lip of each crack
+  g.lineWidth = width;
+  g.stroke();
+  g.translate(-0.7, -1);
+  g.beginPath();
+  crackCell(g, cx, cy, stage);
+  g.strokeStyle = CRUMBLE_DARK;
+  g.stroke();
+  // Corners break out, one after the other.
+  g.fillStyle = CRUMBLE_DARK;
+  for (let k = 0; k < 4; k++) {
+    if (stage < 3 + Math.floor(noise(cx, cy, 70 + k) * 6)) continue;
+    const x = k % 2 ? C : 0, y = k > 1 ? C : 0, sx = k % 2 ? -1 : 1, sy = k > 1 ? -1 : 1;
+    const a = 7 + 7 * noise(cx, cy, 80 + k), b = 7 + 7 * noise(cx, cy, 90 + k);
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + sx * a, y);
+    g.lineTo(x + sx * a * 0.6, y + sy * b * 0.35);
+    g.lineTo(x + sx * a * 0.45, y + sy * b * 0.75);
+    g.lineTo(x, y + sy * b);
+    g.closePath();
+    g.fill();
+    if (stage === CRUMBLE_OPEN) {
+      g.globalCompositeOperation = "destination-out"; // the glow shows there too
+      g.fill();
+      g.globalCompositeOperation = "source-over";
     }
+  }
+  if (stage < CRUMBLE_OPEN) return;
+  g.beginPath();
+  crackCell(g, cx, cy, stage);
+  g.globalCompositeOperation = "destination-out";
+  g.lineWidth = width * 0.5;
+  g.stroke();
+}
+
+const crumbled = new Map<number, { t: string; stage: number; img: Sprite }>(); // the art of each breaking tile, by cell; made again only when its look changes
+
+function crumbledTile(t: string, cx: number, cy: number, stage: number): Sprite {
+  const i = cy * COLS + cx;
+  let c = crumbled.get(i);
+  if (!c || c.t !== t || c.stage !== stage) crumbled.set(i, (c = { t, stage, img: sprite((g) => drawCrumbled(g, t, cx, cy, stage)) }));
+  return c.img;
+}
+
+/** A tile in its last seconds: it trembles and shrinks away from its neighbours over a red-orange glow. */
+function drawFallingTile(ctx: CanvasRenderingContext2D, img: Sprite, cx: number, cy: number, secs: number, glow: number): void {
+  const x = cx * C, y = cy * C, turn = noise(cx, cy, 7) * 6.3;
+  const share = clamp((secs * config.tickHz) / config.sinkWarnTicks, 0, 1), shake = CRUMBLE_SHAKE * (0.35 + 0.65 * share), gap = CRUMBLE_GAP * Math.min(1, secs * 2);
+  ctx.fillStyle = `rgb(${Math.round(52 + 178 * glow)},${Math.round(16 + 74 * glow)},${Math.round(10 + 22 * glow)})`;
+  ctx.fillRect(x, y, C, C);
+  ctx.drawImage(img as CanvasImageSource, x + gap + Math.sin(secs * 41 + turn) * shake, y + gap + Math.cos(secs * 33 + turn * 2) * shake, C - 2 * gap, C - 2 * gap);
+  ctx.globalAlpha = 0.04 + 0.18 * glow;
+  ctx.fillStyle = CRUMBLE_HOT;
+  ctx.fillRect(x, y, C, C);
+  ctx.globalAlpha = 1;
+}
+
+const breakLines = new Map<number, Point[]>();
+
+/** The jagged line along which `ring` breaks off, on its side of the border to the land that stays. */
+function breakLine(ring: number): Point[] {
+  let pts = breakLines.get(ring);
+  if (pts) return pts;
+  pts = [];
+  const x0 = (ring + 1) * C, y0 = x0, x1 = COLS * C - x0, y1 = ROWS * C - y0, step = C / 4;
+  for (const [k, [x, y, dx, dy, n]] of ([[x0, y0, 1, 0, (x1 - x0) / step], [x1, y0, 0, 1, (y1 - y0) / step], [x1, y1, -1, 0, (x1 - x0) / step], [x0, y1, 0, -1, (y1 - y0) / step]] as const).entries()) {
+    for (let j = 0; j < n; j++) {
+      const out = (j % 2 ? 1.5 : 3.5) + 6 * noise(ring * 4 + k, j, 60), along = (j + (j ? 0.6 * (noise(ring * 4 + k, j, 61) - 0.5) : 0)) * step;
+      pts.push({ x: x + dx * along + (j ? dy * out : -(dx - dy) * out), y: y + dy * along - (j ? dx * out : (dx + dy) * out) });
+    }
+  }
+  breakLines.set(ring, pts);
+  return pts;
+}
+
+function drawBreakLine(ctx: CanvasRenderingContext2D, ring: number, time: number): void {
+  const open = clamp(crumbleSecs(time), 0, 1);
+  ctx.save();
+  ctx.lineJoin = "miter";
+  ctx.beginPath();
+  breakLine(ring).forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+  ctx.closePath();
+  for (const [color, width] of [[CRUMBLE_CHIP, 6.5 + 2 * open], [CRUMBLE_DARK, 3.5 + 2 * open]] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -826,17 +956,19 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   drawGlow(ctx, scene.width / 2, scene.height / 2, scene.width, "#4a3fb0", 0.3, 1);
   ctx.save();
   clipToArena(ctx);
-  const a = tileArt();
   const tiles = tilesOf(latest["round"]);
   const sea: Array<[number, number]> = [];
+  const secs = crumbleSecs(fx.time), glow = crumbleGlow(fx.time);
+  if (!playing()) crumbled.clear();
   for (let cy = 0; cy < ROWS; cy++) {
     for (let cx = 0; cx < COLS; cx++) {
       const x = cx * C, y = cy * C;
       const t = tiles ? tiles[cy * COLS + cx] : cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1 || (cx % 2 === 0 && cy % 2 === 0 && !(cy === REACTOR_CY && Math.abs(cx - REACTOR_CX) <= 1)) ? "#" : ".";
       if (t === WATER) { sea.push([cx, cy]); continue; }
-      const outer = cx === 0 || cy === 0 || cx === COLS - 1 || cy === ROWS - 1;
-      const img = t === "#" ? (outer ? a.wall : a.pillar) : t === "." ? a.floor[(cx + cy) % 2] : t === CRATER || t === PILLAR ? a.craters[(cx + 2 * cy) % CRATER_ARTS] : a.brick;
-      ctx.drawImage(img as CanvasImageSource, x, y, C + 0.3, C + 0.3);
+      const stage = t === CRATER || t === PILLAR ? -1 : crumbleStage(cx, cy, fx.time);
+      const img = stage < 0 ? tileImage(t, cx, cy) : crumbledTile(t, cx, cy, stage);
+      if (secs >= 0 && stage > CRUMBLE_LIGHT) drawFallingTile(ctx, img, cx, cy, secs, glow);
+      else ctx.drawImage(img as CanvasImageSource, x, y, C + 0.3, C + 0.3);
     }
   }
   if (sea.length) {
@@ -844,12 +976,8 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawShore(ctx, tiles, fx.time);
   }
   drawPillars(ctx, tiles, fx.time);
-  const doomed = nextRing();
-  if (doomed >= 0) {
-    drawDoomedRing(ctx, doomed, fx.time);
-    drawSinkWarning(ctx, fx.time);
-    drawDoomedFoam(ctx, doomed);
-  }
+  const rd = playing();
+  if (rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0) drawBreakLine(ctx, rd.sunk + 1, fx.time);
   ctx.restore();
   drawPrints(ctx, fx.time);
   drawReactorReach(ctx, tiles);
@@ -3165,14 +3293,14 @@ export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> |
   // What would only come after the end of the round never comes.
   const due = (ticks: unknown): number => { const t = num(ticks, 0); return t > 0 && t <= ticksLeft ? t : Infinity; };
   const ring = num(rd.sunk, 0) < config.sinkMaxRings ? due(rd.sinkIn) : Infinity;
-  if (ring <= config.sinkWarnTicks) return { text: `RING SINKS ${secsOf(ring)}`, color: "#ff5a47", urgent: true };
+  if (ring <= config.sinkWarnTicks) return { text: `EDGE CRUMBLES ${secsOf(ring)}`, color: "#ff5a47", urgent: true };
   const crater = due(rd.craterIn);
   if (num(rd.crater, -1) >= 0 && crater < Infinity) return { text: `CRATER OPENS ${secsOf(crater)}`, color: "#ff5a47", urgent: true };
   const boost = num(me?.boost, 0);
   if (boost > 0) return { text: `SPEED ${(boost / config.tickHz).toFixed(1)}s`, color: SPEED_COLOR, urgent: false };
   const grow = due(rd.nextIn);
   if (secsOf(grow) <= BLAST_GROW_URGENT_SECS) return { text: `LONGER BLASTS IN ${secsOf(grow)}`, color: BLAST_GROW_URGENT_COLOR, urgent: true };
-  const calm = ([["Ring sinks", ring], ["Longer blasts", grow], ["Reactor", reactor ? Infinity : due(rd.reactorIn)], ["Crater", crater]] as Array<[string, number]>)
+  const calm = ([["Edge crumbles", ring], ["Longer blasts", grow], ["Reactor", reactor ? Infinity : due(rd.reactorIn)], ["Crater", crater]] as Array<[string, number]>)
     .reduce((a, b) => (b[1] < a[1] ? b : a));
   return { text: calm[1] < Infinity ? `${calm[0]} in ${secsOf(calm[1])}s` : "", urgent: false };
 }
