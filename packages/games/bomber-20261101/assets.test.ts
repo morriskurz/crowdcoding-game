@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
-import { barFill, bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { barFill, barLabel, bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, WATER } from "./rules.js";
 
@@ -398,22 +398,25 @@ describe("shield", () => {
   });
 });
 
-const BAR = { w: 48, h: 9, pad: 1.5, gold: 6, back: "#080b12", lit: "#b4d4ff", goldLit: "#ffc21a", flash: "#ffffff", price: "#ff5a1f", debt: "#ff1f3d" };
-const PITCH = (BAR.w - 2 * BAR.pad - BAR.gold) / 19;
-type Bar = { x: number; y: number; rects: Array<{ style: string; x: number; w: number; alpha: number }>; glows: number[] };
+const BAR = { w: 48, h: 13, pad: 1.5, back: "#080b12", dim: "#38445e", lit: "#b4d4ff", gold: "#ffc21a", flash: "#ffffff", price: "#ff5a1f", debt: "#ff1f3d" };
+const BAR_IN = BAR.w - 2 * BAR.pad;
+type Rect = { style: string; x: number; w: number; alpha: number };
+type Bar = { x: number; y: number; rects: Rect[]; glows: number[]; labels: string[]; outlines: string[]; textAt: number[]; font: string };
 
 /** The bars the overlay draws for the entities drawn in the same frame; x, y: the upper left corner on screen. */
 function barsOf(list: Entity[], time: number, me = ""): Bar[] {
   const bars: Bar[] = [];
-  let at = { x: 0, y: 0 }, open: Bar | null = null;
+  let at = { x: 0, y: 0 }, open: Bar | null = null, glows: number[] = [];
   const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
     get(t, prop) {
-      if (prop === "save") return () => { at = { x: 0, y: 0 }; };
+      if (prop === "save") return () => { glows = []; at = { x: 0, y: 0 }; };
       if (prop === "restore") return () => { open = null; };
       if (prop === "translate") return (x: number, y: number) => { at = { x, y }; };
-      if (prop === "fill") return () => { if (t.fillStyle === BAR.back) bars.push(open = { ...at, rects: [], glows: [] }); };
+      if (prop === "fill") return () => { if (t.fillStyle === BAR.back) bars.push(open = { ...at, rects: [], glows, labels: [], outlines: [], textAt: [], font: "" }); };
       if (prop === "fillRect") return (x: number, _y: number, w: number) => { open?.rects.push({ style: String(t.fillStyle), x, w, alpha: Number(t.globalAlpha) }); };
-      if (prop === "drawImage") return (_i: unknown, x: number, _y: number, w: number) => { open?.glows.push(x + w / 2); };
+      if (prop === "drawImage") return (_i: unknown, x: number, _y: number, w: number) => { glows.push(x + w / 2); }; // also those under the plate
+      if (prop === "strokeText") return (s: string) => { open?.outlines.push(`${s} ${t.strokeStyle}`); };
+      if (prop === "fillText") return (s: string, x: number) => { if (open) { open.labels.push(`${s} ${t.fillStyle}`); open.textAt.push(x); open.font = String(t.font); } };
       if (prop === "measureText") return () => ({ width: 50 });
       if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
       return prop in t ? t[prop as string] : () => undefined;
@@ -427,16 +430,13 @@ function barsOf(list: Entity[], time: number, me = ""): Bar[] {
   drawOverlay(ctx, fx);
   return bars;
 }
-/** How much of the bar is painted in a colour, in segments: the 19, and the gold one. */
-function lit(bar: Bar, base: string, gold = base): { base: number; gold: number } {
-  const goldX = BAR.pad + 19 * PITCH - 0.01;
-  const sum = (style: string, end: boolean) => bar.rects.filter((k) => k.style === style && k.x >= goldX === end).reduce((n, k) => n + k.w, 0);
-  return { base: sum(base, false) / (PITCH - 0.75), gold: sum(gold, true) / BAR.gold };
-}
-const total = (k: { base: number; gold: number }) => k.base + k.gold;
+/** The rects of a colour, without empty ones. */
+const painted = (bar: Bar, style: string) => bar.rects.filter((k) => k.style === style && Math.abs(k.w) > 1e-6);
+/** How much of the bar is painted in a colour, in ticks of a recharge. */
+const ticksOf = (bar: Bar, style: string) => (painted(bar, style).reduce((n, k) => n + k.w, 0) / BAR_IN) * config.extraBombTicks;
 
 describe("bomb bar", () => {
-  const T = config.extraBombTicks, SEG = T / 20; // ticks per segment
+  const T = config.extraBombTicks, HZ = config.tickHz, COST = TRIGGER_COST_TICKS;
   afterEach(() => { vi.unstubAllGlobals(); });
 
   const bomb = (id: string, owner: string, type = "normal", x = 380) => ent(id, "bomb", { owner, type }, x, 380);
@@ -455,7 +455,9 @@ describe("bomb bar", () => {
     expect(bars).toHaveLength(1);
     return bars[0];
   }
-  const fill = (b: Bar) => lit(b, BAR.lit, BAR.goldLit);
+  const fill = (b: Bar) => ticksOf(b, BAR.lit);
+  const flash = (b: Bar) => ticksOf(b, BAR.flash);
+  const text = (b: Bar) => b.labels.map((l) => l.split(" ")[0]);
   /** From one snapshot to the next, `ticks` later. Returns the bar `s` seconds after it. */
   function change(from: Record<string, unknown>, to: Record<string, unknown>, ticks = 1, before: Entity[] = [], after: Entity[] = [], more: Record<string, unknown> = {}) {
     now += 10;
@@ -466,16 +468,12 @@ describe("bomb bar", () => {
   }
   const boom = ent("x", "blast", { owner: "a", ticksLeft: 8, up: 0, down: 0, left: 0, right: 0 }, 380, 380);
 
-  it("knows how many segments each state lights", () => {
-    expect(barFill("ready", 1)).toEqual({ base: 19, gold: 1 });
-    expect(barFill("out", 1)).toEqual({ base: 0, gold: 0 });
-    expect(barFill("out", 1, 0.4)).toEqual({ base: 0, gold: 0.4 });
-    expect(barFill("out", 1, 1)).toEqual({ base: 0, gold: 1 });
-    for (const [share, base, gold] of [[-1, 0, 0], [0, 0, 0], [0.05, 1, 0], [0.5, 10, 0], [0.95, 19, 0], [0.975, 19, 0.5], [1, 19, 1], [2, 19, 1]]) {
-      const f = barFill("charging", share, 1);
-      expect(f.base, `${share}`).toBeCloseTo(base);
-      expect(f.gold, `${share}`).toBeCloseTo(gold);
-    }
+  it("knows how much of the bar each state fills, and with what", () => {
+    expect(barFill("ready", 1)).toEqual({ lit: 1, gold: 0 });
+    expect(barFill("out", 1)).toEqual({ lit: 0, gold: 0 });
+    expect(barFill("out", 1, 0.4)).toEqual({ lit: 0, gold: 0.4 });
+    expect(barFill("out", 1, 1)).toEqual({ lit: 0, gold: 1 });
+    for (const [share, lit] of [[-1, 0], [0, 0], [0.05, 0.05], [0.975, 0.975], [1, 1], [2, 1]]) expect(barFill("charging", share, 1)).toEqual({ lit, gold: 0 });
   });
 
   it("is ready, out or charging", () => {
@@ -485,59 +483,96 @@ describe("bomb bar", () => {
     expect(bombSlot(0, false, 2 * T).share).toBe(0);
   });
 
-  it("is one bar per living player at one place in every state, with 20 segments, the last wider", () => {
+  it("is one plain bar per living player at one place in every state, with a mark at every whole second", () => {
     const states: Array<[Record<string, unknown>, Entity[]]> = [
-      [READY, []], [READY, [bomb("b", "a")]], [{ ...READY, charge: 9 }, [bomb("b", "a")]], [READY, [bomb("b", "a", HEAVY_BOMB)]], [charging(T), []], [charging(T / 4), []], [charging(1), []],
+      [READY, []], [READY, [bomb("b", "a")]], [{ ...READY, charge: 9 }, [bomb("b", "a")]], [READY, [bomb("b", "a", HEAVY_BOMB)]],
+      [charging(T + COST), []], [charging(T), []], [charging(T / 4), []], [charging(1), []],
     ];
     for (const [data, bombs] of states) {
-      const b = bar(data, bombs);
-      expect([b.x, b.y], JSON.stringify(data)).toEqual([100 - BAR.w / 2, 100 - 14 - 3 - BAR.h]);
-      const track = b.rects.slice(0, 20);
-      expect(new Set(track.map((k) => k.x.toFixed(3))).size).toBe(20);
-      expect(track[19].w).toBeGreaterThan(3 * track[18].w);
-      expect(track[19].x + track[19].w).toBeCloseTo(BAR.w - BAR.pad);
-      expect(track[19].style).not.toBe(track[18].style); // a dim gold
+      const b = bar(data, bombs), name = JSON.stringify(data);
+      expect([b.x, b.y], name).toEqual([100 - BAR.w / 2, 100 - 14 - 3 - BAR.h]);
+      expect(painted(b, BAR.dim).map((k) => [k.x, k.w]), name).toEqual([[BAR.pad, BAR_IN]]);
+      for (const style of [BAR.lit, BAR.gold, BAR.price, BAR.debt]) {
+        const parts = painted(b, style);
+        expect(parts.length, name).toBeLessThanOrEqual(1); // no gaps
+        for (const k of parts) expect([k.x, k.w > 0]).toEqual([BAR.pad, true]);
+      }
+      const marks = painted(b, BAR.back);
+      expect(marks).toHaveLength(Math.ceil(T / HZ) - 1);
+      const at = marks.map((k) => ((k.x + k.w / 2 - BAR.pad) / BAR_IN) * T).sort((p, q) => p - q);
+      for (const [i, m] of at.reverse().entries()) expect(m, name).toBeCloseTo(T - (i + 1) * HZ);
+      expect(b.rects.slice(-marks.length), name).toEqual(marks); // over the fill
       now += 1;
       onSnapshot(null, { round: round(), a: player({ ...data, dead: true }), ...byId(bombs) }, mockFx(now));
-      expect(barsOf([player({ ...data, dead: true, respawn: 40 })], now)).toEqual([]); // a ghost has none
+      expect(barsOf([player({ ...data, dead: true, respawn: 40 })], now)).toEqual([]); // a ghost has none, so no label either
     }
     expect(barsOf(["p", "q", "r"].map((id, i) => ent(id, "player", READY, 100 + 100 * i)), now + 1)).toHaveLength(3);
     expect(barsOf([], now + 2)).toEqual([]);
   });
 
+  it("tells the whole seconds left while it recharges, in one outlined label in its middle", () => {
+    for (const left of [T, 46, 45, 16, 15, 1, T + 1, T + COST]) {
+      const b = bar(charging(left)), s = `${Math.ceil(left / HZ)}s`;
+      expect([b.labels, b.outlines, b.textAt], `${left}`).toEqual([[`${s} #ffffff`], [`${s} ${BAR.back}`], [BAR.w / 2]]);
+      expect(Number(/(\d+)px/.exec(b.font)![1])).toBeGreaterThanOrEqual(12);
+    }
+    expect([60, 46, 45, 16, 15, 1, 0].map((n) => barLabel("charging", n))).toEqual(["4s", "4s", "3s", "2s", "1s", "1s", ""]);
+  });
+
+  it("has no label when the bomb is ready, out, being charged or heavy", () => {
+    for (const [data, bombs] of [
+      [READY, []], [READY, [bomb("b", "a")]], [{ ...READY, charge: 9 }, [bomb("b", "a")]], [READY, [bomb("b", "a", HEAVY_BOMB)]],
+    ] as Array<[Record<string, unknown>, Entity[]]>) {
+      const b = bar(data, bombs);
+      expect([b.labels, b.outlines], JSON.stringify(data)).toEqual([[], []]);
+    }
+    expect(barLabel("ready", 9) + barLabel("out", 9)).toBe("");
+  });
+
+  it("shows the real time left at once after every cut, in fill and label", () => {
+    for (const [from, to] of [
+      [charging(T - 1), charging(T - 2 - config.crateCutTicks)], // a crate
+      [charging(T - 7, { walked: 35 }), charging(T - 11, { steps: 1, walkCut: 3 })], // a tile
+      [charging(T + 10, { walked: 35 }), charging(T - 24, { steps: 1, walkCut: 3 })], // both, out of debt
+    ]) {
+      const at = change(from, to), left = Number(to.extraIn);
+      for (const s of [0, 0.3, 0.7]) {
+        expect(fill(at(s))).toBeCloseTo(T - left);
+        expect(text(at(s))).toEqual([`${Math.ceil(left / HZ)}s`]);
+      }
+    }
+  });
+
   it("is all lit when ready, also for the bombs of others and the owner's revenge and spilled bombs", () => {
     for (const bombs of [[], [bomb("b1", "z"), bomb("b2", "a", REVENGE_BOMB), bomb("b3", "a", SPILL_BOMB)]]) {
       const b = bar(READY, bombs);
-      expect(total(fill(b))).toBeCloseTo(20);
+      expect(fill(b)).toBeCloseTo(T);
       expect(b.rects.every((k) => k.alpha === 1 && k.style !== BAR.flash)).toBe(true);
     }
   });
 
-  it("fills segment by segment while it recharges, the gold one last, and never shows a full bar right after the blast", () => {
-    for (const [left, base, gold] of [[T, 0, 0], [T - SEG, 1, 0], [T / 4, 15, 0], [SEG, 19, 0], [SEG / 2, 19, 0.5]]) {
-      const f = fill(bar(charging(left)));
-      expect(f.base, `${left}`).toBeCloseTo(base);
-      expect(f.gold, `${left}`).toBeCloseTo(gold);
-    }
+  it("fills evenly while it recharges, and never shows a full bar right after the blast", () => {
+    for (const left of [T, T - 1, T / 2, T / 4, 1]) expect(fill(bar(charging(left))), `${left}`).toBeCloseTo(T - left);
     bar(charging(T)); // the last snapshot; the drawn player lags behind it
-    expect(total(fill(barsOf([player(READY)], now + 0.05)[0]))).toBe(0);
+    const lagging = barsOf([player(READY)], now + 0.05)[0];
+    expect([fill(lagging), text(lagging)]).toEqual([0, [`${Math.ceil(T / HZ)}s`]]);
   });
 
   it("jumps and flashes at once by what crates took off, and by no more", () => {
     const left = T - 10 - config.crateCutTicks;
     if (left > 0) {
       const at = change(charging(T - 9), charging(left));
-      expect(total(fill(at(0)))).toBeCloseTo((T - left) / SEG);
-      expect(total(lit(at(0), BAR.flash))).toBeCloseTo(config.crateCutTicks / SEG);
+      expect(fill(at(0))).toBeCloseTo(T - left);
+      expect(flash(at(0))).toBeCloseTo(config.crateCutTicks);
       expect(at(0).glows).toHaveLength(1);
-      expect(at(0.3).rects.at(-1)!.alpha).toBeLessThan(at(0.1).rects.at(-1)!.alpha);
-      expect(total(lit(at(0.41), BAR.flash))).toBe(0);
+      expect(painted(at(0.3), BAR.flash)[0].alpha).toBeLessThan(painted(at(0.1), BAR.flash)[0].alpha);
+      expect(flash(at(0.41))).toBe(0);
     }
     // The blast that starts the recharge; the snapshot may come a little later.
     for (const ran of [0, 2]) {
       const at = change(READY, charging(T - config.crateCutTicks - ran), 3, [bomb("b", "a")], [boom]);
-      expect(total(fill(at(0)))).toBeCloseTo((config.crateCutTicks + ran) / SEG);
-      expect(total(lit(at(0), BAR.flash))).toBeCloseTo(config.crateCutTicks / SEG);
+      expect(fill(at(0))).toBeCloseTo(config.crateCutTicks + ran);
+      expect(flash(at(0))).toBeCloseTo(config.crateCutTicks);
     }
   });
 
@@ -546,109 +581,89 @@ describe("bomb bar", () => {
       () => change(charging(40), charging(37), 3), () => change(READY, charging(T - 2), 3, [bomb("b", "a")], [boom]),
       () => change(charging(50, { walked: 35 }), charging(46, { steps: 1, walkCut: 3 })), () => change(charging(50), charging(48), 1, [], [], { phase: "results", ticksLeft: 75 }),
     ];
-    for (const [i, go] of none.entries()) expect(total(lit(go()(0), BAR.flash)), `${i}`).toBe(0);
+    for (const [i, go] of none.entries()) expect(flash(go()(0)), `${i}`).toBe(0);
   });
 
   it("flashes as a whole once when it is full again, also when the crates of the blast itself filled it", () => {
     for (const go of [() => change(charging(1), READY), () => change(charging(20), READY), () => change(READY, READY, 1, [bomb("b", "a")], [boom])]) {
       const at = go();
-      expect(total(lit(at(0), BAR.flash))).toBeCloseTo(20);
-      expect(total(fill(at(0)))).toBeCloseTo(20);
-      expect(total(lit(at(0.4), BAR.flash))).toBe(0);
+      expect(flash(at(0))).toBeCloseTo(T);
+      expect(fill(at(0))).toBeCloseTo(T);
+      expect(flash(at(0.4))).toBe(0);
     }
     // Nothing recharged: a bomb lost in the sea, a new round.
-    for (const go of [() => change(READY, READY, 1, [bomb("b", "a")]), () => change(charging(9), READY, 1, [], [], { round: 2 })]) expect(total(lit(go()(0), BAR.flash))).toBe(0);
+    for (const go of [() => change(READY, READY, 1, [bomb("b", "a")]), () => change(charging(9), READY, 1, [], [], { round: 2 })]) expect(flash(go()(0))).toBe(0);
   });
 
-  it("fills only the gold segment while the bomb is charged, keeps it lit while it is heavy, and dims on release and blast", () => {
+  it("fills gold from end to end while the bomb is charged, stays gold while it is heavy, and empties on release and blast", () => {
     let was = 0;
     for (let charge = 3; charge < config.heavyChargeTicks; charge++) {
-      const b = bar({ ...READY, charge }, [bomb("b", "a")]), f = fill(b);
-      expect(f.base).toBe(0);
-      expect(f.gold).toBeCloseTo(charge / config.heavyChargeTicks);
-      expect(f.gold).toBeGreaterThan(was);
+      const b = bar({ ...READY, charge }, [bomb("b", "a")]), gold = ticksOf(b, BAR.gold);
+      expect(fill(b)).toBe(0);
+      expect(gold / T).toBeCloseTo(charge / config.heavyChargeTicks);
+      expect(gold).toBeGreaterThan(was);
       expect(b.glows).toHaveLength(1);
-      was = f.gold;
+      was = gold;
     }
     for (const charge of [0, 1, 2]) {
       const b = bar({ ...READY, charge }, [bomb("b", "a")]);
-      expect([fill(b), b.glows]).toEqual([{ base: 0, gold: 0 }, []]);
+      expect([fill(b), ticksOf(b, BAR.gold), b.glows]).toEqual([0, 0, []]);
     }
     const heavy = bar(READY, [bomb("b", "a", HEAVY_BOMB), bomb("c", "z")]);
-    expect(fill(heavy).base).toBe(0);
-    expect(fill(heavy).gold).toBeCloseTo(1);
-    expect(heavy.glows).toHaveLength(1);
+    expect(fill(heavy)).toBe(0);
+    expect(ticksOf(heavy, BAR.gold)).toBeCloseTo(T);
+    expect(heavy.glows.length).toBeGreaterThan(0);
     const gone = bar(charging(T), [bomb("c", "z", HEAVY_BOMB)]);
-    expect([total(fill(gone)), gone.glows]).toEqual([0, []]);
+    expect([fill(gone), ticksOf(gone, BAR.gold), gone.glows]).toEqual([0, 0, []]);
   });
-
-  const COST = config.triggerCostSegments;
-  /** Where the rects of a colour lie, in segments from the left. */
-  const span = (b: Bar, style: string) => {
-    const k = b.rects.filter((c) => c.style === style && Math.abs(c.w) > 1e-6);
-    for (const c of k) expect(c.w).toBeGreaterThan(0);
-    return k.length ? [(k[0].x - BAR.pad) / PITCH, Math.round((k.at(-1)!.x - BAR.pad) / PITCH) + 1] : [];
-  };
 
   it("shows the price of a remote trigger while the bomb can be blown, and only then", () => {
     for (const type of ["normal", HEAVY_BOMB]) {
       const b = bar(READY, [bomb("b", "a", type)]);
-      expect(total(lit(b, BAR.price))).toBeCloseTo(COST);
-      expect(span(b, BAR.price)).toEqual([0, COST]);
-      expect(fill(b)).toEqual({ base: 0, gold: type === HEAVY_BOMB ? expect.closeTo(1) : 0 });
+      expect(ticksOf(b, BAR.price)).toBeCloseTo(COST);
+      expect([fill(b), ticksOf(b, BAR.gold)]).toEqual([0, type === HEAVY_BOMB ? expect.closeTo(T) : 0]);
+      if (type === HEAVY_BOMB) expect(b.rects.findIndex((k) => k.style === BAR.price)).toBeGreaterThan(b.rects.findIndex((k) => k.style === BAR.gold)); // over it
     }
     const none: Array<[string, Record<string, unknown>, Entity[]]> = [
       ["on its cell", READY, [ent("b", "bomb", { owner: "a", type: "normal" }, 100, 100)]], ["charging it", { ...READY, charge: 9 }, [bomb("b", "a")]],
       ["no bomb out", READY, []], ["somebody else's", READY, [bomb("b", "z")]], ["a revenge bomb", READY, [bomb("b", "a", REVENGE_BOMB)]], ["recharging", charging(T), []], ["in debt", charging(T + 9), []],
     ];
-    for (const [name, data, bombs] of none) expect(total(lit(bar(data, bombs), BAR.price)), name).toBe(0);
+    for (const [name, data, bombs] of none) expect(ticksOf(bar(data, bombs), BAR.price), name).toBe(0);
     now += 10;
     onSnapshot(null, { round: round(0, { phase: "results" }), a: player(READY), b: bomb("b", "a") }, mockFx(now));
-    expect(total(lit(barsOf([player(READY)], now)[0], BAR.price))).toBe(0);
+    expect(ticksOf(barsOf([player(READY)], now)[0], BAR.price)).toBe(0);
   });
 
   it("drains the debt from right to left, then fills as usual", () => {
-    expect(TRIGGER_COST_TICKS).toBe(COST * SEG);
-    for (const [left, debt, base] of [[T + TRIGGER_COST_TICKS, COST, 0], [T + 9, 3, 0], [T + 1, 1 / 3, 0], [T, 0, 0], [T - SEG, 0, 1], [T / 4, 0, 15]]) {
+    for (const [left, debt] of [[T + COST, COST], [T + 9, 9], [T + 1, 1], [T, 0], [T - 3, 0], [T / 4, 0]]) {
       const b = bar(charging(left));
-      expect(total(lit(b, BAR.debt)), `${left}`).toBeCloseTo(debt);
-      if (debt) expect(span(b, BAR.debt), `${left}`).toEqual([0, Math.ceil(debt)]);
-      expect(total(fill(b)), `${left}`).toBeCloseTo(base);
+      expect(ticksOf(b, BAR.debt), `${left}`).toBeCloseTo(debt);
+      expect(fill(b), `${left}`).toBeCloseTo(Math.max(0, T - left));
     }
   });
 
   const shot = ent("x", "blast", { owner: "z", remote: "a", ticksLeft: 8, up: 0, down: 0, left: 0, right: 0 }, 380, 380);
   it("a remote trigger starts in debt without a jump, unless its blast broke crates", () => {
-    const START = T + TRIGGER_COST_TICKS;
+    const START = T + COST;
     for (const ran of [0, 2]) {
       const quiet = change(READY, charging(START - ran), 3, [bomb("b", "a")], [shot]);
-      expect(total(lit(quiet(0), BAR.flash))).toBe(0);
-      expect(total(lit(quiet(0), BAR.debt))).toBeCloseTo(COST - ran / SEG);
+      expect(flash(quiet(0))).toBe(0);
+      expect(ticksOf(quiet(0), BAR.debt)).toBeCloseTo(COST - ran);
       // One crate pays the whole debt and lights the rest.
       const left = START - config.crateCutTicks - ran;
       const crate = change(READY, charging(left), 3, [bomb("b", "a")], [shot]);
-      expect(total(lit(crate(0), BAR.debt))).toBe(0);
-      expect(total(fill(crate(0)))).toBeCloseTo((T - left) / SEG);
-      expect(total(lit(crate(0), BAR.flash))).toBeGreaterThan(0);
-      expect(total(lit(crate(0.41), BAR.flash))).toBe(0);
+      expect(ticksOf(crate(0), BAR.debt)).toBe(0);
+      expect(fill(crate(0))).toBeCloseTo(T - left);
+      expect(flash(crate(0))).toBeGreaterThan(0);
+      expect(flash(crate(0.41))).toBe(0);
     }
     // Later: time alone, then a crate in the middle of the debt.
-    expect(total(lit(change(charging(T + 12), charging(T + 9), 3)(0), BAR.flash))).toBe(0);
+    expect(flash(change(charging(T + 12), charging(T + 9), 3)(0))).toBe(0);
     const paid = change(charging(T + 12), charging(T + 11 - config.crateCutTicks))(0);
-    expect([total(lit(paid, BAR.debt)), total(lit(paid, BAR.flash)) > 0]).toEqual([0, true]);
+    expect([ticksOf(paid, BAR.debt), flash(paid) > 0]).toEqual([0, true]);
   });
 
-  it("walking pays the debt off when its prints land, at its right end", () => {
-    const at = change(charging(T + 13, { walked: 39 }), charging(T + 9, { steps: 1, walked: 4 })); // 1 tick, and a tile's 3
-    expect(total(lit(at(0.1), BAR.debt))).toBeCloseTo(4);
-    const landed = at(0.65);
-    expect(total(lit(landed, BAR.debt))).toBeCloseTo(3);
-    expect(total(lit(landed, BAR.flash))).toBeGreaterThan(0);
-    expect(span(landed, BAR.flash)[0]).toBeGreaterThanOrEqual(2.99);
-    expect(total(fill(landed))).toBe(0);
-  });
-
-  it("lies over a neighbour's bar with its gold end, and the local player's over all", () => {
+  it("lies over a neighbour's bar with its right end, and the local player's over all", () => {
     const list = [ent("a", "player", READY, 100), ent("b", "player", READY, 140), ent("c", "player", READY, 180)];
     const order = (me: string) => { now += 1; return barsOf(list, now, me).map((b) => b.x + BAR.w / 2); };
     expect(order("")).toEqual([180, 140, 100]);
@@ -937,7 +952,7 @@ describe("footprints", () => {
       const w = walk(TILE - 1, step);
       expect(floor(now + 0.1).some((p) => p.lit)).toBe(false);
       w.go();
-      const t = now, a = w.last().a, end = { x: a.x - BAR.w / 2 + BAR.pad + ((w.tick() / T) * 20) * PITCH, y: a.y - 14 - 3 - BAR.h / 2 };
+      const t = now, a = w.last().a, end = { x: a.x - BAR.w / 2 + BAR.pad + (1 - after(w.tick()).extraIn / T) * BAR_IN, y: a.y - 14 - 3 - BAR.h / 2 };
       expect(floor(t + 0.15).map((p) => [p.lit, p.alpha])).toEqual([[true, 1], [true, 1]]);
       expect(air(t + 0.15).prints).toEqual([]);
       expect(air(t + 0.4).prints.map((p) => p.lit)).toEqual([true, true]);
@@ -1044,24 +1059,13 @@ describe("footprints", () => {
     }
   });
 
-  it("make the bar jump by what the tile paid, with a flash, when they land", () => {
-    const shown = (e: Entity, time: number) => {
-      const [b] = barsOf([e], time);
-      return { ticks: (total(lit(b, BAR.lit, BAR.goldLit)) * T) / 20, flash: (total(lit(b, BAR.flash)) * T) / 20, glows: b.glows.length };
-    };
-    const w = walk(TILE);
-    const a = w.last().a, done = T - after(TILE).extraIn;
-    const before = shown(a, now + 0.55), landed = shown(a, now + 0.65);
-    expect(before.ticks).toBeCloseTo(done - 3);
-    expect([before.flash, before.glows]).toEqual([0, 0]);
-    expect(landed.ticks).toBeCloseTo(done);
-    expect(landed.flash).toBeCloseTo(3);
-    expect(landed.glows).toBe(1);
-    expect(shown(a, now + 1.1).flash).toBe(0);
-    const two = walk(0, 2 * TILE);
-    two.go(); // two tiles at once: two jumps
-    const b = two.last().a, end = T - after(2 * TILE).extraIn;
-    expect([0.55, 0.65, 0.75].map((s) => Math.round(shown(b, now + s).ticks))).toEqual([end - 7, end - 4, end]);
+  it("the bar tells the real time at once when a tile pays, without a flash", () => {
+    const w = walk(TILE), a = w.last().a;
+    for (const s of [0, 0.55, 0.65]) {
+      const [b] = barsOf([a], now + s);
+      expect(ticksOf(b, BAR.lit)).toBeCloseTo(T - after(TILE).extraIn);
+      expect([ticksOf(b, BAR.flash), b.glows]).toEqual([0, []]);
+    }
   });
 
   it("play one soft sound per paid tile, for the local player only", () => {
@@ -1799,7 +1803,8 @@ describe("the event text in a crowd", () => {
         for (const n of placed) expect(c.bars.filter((b) => overlap(b, n.box) && !(n.own !== null && Math.abs(b.x + b.w / 2 - n.own) < 2)), n.at).toEqual([]);
         const texts = c.texts.slice(solid).filter((t) => t.s.includes(" +1 KO"));
         expect(texts.length, where).toBeLessThanOrEqual(1);
-        expect(c.texts.slice(solid).filter((t) => overlap(t.box, layout.arena) && !texts.includes(t)).map((t) => t.s), where).toEqual([]);
+        const onBar = (t: { s: string; box: Box }) => /^\d+s$/.test(t.s) && c.bars.some((b) => Math.abs(t.box.x + t.box.w / 2 - b.x - b.w / 2) < 0.01 && overlap(t.box, b)); // the seconds left of a recharge
+        expect(c.texts.slice(solid).filter((t) => overlap(t.box, layout.arena) && !texts.includes(t) && !onBar(t)).map((t) => t.s), where).toEqual([]);
         if (!texts.length) continue;
         drawn[`${W}x${H} ${n}`] = (drawn[`${W}x${H} ${n}`] ?? 0) + 1;
         const { s, box } = texts[0];
@@ -2720,9 +2725,9 @@ describe("ghost revenge", () => {
     const a = ent("a", "player", { bombs: 1 });
     const ready = (type: string) => {
       onSnapshot(null, { round: roundEnt(), a, b: ent("b", "bomb", { owner: "a", type }) }, mockFx(4300));
-      return total(lit(barsOf([a], 4300)[0], BAR.lit));
+      return ticksOf(barsOf([a], 4300)[0], BAR.lit);
     };
-    expect(ready(REVENGE_BOMB)).toBeCloseTo(19);
+    expect(ready(REVENGE_BOMB)).toBeCloseTo(config.extraBombTicks);
     expect(ready("normal")).toBe(0);
   });
 });
@@ -3088,9 +3093,9 @@ describe("spilled bombs", () => {
     const a = ent("a", "player", { bombs: 1 });
     const ready = (e: Entity) => {
       onSnapshot(null, { round: roundEnt(), a, s: e }, mockFx(9600));
-      return total(lit(barsOf([a], 9600, "a")[0], BAR.lit, BAR.goldLit));
+      return ticksOf(barsOf([a], 9600, "a")[0], BAR.lit);
     };
-    expect(ready(spill({}, 380, 380))).toBeCloseTo(20);
+    expect(ready(spill({}, 380, 380))).toBeCloseTo(config.extraBombTicks);
     expect(ready(spill({ type: "normal" }, 380, 380))).toBe(0);
   });
 
@@ -3424,7 +3429,7 @@ describe("craters", () => {
     expect(fx.sfx.play.mock.calls.map(([s]: any[]) => s)).toEqual(["hit", "blip"]);
     expect(fx.particles.emit.mock.calls.every(([o]: any[]) => o.color !== "#ff9a4d")).toBe(true);
     const [bar] = barsOf([full], 81101);
-    expect(total(lit(bar, BAR.lit, BAR.goldLit))).toBeCloseTo(20);
+    expect(ticksOf(bar, BAR.lit)).toBeCloseTo(config.extraBombTicks);
   });
 });
 

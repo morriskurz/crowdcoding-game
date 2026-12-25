@@ -8,22 +8,23 @@ const COLS = config.cols;
 const ROWS = config.rows;
 const SPEED_COLOR = "#35e0ff";
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
-// The bomb bar above the head: 19 equal segments and a wider gold one, in arena px.
-const BAR_SEGS = 19;
+// The bomb bar above the head, in arena px. Its full width is one recharge (extraBombTicks).
 const BAR_W = 48; // below 50: neighbours on the grid stand 40 px apart
-const BAR_H = 9;
-const BAR_PAD = 1.5; // the dark edge around the segments
-const BAR_GOLD_W = 6;
-const BAR_PITCH = (BAR_W - 2 * BAR_PAD - BAR_GOLD_W) / BAR_SEGS; // from one segment to the next
-const BAR_GAP = 0.75;
+const BAR_H = 13;
+const BAR_PAD = 1.5; // the dark edge around the fill
+const BAR_IN = BAR_W - 2 * BAR_PAD; // px of a whole recharge
+const BAR_MARK_W = 1.5; // the mark at each whole second
+const BAR_LABEL_PX = 14; // the seconds left; its digits are 10 px high
+const BAR_LABEL_MIN_SCREEN_PX = 9.5; // on a phone, where the whole arena is small; larger would hide the bar under it
+const BAR_LABEL_EDGE = 0.2; // width of its dark outline as a share of its size, half of it outside the glyphs
 const BAR_BACK = "#080b12";
 const BAR_LIT = "#b4d4ff";
 const BAR_DIM = "#38445e";
 const BAR_GOLD = "#ffc21a";
-const BAR_GOLD_DIM = "#6e5210";
+const BAR_TEXT = "#ffffff";
 const BAR_FLASH = "#ffffff";
 const BAR_PRICE = "#ff5a1f"; // what blowing the own bomb now would cost, ready to spend
-const BAR_DEBT = "#ff1f3d"; // the same segments once spent, until time, tiles or crates have paid them back
+const BAR_DEBT = "#ff1f3d"; // the same time once spent, until time, tiles or crates have paid it back
 const BAR_FULL_SECS = 0.35; // the whole bar flashes this long when the recharge is over
 const SPARK_SECS = 0.35; // the spark of a remote trigger, from the player who pressed to their bomb
 const SPARK_WAIT = 0.2; // s after its snapshot it starts even if its blast is not drawn (off screen)
@@ -51,7 +52,7 @@ const TILE_STAGGER = 0.12; // s between two tiles paid in one snapshot
 const FOOT_FLY_SECS = 0.4;
 const FOOT_FLY_SCALE = 1.35; // size at take-off, against the floor
 const FOOT_LAND_SCALE = 0.8; // and at the bar
-const CUT_FLASH_SECS = 0.4; // the part of the bar that a tile or a crate added flashes this long
+const CUT_FLASH_SECS = 0.4; // the part of the bar that a crate or a sealed crater added flashes this long
 const PRINTS_MAX = 320; // on the floor at once, over all players
 const FOOT_FLIGHTS_MAX = 120; // in the air at once, over all players
 const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player; also the pot of pending knockouts
@@ -86,7 +87,7 @@ const HEAVY_BREATH = 1.5; // px the ring's radius swings around HEAVY_RING_R
 const HEAVY_PULSE_HZ = 1.5;
 const HEAVY_BODY_R = 15; // px: as big as fits inside the ring at its smallest
 const HEAVY_ROOM = HEAVY_RING_R + HEAVY_BREATH + HEAVY_RING_W / 2 + HEAVY_EDGE; // px from its middle to the ring's outermost edge
-const CHARGE_SHOW_TICKS = 3; // the gold segment starts to fill at this tick, not on every tap
+const CHARGE_SHOW_TICKS = 3; // the bar starts to fill gold at this tick, not on every tap
 const SPILL_DARK = "#0b0e14"; // backing and edges: spilled bombs and their blasts lie in the fire of the knockout
 const SPILL_HOT = "#ff2a12"; // the rim of its body on a flash
 const SPILL_RING_R = C * 0.95; // px, the ring on a full fuse
@@ -171,7 +172,7 @@ const footFlights: Flight[] = [];
 /** lift: when (fx.time) it takes off and leaves a ghost, Infinity until its tile pays. out: when it starts to fade without a flight. */
 interface Footprint { owner: string; x: number; y: number; turn: number; side: number; t0: number; lift: number; out: number }
 const prints: Footprint[] = [];
-const barJumps = new Map<string, Array<{ t0: number; ticks: number }>>(); // what tiles and crates took off a recharge, by player id: the bar jumps by each at its t0 (a tile's when its prints land)
+const barJumps = new Map<string, Array<{ t0: number; ticks: number }>>(); // what crates and sealed craters took off a recharge, and when (fx.time), by player id
 const barFulls = new Map<string, number>(); // when (fx.time) each player's recharge was over
 const barSpots = new Map<string, Point & { e: Entity }>(); // the middle of each bar of this frame, by player id; the overlay draws them over bombs and fire
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
@@ -1003,103 +1004,117 @@ function barAt(e: Entity): Point {
   return { x: e.x, y: e.y - e.r - headroom(dataOf(e)) - BAR_H / 2 };
 }
 
-/** How many of the bar's 19 equal segments are lit, and how much of the gold one after them. `share` counts while the slot
- *  recharges (all 20 alike), `charge` (0..1, 1 = heavy) while the bomb lies on the field. */
-export function barFill(state: "ready" | "out" | "charging", share: number, charge = 0): { base: number; gold: number } {
-  if (state === "ready") return { base: BAR_SEGS, gold: 1 };
-  if (state === "out") return { base: 0, gold: clamp(charge, 0, 1) };
-  const lit = clamp(share, 0, 1) * (BAR_SEGS + 1);
-  return { base: Math.min(BAR_SEGS, lit), gold: Math.max(0, lit - BAR_SEGS) };
+/** Shares (0..1) of the bar's width that are lit and gold. `share` counts while the slot recharges, `charge` (1 = heavy) while the
+ *  bomb lies on the field. */
+export function barFill(state: "ready" | "out" | "charging", share: number, charge = 0): { lit: number; gold: number } {
+  if (state === "ready") return { lit: 1, gold: 0 };
+  if (state === "out") return { lit: 0, gold: clamp(charge, 0, 1) };
+  return { lit: clamp(share, 0, 1), gold: 0 };
 }
 
-/** What the bar of a player shows now. From the last snapshot: the drawn entity lags behind it and would show a ready bomb right
- *  after the blast. `price`: whether a press now would blow their bomb. `debt`: segments still owed for that, before the
- *  recharge itself lights any. `flashes`: the parts just added or paid back, in segments, with their opacity. */
-function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging"; base: number; gold: number; heavy: boolean; price: boolean; debt: number; flashes: Array<{ from: number; to: number; alpha: number }> } {
+/** The text on the bar: the whole seconds left of a recharge, else nothing. */
+export function barLabel(state: "ready" | "out" | "charging", extraIn: number): string {
+  return state === "charging" && extraIn > 0 ? `${Math.ceil(extraIn / config.tickHz)}s` : "";
+}
+
+/** What the bar of a player shows now, lengths as shares of its width. From the last snapshot: the drawn entity lags behind it and
+ *  would show a ready bomb right after the blast. `price`: what a press now would cost, 0 if it would not blow their bomb. `debt`:
+ *  what is still owed for that, before the recharge itself lights any. `flashes`: the parts just added or paid back, with their opacity. */
+function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging"; lit: number; gold: number; heavy: boolean; price: number; debt: number; label: string; flashes: Array<{ from: number; to: number; alpha: number }> } {
   const d = dataOf(latest[e.id] ?? e);
-  const slot = bombSlot(num(d.bombs, config.bombsPerPlayer), bombsOut.has(e.id), num(d.extraIn, 0));
-  const bomb = slot.state === "out" ? bombsOut.get(e.id) : undefined;
+  const extraIn = num(d.extraIn, 0);
+  const part = (ticks: number) => ticks / config.extraBombTicks;
+  const { state } = bombSlot(num(d.bombs, config.bombsPerPlayer), bombsOut.has(e.id), extraIn);
+  const bomb = state === "out" ? bombsOut.get(e.id) : undefined;
   const heavy = bomb?.heavy === true;
-  const price = bomb !== undefined && cellAt(latest[e.id] ?? e) !== bomb.cell && num(d.charge, 0) <= 0 && dataOf(latest["round"]).phase !== "results";
+  const price = bomb !== undefined && cellAt(latest[e.id] ?? e) !== bomb.cell && num(d.charge, 0) <= 0 && dataOf(latest["round"]).phase !== "results" ? part(TRIGGER_COST_TICKS) : 0;
   const flashes: Array<{ from: number; to: number; alpha: number }> = [];
   const fade = (age: number, secs: number) => 1 - (age / secs) ** 2;
-  let share = slot.share, debt = 0;
-  if (slot.state === "charging") {
-    share = 1 - num(d.extraIn, 0) / config.extraBombTicks; // below 0: in debt
-    const part = (ticks: number) => ticks / config.extraBombTicks;
-    const jumps = barJumps.get(e.id) ?? [];
-    for (const j of jumps) if (time < j.t0) share -= part(j.ticks); // its prints are still on their way
-    debt = clamp(-share * (BAR_SEGS + 1), 0, config.triggerCostSegments);
+  const share = 1 - part(extraIn); // below 0: in debt
+  if (state === "charging") {
     let later = 0; // ticks added by the jumps after this one
-    for (const j of [...jumps].sort((a, b) => b.t0 - a.t0)) {
+    for (const j of [...(barJumps.get(e.id) ?? [])].reverse()) {
       const age = time - j.t0;
-      if (age < 0) continue;
       if (age >= CUT_FLASH_SECS) break;
-      // Time has gone on since it landed: that part is not the jump's.
-      const to = share - part(later + Math.max(0, latestAt - j.t0) * config.tickHz);
-      const a = (to - part(j.ticks)) * (BAR_SEGS + 1), b = to * (BAR_SEGS + 1);
-      // Debt lies left to right too, so what it lost sits between its old end (-a) and its new one (-b); a jump over 0 flashes both.
-      flashes.push({ from: a < 0 ? Math.max(0, -b) : a, to: Math.min(BAR_SEGS + 1, Math.max(-a, b)), alpha: fade(age, CUT_FLASH_SECS) });
+      // Time has gone on since: that part is not the jump's.
+      const to = share - part(later + (latestAt - j.t0) * config.tickHz);
+      const from = to - part(j.ticks);
+      // Debt lies left to right too, so what it lost sits between its old end (-from) and its new one (-to); a jump over 0 flashes both.
+      flashes.push({ from: from < 0 ? Math.max(0, -to) : from, to: Math.min(1, Math.max(-from, to)), alpha: fade(age, CUT_FLASH_SECS) });
       later += j.ticks;
     }
-  } else if (slot.state === "ready") {
+  } else if (state === "ready") {
     const age = time - (barFulls.get(e.id) ?? -Infinity);
-    if (age >= 0 && age < BAR_FULL_SECS) flashes.push({ from: 0, to: BAR_SEGS + 1, alpha: fade(age, BAR_FULL_SECS) });
+    if (age >= 0 && age < BAR_FULL_SECS) flashes.push({ from: 0, to: 1, alpha: fade(age, BAR_FULL_SECS) });
   }
-  return { state: slot.state, ...barFill(slot.state, share, heavy ? 1 : chargeShare(d)), heavy, price, debt, flashes };
+  const debt = state === "charging" ? clamp(-share, 0, part(TRIGGER_COST_TICKS)) : 0;
+  return { state, ...barFill(state, share, heavy ? 1 : chargeShare(d)), heavy, price, debt, label: barLabel(state, extraIn), flashes };
 }
 
-/** px from the bar's left end to where `lit` segments end. */
-const barX = (lit: number): number => BAR_PAD + Math.min(lit, BAR_SEGS) * BAR_PITCH + Math.max(0, lit - BAR_SEGS) * BAR_GOLD_W;
+/** px from the bar's left end to a share of its width. */
+const barX = (share: number): number => BAR_PAD + share * BAR_IN;
 
 /** Where the lit part of a player's bar ends, or the debt while there is one, in the arena: paid footprints fly there. */
 function barEdge(e: Entity, time: number): Point {
   const at = barSpots.get(e.id) ?? barAt(e); // not drawn: off screen
-  const { base, gold, debt } = barNow(e, time);
-  return { x: at.x - BAR_W / 2 + barX(debt || base + gold), y: at.y };
+  const { lit, gold, debt } = barNow(e, time);
+  return { x: at.x - BAR_W / 2 + barX(debt || lit || gold), y: at.y };
 }
 
-/** The bomb bar of a living player, the only sign of their bomb, with its upper left corner at (0, 0). */
-function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number): void {
-  const { state, base, gold, heavy, price, debt, flashes } = barNow(e, time);
-  const segments = (from: number, to: number, color: string, grow = 0) => {
+/** The bomb bar of a living player, the only sign of their bomb, with its upper left corner at (0, 0) and the canvas scaled by `zoom`. */
+function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number, zoom: number): void {
+  const { state, lit, gold, heavy, price, debt, label, flashes } = barNow(e, time);
+  const part = (from: number, to: number, color: string) => {
+    if (to <= from) return;
     ctx.fillStyle = color;
-    for (let i = Math.floor(from); i < to; i++) {
-      const w = i < BAR_SEGS ? BAR_PITCH - BAR_GAP : BAR_GOLD_W;
-      const a = Math.max(0, from - i), b = Math.min(1, to - i);
-      ctx.fillRect(barX(i) + a * w, BAR_PAD - grow, (b - a) * w, BAR_H - 2 * BAR_PAD + 2 * grow);
-    }
+    ctx.fillRect(barX(from), BAR_PAD, (to - from) * BAR_IN, BAR_H - 2 * BAR_PAD);
   };
   ctx.globalAlpha = 1;
-  ctx.fillStyle = BAR_BACK;
+  if (heavy) for (const at of [0.15, 0.5, 0.85]) drawGlow(ctx, barX(at), BAR_H / 2, 15, BAR_GOLD, 0.6 + 0.2 * pulse(time, 1 / HEAVY_PULSE_HZ));
+  else if (gold > 0) drawGlow(ctx, barX(gold), BAR_H / 2, 15, BAR_GOLD, 0.9);
+  ctx.fillStyle = BAR_BACK; // over the glow, which would hide how far the charge is
   roundRect(ctx, 0, 0, BAR_W, BAR_H, 3);
   ctx.fill();
-  segments(0, BAR_SEGS, BAR_DIM);
-  const charged = state === "out" && gold > 0;
-  if (charged) drawGlow(ctx, barX(BAR_SEGS) + BAR_GOLD_W / 2, BAR_H / 2, 15, BAR_GOLD, heavy ? 0.6 + 0.2 * pulse(time, 1 / HEAVY_PULSE_HZ) : 0.9);
-  segments(BAR_SEGS, BAR_SEGS + 1, BAR_GOLD_DIM); // over the glow, which would hide how far the charge is
-  segments(0, base, BAR_LIT);
-  if (price) segments(0, config.triggerCostSegments, BAR_PRICE, 1);
-  segments(0, debt, BAR_DEBT);
-  segments(BAR_SEGS, BAR_SEGS + gold, BAR_GOLD, charged ? 1 : 0);
+  part(0, 1, BAR_DIM);
+  part(0, lit, BAR_LIT);
+  part(0, gold, BAR_GOLD);
+  part(0, price, BAR_PRICE);
+  part(0, debt, BAR_DEBT);
   for (const f of flashes) {
     ctx.globalAlpha = f.alpha;
-    segments(f.from, f.to, BAR_FLASH, 1);
+    part(f.from, f.to, BAR_FLASH);
     if (state === "charging") drawGlow(ctx, barX(f.to), BAR_H / 2, 10, BAR_FLASH, 0.8);
   }
   ctx.globalAlpha = 1;
+  // Counted from the right end, like the time left: the label changes as the fill passes a mark.
+  ctx.fillStyle = BAR_BACK;
+  for (let left = config.tickHz; left < config.extraBombTicks; left += config.tickHz) {
+    ctx.fillRect(barX(1 - left / config.extraBombTicks) - BAR_MARK_W / 2, BAR_PAD, BAR_MARK_W, BAR_H - 2 * BAR_PAD);
+  }
+  if (!label) return;
+  const px = Math.max(BAR_LABEL_PX, BAR_LABEL_MIN_SCREEN_PX / zoom);
+  ctx.font = font(px, 800);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = px * BAR_LABEL_EDGE;
+  ctx.strokeStyle = BAR_BACK;
+  const y = BAR_H / 2 + px * 0.355; // half the height of its digits
+  ctx.strokeText(label, BAR_W / 2, y);
+  ctx.fillStyle = BAR_TEXT;
+  ctx.fillText(label, BAR_W / 2, y);
 }
 
-/** The bars of this frame. Where two overlap the left one lies on top, so that its gold end shows; the local player's always does. */
+/** The bars of this frame. Where two overlap the left one lies on top, so that its end shows whether it is full; the local player's always does. */
 function drawBars(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const z = fx.camera.zoom;
   const order = [...barSpots].sort(([a, p], [b, q]) => Number(a === fx.me) - Number(b === fx.me) || q.x - p.x);
   for (const [, at] of order) {
     const s = fx.camera.worldToScreen(at.x - BAR_W / 2, at.y - BAR_H / 2);
     ctx.save();
-    ctx.translate(Math.round(s.x), Math.round(s.y)); // whole px: the fine gaps do not shimmer while the player walks
+    ctx.translate(Math.round(s.x), Math.round(s.y)); // whole px: marks and label do not shimmer while the player walks
     ctx.scale(z, z);
-    drawBar(ctx, at.e, fx.time);
+    drawBar(ctx, at.e, fx.time, z);
     ctx.restore();
   }
 }
@@ -1137,7 +1152,7 @@ function drawPrints(ctx: CanvasRenderingContext2D, time: number): void {
 }
 
 /** Prints of paid tiles in the air, over bricks, fire and players: light, with a wide edge in the player's colour, turning towards
- *  the end of the bar's lit part and shrinking into it. The bar itself flashes as they land. */
+ *  the end of the bar's lit part and shrinking into it. */
 function drawFootFlights(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const z = fx.camera.zoom;
   for (let i = footFlights.length - 1; i >= 0; i--) {
@@ -1240,8 +1255,8 @@ function isSlotBomb(e: Entity): boolean {
 }
 
 /** What shortens the recharges, from the change between two snapshots. Footprints of everyone who walks meanwhile: a pair in the
- *  middle of each tile, which flies to the bomb bar when the tile pays. Crates and a
- *  sealed crater: the bar jumps at once. */
+ *  middle of each tile, which flies to the bomb bar when the tile pays. Crates and a sealed crater: the part of the bar
+ *  they added flashes. */
 function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound: boolean, fx: Fx): void {
   const time = fx.time;
   const fade = (id: string) => { for (const p of prints) if (p.owner === id && p.lift === Infinity) p.out = Math.min(p.out, time); };
@@ -1284,9 +1299,7 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       const mark = (i + 0.5) * C, end = paid * C + rest;
       if (mark > from && mark <= end && (i < paid || !full)) leavePair(q, p, end - mark, time);
       if (i === paid) break; // the tile under way
-      const lift = time + FOOT_LIT_SECS + i * TILE_STAGGER;
-      launchPair(p.id, lift);
-      jumps.push({ t0: lift + FOOT_FLY_SECS, ticks: walkCutOf(first + i + 1) - walkCutOf(first + i) });
+      launchPair(p.id, time + FOOT_LIT_SECS + i * TILE_STAGGER);
     }
     // What neither time nor tiles explain, crates did, or a sealed crater. How long a new recharge has run is unknown: less than one crate's worth.
     const start = config.extraBombTicks + (triggered.has(p.id) || left > config.extraBombTicks ? TRIGGER_COST_TICKS : 0); // of a new recharge
