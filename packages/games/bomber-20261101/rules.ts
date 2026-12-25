@@ -17,7 +17,8 @@
 // Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included,
 // and every 5th of the round fills an empty slot at once. Like knockouts, crates count for whoever started the chain
 // reaction, ghosts too. With the slot full they only count: never a second bomb. The count starts at 0 each round.
-// Walking: while the slot recharges, every 4 tiles the player really walks take 1 s off it, at most 10 s per recharge.
+// Walking: while the slot recharges, every tile the player really walks takes about 1/4 s off it at once (4 tiles: exactly
+// 1 s), at most 10 s per recharge.
 // Pushing against a wall, being shoved and drifting as a ghost do not count, and nothing is saved up while the slot is full.
 // The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
@@ -88,8 +89,9 @@ export interface PlayerData {
   koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // the bomb slot: 1 = full (the bomb is in hand or lies on the field), 0 = empty and recharging; never more
   extraIn: number; // ticks until the empty slot is full again (0 = not recharging)
-  walked: number; // px walked towards the next cut of the recharge, below walkCutTiles cells (0 = slot full, or walking has cut all it can)
+  walked: number; // px walked towards the next tile that shortens the recharge, below one cell (0 = slot full, or walking has cut all it can)
   walkCut: number; // ticks walking has taken off the current recharge, up to walkCutMaxTicks (0 while the slot is full)
+  steps: number; // whole tiles walked and paid for during the current recharge (0 while the slot is full)
   crates: number; // blocks broken this round, kept through an own knockout; every cratesPerRefund-th fills an empty slot
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (a bomb needs a fresh press)
@@ -749,6 +751,7 @@ function startRecharge(w: World, owner: string): void {
   p.data.extraIn = config.extraBombTicks;
   p.data.walked = 0;
   p.data.walkCut = 0;
+  p.data.steps = 0;
 }
 
 /** Ends the recharge, whatever filled the slot: one bomb, and no walking progress left over for the next recharge. */
@@ -757,6 +760,7 @@ function fillSlot(d: PlayerData): void {
   d.extraIn = 0;
   d.walked = 0;
   d.walkCut = 0;
+  d.steps = 0;
 }
 
 /** Counts `n` blocks broken in one tick for a player. An empty slot recharges faster by them, or is full at once. */
@@ -772,15 +776,16 @@ function creditCrates(w: World, owner: string, n: number): void {
   if (d.extraIn === 0) fillSlot(d);
 }
 
-const WALK_CUT_PX = config.walkCutTiles * C;
-
-/** Counts `px` a living player walked this tick. Every walkCutTiles tiles shorten a running recharge, up to walkCutMaxTicks. */
+/** Counts `px` a living player walked this tick. Every whole tile shortens a running recharge at once.
+ *  The sum is what counts: walkCutTicks per walkCutTiles tiles, rounded down to whole ticks, up to walkCutMaxTicks. */
 function creditWalk(d: PlayerData, px: number): void {
   if (d.extraIn <= 0 || d.walkCut >= config.walkCutMaxTicks) return;
   d.walked += px;
-  if (d.walked < WALK_CUT_PX - 1e-6) return; // the margin: sums of fractional steps may fall a hair short
-  d.walked = Math.max(0, d.walked - WALK_CUT_PX);
-  const cut = Math.min(config.walkCutTicks, config.walkCutMaxTicks - d.walkCut, d.extraIn);
+  if (d.walked < C - 1e-6) return; // the margin: sums of fractional steps may fall a hair short
+  d.walked = Math.max(0, d.walked - C);
+  d.steps++;
+  const total = Math.min(Math.floor((d.steps * config.walkCutTicks) / config.walkCutTiles), config.walkCutMaxTicks);
+  const cut = Math.min(total - d.walkCut, d.extraIn);
   d.walkCut += cut;
   d.extraIn -= cut;
   if (d.walkCut >= config.walkCutMaxTicks) d.walked = 0;
@@ -983,7 +988,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   d.deaths++;
   // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
   d.charge = 0;
-  d.walked = 0; // walkCut stays: its cap is per recharge, and that runs on
+  d.walked = 0; // walkCut and steps stay: they belong to the recharge, and that runs on
   d.boost = 0;
   d.shield = false; // still held when the sea took them
   d.shoved = 0;
@@ -1211,7 +1216,7 @@ function botHolds(w: World, r: RoundData, me: Entity<PlayerData>, n: number): bo
 }
 
 /**
- * A walk that never rests, for a bot whose recharge runs: every walkCutTiles tiles shorten it. Which way it faces is all it
+ * A walk that never rests, for a bot whose recharge runs: every tile shortens it. Which way it faces is all it
  * has to remember, so this needs no target: straight on until the middle of the next cell, there any way but back, and back
  * only where nothing else is open (in a dead end, or to and fro in a pocket of two cells). `open`: safe to step on now.
  */
@@ -1348,7 +1353,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, walked: 0, walkCut: 0, crates: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, walked: 0, walkCut: 0, steps: 0, crates: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
