@@ -1,7 +1,7 @@
 // Agent-editable rules. Pure functions only. See guard script for banned APIs.
 // Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
 // A dropped bomb lies still on the tile where it was placed and blasts exactly 3 s later (a Heavy bomb later, see below),
-// whenever in the round and whoever dropped it, unless its owner or another blast sets it off before that: a cross that stops at pillars (and cracks or knocks them, see Knocked pillars) and breaks the first brick it meets. Nothing
+// whenever in the round and whoever dropped it, unless its owner or another blast sets it off before that: a cross that stops at pillars (and cracks or knocks them, see Knocked pillars), runs across grates for free (see Grates) and breaks the first brick it meets. Nothing
 // moves it; the only bomb that moves is the hot potato (see below). It blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
 // Heavy bomb: whoever keeps the button held after a drop and stands still on that bomb for 1 s makes it heavy: 2 cells more
 // reach, and it blasts 5 s after that moment instead. Letting go, any movement input, a shove or a knockout ends the
@@ -37,7 +37,7 @@
 // last ring is gone, players and speed pickups are placed on the core, and further out only while it has no free floor.
 // Bots set off for the core some seconds before that, and bomb their way in where bricks are in it.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
-// one cell further away. Shoved into the sea they drown: a knockout for whoever the blast is credited to
+// one cell further away; grates on the way do not count towards the range. Shoved into the sea they drown: a knockout for whoever the blast is credited to
 // (or for a rival whose shoulder shoved them up to 1 s before).
 // Shoulder shove: a living player's fresh press shoves the rival right in front of them, on the next cell the way they walk
 // or face or on their own cell, the nearest one, 2 cells straight ahead. That press does nothing else: no drop, no trigger,
@@ -81,7 +81,7 @@
 // it are gone without a blast, and the fallen spill nothing. Once it is open, players can walk or be shoved into it and walk
 // out again unharmed, but no bomb, item or spawn lands in one, and whoever is knocked out in there spills nothing. It gives
 // no cover: blasts pass over it and burn whoever is inside. A tile that would cut the island in two is never picked, nor
-// are the reactor's cell, the warp tiles and tiles with a bomb on them; with no tile left, that crater is skipped and the next one comes
+// are the reactor's cell, the warp tiles, grates and tiles with a bomb on them; with no tile left, that crater is skipped and the next one comes
 // 15 s later.
 // Sealing: a player who stays in one crater for 1 s seals it. For 10 s it is a pillar that stops walkers, shoves, bombs and
 // blasts like any other pillar, and can be knocked away like one; then it is a crater again, which can be sealed again. Everybody in it is
@@ -93,11 +93,18 @@
 // one knocks it up to 2 cells away along that arm and leaves an open crater where it stood; where it stops it is a whole
 // pillar again. It crushes everybody on its way, shield or not: a knockout for whoever the blast is credited to, even if a
 // rival has just shoved the victim. On its way it also smashes bricks (no drop, nobody's crate) and other pillars, and items there are
-// gone. A smashed sealed crater is an open one again. It stops in front of the border wall, a bomb, a warp tile, the centre
+// gone. A smashed sealed crater is an open one again. It stops in front of the border wall, a bomb, a warp tile, a grate, the centre
 // cell and a player under protection; with no room at all it stays, cracked. In the sea it is gone. The border wall never
 // cracks or moves. Several hits in one tick count one after the other, but nothing is knocked twice in it.
 // A sealed crater is a pillar like the others here: knocked away it stays one for good. A newly sealed one is whole.
 // To bots and to whoever places players, the cells a pillar is about to slide over are as dangerous as the blast itself.
+//
+// Grates: 8 of the inner pillars are flat grates from the start of a round, in 4 lanes: two neighbouring pillars of one row or
+// column each, so that the cell between them joins them. Every lane has a point-symmetric twin; one pair lies on the core, the
+// other further out, where it sinks with its rings. Players walk and are shoved over grates as over floor. A blast burns whoever is on one, but
+// a grate costs its arm no reach: it ends once it has covered as many other cells as its range, so bombs set each other off
+// across the lanes. A shoved hot potato crosses them for free too. No bomb, item, crater, spawn or knocked pillar lands on one: a press there drops nothing,
+// and a spilled bomb falls next to it. Bots walk and flee over them and go elsewhere to bomb.
 //
 // Warp tiles: a linked pair on the floor, one point-symmetric to the other. A living player whose middle comes onto one
 // vanishes and comes out on its twin 5 ticks later. In between they are off the field: no input counts, they collect
@@ -124,9 +131,9 @@
 // at most 2 at a time: one more waits. It lands on the centre cell or, while a bomb or the swap token is there, right above,
 // below, left or right of it, and crushes a brick there without a drop. It blasts exactly 5 s after it appeared, shoved or not,
 // as far as a normal bomb without pickups; a blast sets it off sooner. A living player's fresh press with it on the next cell
-// the way they walk or face shoves it 3 cells straight ahead, less when a wall, a pillar, a brick, a bomb, a player or the sea is
+// the way they walk or face shoves it 3 cells straight ahead, grates not counted, less when a wall, a pillar, a brick, a bomb, a player or the sea is
 // in the way. That press does nothing else, and it neither needs nor starts the wait of the shoulder shove, which comes first
-// where both are possible. The potato passes over craters, the tile about to fall in, warp tiles and the swap token but never
+// where both are possible. The potato passes over craters, the tile about to fall in, warp tiles, grates and the swap token but never
 // stops on them, and it stops in the first cell that burns, where it goes off on the next tick. With no room to move it,
 // the press is an ordinary one. Of two players who press at once the nearest shoves it. Its blast counts for the last player who
 // shoved it, whatever set it off; for them it takes nobody's bomb slot and starts no recharge. One nobody has shoved counts for
@@ -320,6 +327,7 @@ export interface RoundData {
   cracked: number[]; // cell indices of the cracked pillars, sealed craters included: the next blast that reaches one knocks it away
   knocks: PillarKnock[]; // pillars knocked away within the last pillarKnockTicks ticks, for the client: the tiles have changed already
   warps: number[]; // the linked warp tiles: cell indices of the pair, [] = none. Their tiles stay "." in `tiles`
+  grates: number[]; // cell indices of the grates, fewer once some have sunk. Their tiles are "." in `tiles`
 }
 
 export const ROUND_ID = "round";
@@ -385,8 +393,11 @@ export function warpTwin(r: RoundData, i: number): number {
   return k < 0 ? -1 : r.warps[1 - k];
 }
 
-/** Floor that bombs, items and spawns may land on and craters may open in: warp tiles are none. */
-const landable = (r: RoundData, cx: number, cy: number) => tileAt(r, cx, cy) === "." && !r.warps.includes(idx(cx, cy));
+/** Neither a warp tile nor a grate lies on cell i: on those nothing lands, no crater opens and no knocked pillar stops. */
+const bare = (r: RoundData, i: number) => !r.warps.includes(i) && !r.grates.includes(i);
+
+/** Floor that bombs, items and spawns may land on and craters may open in: warp tiles and grates are none. */
+const landable = (r: RoundData, cx: number, cy: number) => tileAt(r, cx, cy) === "." && bare(r, idx(cx, cy));
 
 /** Rings count inward from the border wall (ring 0). */
 export function ringOf(cx: number, cy: number): number {
@@ -506,6 +517,19 @@ function blastOn(blasts: readonly Entity<BlastData>[], cx: number, cy: number): 
 }
 
 /**
+ * How many cells a blast arm of this range from (cx, cy) along (dx, dy) covers when nothing cuts it short: it runs until it
+ * has covered `range` cells besides grates. The one place that says what grates do to a blast.
+ */
+export function armReach(r: RoundData, cx: number, cy: number, dx: number, dy: number, range: number): number {
+  let k = 0;
+  for (let left = range; left > 0 && inside(cx + dx * k, cy + dy * k);) {
+    k++;
+    if (!r.grates.includes(idx(cx + dx * k, cy + dy * k))) left--;
+  }
+  return k;
+}
+
+/**
  * Cells a bomb at (cx, cy) with this range would hit, as the grid stands now. `ends`: gets the arms that end at a pillar;
  * one with a bomb of `bombs` on the way does not get that far (the cells behind that bomb still count, for its own blast).
  */
@@ -513,7 +537,8 @@ export function crossCells(r: RoundData, cx: number, cy: number, range: number, 
   const out = [idx(cx, cy)];
   for (const [dx, dy] of DIRS) {
     let open = true;
-    for (let k = 1; k <= range; k++) {
+    const reach = armReach(r, cx, cy, dx, dy, range);
+    for (let k = 1; k <= reach; k++) {
       const x = cx + dx * k, y = cy + dy * k;
       const t = tileAt(r, x, y);
       const i = idx(x, y);
@@ -728,16 +753,17 @@ function round(w: World): Entity<RoundData> {
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: SINK_START, ...blastGrowthAt(0), reactorIn: 0, potatoIn: config.potatoFirstTicks, craterIn: nextCrater(0, CRATER_START), crater: -1, pillars: [], cracked: [], knocks: [], warps: [], swapIn: config.swapTokenTicks, swapped: null },
+      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: SINK_START, ...blastGrowthAt(0), reactorIn: 0, potatoIn: config.potatoFirstTicks, craterIn: nextCrater(0, CRATER_START), crater: -1, pillars: [], cracked: [], knocks: [], warps: [], grates: [], swapIn: config.swapTokenTicks, swapped: null },
     });
     startWarps(w, r.data);
+    startGrates(w, r.data);
     spawnReactor(w);
   }
   return r;
 }
 
 /**
- * Floor cells without a block, bomb, warp tile or the swap token that are not about to fall in. ok: any of them; good: also safe from blasts, with room to move;
+ * Floor cells without a block, bomb, warp tile, grate or the swap token that are not about to fall in. ok: any of them; good: also safe from blasts, with room to move;
  * best: also nobody there.
  */
 function freeCells(w: World, r: RoundData): { best: number[]; good: number[]; ok: number[] } {
@@ -777,7 +803,7 @@ function lasting(r: RoundData, cells: number[]): number[] {
   return cells.filter((i) => fallsIn(r, i) === last);
 }
 
-/** A random free floor cell: no block, bomb, warp tile, blast or pending danger, with room to move. During the collapse land that stays comes before all of that. */
+/** A random free floor cell: no block, bomb, warp tile, grate, blast or pending danger, with room to move. During the collapse land that stays comes before all of that. */
 export function freeCell(w: World, r: RoundData): [number, number] {
   const free = freeCells(w, r);
   const ok = lasting(r, free.ok);
@@ -839,6 +865,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
   clearKind(w, "pickup");
   r.data.tiles = buildTiles(w);
   startWarps(w, r.data);
+  r.data.grates = []; // until all else is placed (below)
   r.data.phase = "play";
   r.data.ticksLeft = ROUND_TICKS;
   r.data.winner = "";
@@ -882,6 +909,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.fy = 1;
     placePlayer(w, r.data, p);
   }
+  startGrates(w, r.data); // last to draw from the RNG; nobody was placed on one, for those cells were pillars until now
 }
 
 function endRound(w: World, r: Entity<RoundData>): void {
@@ -998,7 +1026,7 @@ const bombTypeOf = (d: PlayerData) => BOMB_TYPES.find((t) => t.name === d.bomb) 
 /** Range of a bomb leaving this player now. The late-round bonus may exceed maxBlastRange on purpose, and never touches the player's own range. */
 const bombRange = (r: RoundData, d: PlayerData) => d.range + bombTypeOf(d).rangeBonus + r.level * config.blastGrowCells;
 
-/** Drops a bomb on the player's cell; false when none lands: they are in a crater or on a warp tile, one lies there already, or theirs is out or recharging. */
+/** Drops a bomb on the player's cell; false when none lands: they are in a crater, on a warp tile or on a grate, one lies there already, or theirs is out or recharging. */
 function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): boolean {
   const cx = cellOf(p.x), cy = cellOf(p.y);
   const i = idx(cx, cy);
@@ -1053,28 +1081,31 @@ function dropRevengeBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombD
   p.data.revengeSeq++;
 }
 
+/** The cell on which the bomb of a player knocked out on `cell` falls: that one, or else the first free one next to it; -1 = none, or in the sea or a crater. */
+function spillCell(r: RoundData, cell: number, bombs: Cells): number {
+  if (r.tiles[cell] === WATER || r.tiles[cell] === CRATER) return -1; // gone: with the drowned and the fallen, or down the crater its owner burned in
+  const cx = cell % COLS, cy = Math.floor(cell / COLS);
+  const to = [[0, 0], ...DIRS].find(([dx, dy]) => landable(r, cx + dx, cy + dy) && !bombs.has(idx(cx + dx, cy + dy)));
+  return to ? idx(cx + to[0], cy + to[1]) : -1;
+}
+
 /**
  * Spills the bomb a player being knocked out still has in hand: onto their own cell, or else the first free one next to
  * it. Without open floor to fall on it is lost, and so it is when they are knocked out inside a crater. Call it before the
  * knockout takes the range earned by knockouts away.
  */
 function spillBomb(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
-  const px = cellOf(p.x), py = cellOf(p.y);
-  const here = tileAt(r, px, py);
-  if (liveBombs(w, p.id) >= p.data.bombs || here === WATER || here === CRATER) return; // none in hand, or gone: with the drowned and the fallen, or down the crater its owner burned in
-  const bombs = bombMap(w);
-  for (const [dx, dy] of [[0, 0], ...DIRS]) {
-    const cx = px + dx, cy = py + dy;
-    if (!landable(r, cx, cy) || bombs.has(idx(cx, cy))) continue;
-    spawn<BombData>(w, {
-      kind: "bomb",
-      x: centre(cx),
-      y: centre(cy),
-      r: C * 0.38,
-      data: { owner: p.id, rootOwner: killer, fuse: config.spillFuseTicks, fuseMax: config.spillFuseTicks, range: bombRange(r, p.data), type: SPILL_BOMB, cx, cy },
-    });
-    return;
-  }
+  if (liveBombs(w, p.id) >= p.data.bombs) return; // none in hand
+  const i = spillCell(r, cellUnder(p), bombMap(w));
+  if (i < 0) return;
+  const cx = i % COLS, cy = Math.floor(i / COLS);
+  spawn<BombData>(w, {
+    kind: "bomb",
+    x: centre(cx),
+    y: centre(cy),
+    r: C * 0.38,
+    data: { owner: p.id, rootOwner: killer, fuse: config.spillFuseTicks, fuseMax: config.spillFuseTicks, range: bombRange(r, p.data), type: SPILL_BOMB, cx, cy },
+  });
 }
 
 // --- explosions ----------------------------------------------------------------------------------------
@@ -1343,15 +1374,17 @@ function shoulderShoves(w: World, r: RoundData, bombs: Map<number, Entity<BombDa
 // --- hot potato: shoving ---------------------------------------------------------------------------------
 
 /**
- * How many cells a shove along (dx, dy) takes the hot potato `b`: to the furthest one within potatoShoveCells where it may
+ * How many cells a shove along (dx, dy) takes the hot potato `b`: to the furthest one within potatoShoveCells, not counting grates, where it may
  * stop, or to the first of those that `burns` (0 = no room). `taken`: cells with a player who is in the way.
  */
 function potatoReach(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, b: BombData, dx: number, dy: number, taken: Set<number>, burns = (i: number): boolean => blastAt(w, i % COLS, Math.floor(i / COLS)) !== undefined): number {
   let reach = 0;
-  for (let k = 1; k <= config.potatoShoveCells; k++) {
+  for (let k = 1, left = config.potatoShoveCells; left > 0; k++) {
     const x = b.cx + dx * k, y = b.cy + dy * k;
     const i = idx(x, y);
     if (!flat(tileAt(r, x, y)) || bombs.has(i) || taken.has(i)) break;
+    if (r.grates.includes(i)) continue; // passes over for free
+    left--;
     if (!landable(r, x, y) || i === r.crater || i === tokenCell(w)) continue; // passes over
     reach = k;
     if (burns(i)) break;
@@ -1438,7 +1471,7 @@ function explodeBombs(w: World, r: RoundData): void {
     const revenge = b.data.type === REVENGE_BOMB;
     const arms = { up: 0, down: 0, left: 0, right: 0 };
     for (const [dx, dy, name] of DIRS) {
-      const reach = b.data.range + 1;
+      const reach = armReach(r, b.data.cx, b.data.cy, dx, dy, b.data.range) + 1;
       let k = 1;
       for (; k < reach; k++) {
         const x = b.data.cx + dx * k, y = b.data.cy + dy * k;
@@ -1515,7 +1548,7 @@ function slidePath(r: RoundData, { i: from, dx, dy }: PillarArm, closed: Cells):
   for (let k = 1; k <= config.pillarKnockCells; k++) {
     const i = from + idx(dx * k, dy * k); // never past the border: the slide ends at its wall or in the sea
     if (r.tiles[i] === WATER) return { path, sea: i };
-    if (ringAt(i) === 0 || i === idx(REACTOR_CX, REACTOR_CY) || r.warps.includes(i) || closed.has(i)) break;
+    if (ringAt(i) === 0 || i === idx(REACTOR_CX, REACTOR_CY) || !bare(r, i) || closed.has(i)) break;
     path.push(i);
   }
   return { path, sea: -1 };
@@ -1644,6 +1677,7 @@ function tickSink(w: World, r: RoundData): void {
   r.sinkIn = ring < config.sinkMaxRings ? config.sinkStepTicks : 0;
   // "<=": the first sink takes the border wall (ring 0) along.
   r.tiles = [...r.tiles].map((t, i) => (ringOf(i % COLS, Math.floor(i / COLS)) <= ring ? WATER : t)).join("");
+  r.grates = r.grates.filter((i) => ringAt(i) > ring);
   for (const b of bodies<BombData>(w, "bomb")) if (ringOf(b.data.cx, b.data.cy) <= ring) despawn(w, b.id);
   for (const k of bodies<PickupData>(w, "pickup")) if (ringOf(k.data.cx, k.data.cy) <= ring) despawn(w, k.id);
   for (const p of bodies<PlayerData>(w, "player")) {
@@ -1675,6 +1709,33 @@ function setWarps(r: RoundData, cx: number, cy: number): void {
 /** The pair a round starts with: column 3 and its twin, in a random row without pillars. */
 function startWarps(w: World, r: RoundData): void {
   setWarps(r, 3, 1 + 2 * randomInt(w, (ROWS - 1) / 2));
+}
+
+// --- grates ----------------------------------------------------------------------------------------------
+
+/** Every lane of two neighbouring pillars (two cells apart in one row or column) together with its point-symmetric twin: all four on the core, which never sinks, or none. */
+const GRATE_LANES: ReadonlyArray<{ core: boolean; cells: readonly number[] }> = (() => {
+  const pillar = (cx: number, cy: number) => ringOf(cx, cy) > 0 && isWall(cx, cy) && !reactorPlaza(cx, cy);
+  const last = COLS * ROWS - 1; // the twin of cell i is last - i
+  const out: Array<{ core: boolean; cells: number[] }> = [];
+  for (let cy = 0; cy < ROWS; cy++) for (let cx = 0; cx < COLS; cx++) for (const [dx, dy] of [[2, 0], [0, 2]]) {
+    const a = idx(cx, cy), b = idx(cx + dx, cy + dy);
+    if (!pillar(cx, cy) || !pillar(cx + dx, cy + dy) || a >= last - b) continue; // each pair once, and no lane that is its own twin
+    const cells = [a, b, last - a, last - b];
+    const stay = cells.filter((i) => ringAt(i) > config.sinkMaxRings).length;
+    if (stay === 0 || stay === cells.length) out.push({ core: stay > 0, cells });
+  }
+  return out;
+})();
+
+/** Turns the pillars of grateLanes random lanes into grates, a lane and its twin at a time: on the core and further out by turns. */
+function startGrates(w: World, r: RoundData): void {
+  r.grates = [];
+  for (let k = 0; k < config.grateLanes / 2; k++) {
+    const list = GRATE_LANES.filter(({ core, cells }) => core === (k % 2 === 0) && !cells.some((i) => r.grates.includes(i)));
+    if (list.length) r.grates.push(...list[randomInt(w, list.length)].cells);
+  }
+  for (const i of r.grates) setTile(r, i, ".");
 }
 
 /** The warp tile this player's middle is on, or -1. */
@@ -2173,8 +2234,8 @@ function blowHits(w: World, r: RoundData, me: Entity<PlayerData>, own: BombData,
       const [p] = prey.splice(k, 1);
       if (b.by === me.id) hits++;
       // The bomb in their hand spills and blasts too, too soon to get away from it.
-      const cx = at(p) % COLS, cy = Math.floor(at(p) / COLS);
-      if (tileAt(r, cx, cy) === "." && liveBombs(w, p.id) < p.data.bombs) going.push({ cx, cy, range: bombRange(r, p.data), by: b.by });
+      const c = spillCell(r, at(p), lying);
+      if (c >= 0 && liveBombs(w, p.id) < p.data.bombs) going.push({ cx: c % COLS, cy: Math.floor(c / COLS), range: bombRange(r, p.data), by: b.by });
     }
   }
   const lanes = slides(r, knocks, lying);
@@ -2192,7 +2253,8 @@ function blowHits(w: World, r: RoundData, me: Entity<PlayerData>, own: BombData,
   const x = start % COLS, y = Math.floor(start / COLS);
   const sinking = warnedRing(r);
   return !going.some((b) => b.range > 0 && DIRS.some(([dx, dy]) => {
-    if (b.cx + dx * (b.range + 1) !== x || b.cy + dy * (b.range + 1) !== y) return false;
+    const past = armReach(r, b.cx, b.cy, dx, dy, b.range) + 1;
+    if (b.cx + dx * past !== x || b.cy + dy * past !== y) return false;
     const tip = idx(x - dx, y - dy);
     if (!fire.has(tip) || !flat(r.tiles[tip])) return false; // the arm is cut short
     const to = idx(x + dx, y + dy);
@@ -2254,9 +2316,10 @@ function botShoves(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
   };
   /** Burning on cell `end`, this rival spills the bomb in their hand, and that blast would reach the bot, too soon to get away from it. */
   const backfires = (to: Entity<PlayerData>, end: number): boolean => {
-    if (r.tiles[end] !== "." || to.data.shield || liveBombs(w, to.id) >= to.data.bombs) return false;
+    const cell = spillCell(r, end, bombs);
+    if (cell < 0 || to.data.shield || liveBombs(w, to.id) >= to.data.bombs) return false;
     const range = bombRange(r, to.data);
-    const spill: BombData = { owner: me.id, rootOwner: me.id, fuse: config.spillFuseTicks, fuseMax: config.spillFuseTicks, range, type: SPILL_BOMB, cx: end % COLS, cy: Math.floor(end / COLS) };
+    const spill: BombData = { owner: me.id, rootOwner: me.id, fuse: config.spillFuseTicks, fuseMax: config.spillFuseTicks, range, type: SPILL_BOMB, cx: cell % COLS, cy: Math.floor(cell / COLS) };
     return !blowHits(w, r, me, spill, [to], () => end);
   };
   const ways: Input[] = run ? [run] : [
@@ -2461,7 +2524,7 @@ function digIn(w: View, r: RoundData, me: Entity<PlayerData>, n: number, times: 
     // The nearest cells to bomb from; those that only hit another brick, which makes room, come after those that hit this one.
     const spots: Array<[number, number]> = [];
     for (let i = 0; i < dist.length; i++) {
-      if (dist[i] < 0 || fire[i] < Infinity || r.warps.includes(i)) continue; // no bomb lands on a warp tile
+      if (dist[i] < 0 || fire[i] < Infinity || !bare(r, i)) continue; // no bomb lands on a warp tile or a grate
       const hit = crossOf(i).filter((c) => !flat(r.tiles[c]));
       if (hit.length) spots.push([dist[i] + (hit.includes(brick) ? 0 : BOT_BRICK_STEPS), i]);
     }
@@ -2657,8 +2720,8 @@ function botInput(world: World, id: string, n: number): Input {
   /** Beside a warp tile while the bot has just come out of one: it does not stop there. */
   const lingers = (i: number): boolean => me.data.warpCd > 0 && r.warps.some((t) => DIRS.some(([dx, dy]) => t + dx + dy * COLS === i));
 
-  /** Good to bomb from (i is safe now): no warp tile, something to hit, and a cell that stays safe close by. */
-  const spot = (i: number): boolean => !r.warps.includes(i) && !lingers(i) && worth(i) && escape(i, range, BOT_ESCAPE_CELLS);
+  /** Good to bomb from (i is safe now): no warp tile or grate, something to hit, and a cell that stays safe close by. */
+  const spot = (i: number): boolean => bare(r, i) && !lingers(i) && worth(i) && escape(i, range, BOT_ESCAPE_CELLS);
 
   // Fresh spawn: first step off the spawn cell to a fixed open neighbour, so a crowd that spawns
   // together spreads out (and visibly starts moving) before anyone bombs. Not when the spawn cell is going or gone:
@@ -2670,7 +2733,8 @@ function botInput(world: World, id: string, n: number): Input {
       const i = idx(hx + dx, hy + dy);
       if (walkable(i) && stays(i)) open.push(i);
     }
-    if (open.length) return steer(me, open[hash(n, me.data.home, r.round) % open.length], false);
+    const off = open[hash(n, me.data.home, r.round) % open.length];
+    if (off === start || NEIGHBOURS[start].includes(off)) return steer(me, off, false); // pushed or fled round a corner: steering there could lead into a crater
   }
   // A speed pickup, or a shield while the bot has none, close by comes before bombing. The path keeps off every
   // bomb's line: on one the bot would turn back to flee and never arrive.
@@ -2719,7 +2783,7 @@ function botInput(world: World, id: string, n: number): Input {
     // never ping-pongs. The escape check is costly: only the nearest few candidates get it.
     const cands: Array<[number, number, number]> = [];
     for (let i = 0; i < dist.length; i++) {
-      if (dist[i] <= 0 || !worth(i)) continue;
+      if (dist[i] <= 0 || !bare(r, i) || !worth(i)) continue;
       cands.push([dist[i], hash(n, i, r.round), i]);
     }
     cands.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
