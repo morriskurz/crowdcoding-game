@@ -80,7 +80,9 @@
 // over the tiles as over floor, but no bomb, item, crater or spawn lands on one: a press there drops nothing, and a spilled
 // bomb falls next to it. The pair starts in the columns 3 and 11. With the first warning of the collapse it moves to the
 // core, where it stays, onto tiles without a bomb or item; if there are none until the first ring falls, those are lost.
-// Whoever stands where a tile appears has to step off it first. Bots keep off the tiles.
+// Whoever stands where a tile appears has to step off it first.
+// Bots flee over a tile when that is the shortest or only way out of the fire, bomb where one is their way out, and take one now
+// and then on their walks; they look first whether they can get off its twin safely. Out of a dead end behind one they always do.
 //
 // Longer blasts: 110 s into a round, and again every 20 s, every normal bomb reaches a cell further. Bombs already
 // lying grow along; revenge and spilled bombs do not, and the reactor grows on its own clock. Fuses stay the same.
@@ -140,6 +142,7 @@ export interface PlayerData {
   seal: number; // ticks spent in the crater this player is in, up to sealTicks, where it is sealed (0 = in none)
   warp: number; // ticks left in transit between the warp tiles, off the field (0 = not in transit); x/y stay on the tile they stepped on
   warpCd: number; // ticks until this player may warp again, counted from coming out (0 = may)
+  warpedAt: number; // tick they last came out of a warp tile (0 = never): bots rest from warping for a while then
   onWarp: boolean; // has not left the warp tile they came out on, or that appeared under them: it does not take them
   revenge: number; // ticks left in which this ghost may place its revenge bomb (0 = none or used)
   revengeSeq: number; // increments each time this player places a revenge bomb (client popup trigger)
@@ -1218,7 +1221,7 @@ function enterWarp(r: RoundData, p: Entity<PlayerData>): boolean {
 }
 
 /** One tick in transit; in the last one the player comes out on the twin of the tile they are on. */
-function tickTransit(r: RoundData, p: Entity<PlayerData>): void {
+function tickTransit(w: World, r: RoundData, p: Entity<PlayerData>): void {
   const d = p.data;
   p.vx = 0;
   p.vy = 0;
@@ -1229,6 +1232,7 @@ function tickTransit(r: RoundData, p: Entity<PlayerData>): void {
     p.y = centre(Math.floor(to / COLS));
   }
   d.warpCd = config.warpCooldownTicks;
+  d.warpedAt = w.tick;
   d.onWarp = true;
   d.protect = Math.max(d.protect, config.warpGraceTicks); // this tick's blasts are the first it holds off
 }
@@ -1380,6 +1384,12 @@ const BOT_TRIGGER_SHARE = 0.75; // share of its bombs a bot is ready to blow ear
 const BOT_TRIGGER_TURN = 4; // ... and it looks for the moment on one tick in this many only
 const BOT_TRIGGER_MIN_FUSE = 10; // ... and only with this many ticks left: later, the longer recharge buys next to nothing
 
+const BOT_WARP_CELLS = 6; // a calm bot takes a warp tile up to this many steps away
+const BOT_WARP_REST_TICKS = 60; // ... once it has not warped or spawned for 4 s
+const BOT_WARP_REST_SPREAD = 60; // ... and up to this much longer, each time anew, so they do not all go at once
+const BOT_POCKET_CELLS = 3; // ... and without that rest out of a dead end of up to this many cells
+const BOT_SHUT_DETOUR = 4; // a fleeing bot goes this many steps further for a safe cell that is not in a dead end behind a warp tile
+
 const BOT_CORE_LEAD = 150; // bots set off for the core this many ticks before the first ring falls
 const BOT_CORE_STEPS = 14; // ... and look this many steps ahead for a way in between the blasts
 const BOT_BRICK_STEPS = 10; // a brick on the way to the core counts as this many steps: a bomb, its fuse and part of a recharge
@@ -1497,10 +1507,61 @@ function botWays(w: World, r: RoundData, me: Entity<PlayerData>, times: Float64A
     const reactor = get<BombData>(w, REACTOR_ID)?.data;
     if (reactor && after.has(idx(reactor.cx, reactor.cy))) for (const c of crossCells(r, reactor.cx, reactor.cy, reactor.range)) after.add(c); // it goes off along with the bomb
     const { dist } = bfs(i, (c, d) => d <= cells && passable(c, d, wait)); // never leads back over i, which the bomb closes
-    return dist.some((d, c) => d > 0 && times[c] === Infinity && !after.has(c));
+    const safe = (c: number) => times[c] === Infinity && !after.has(c);
+    return dist.some((d, c) => d > 0 && safe(c)) || warpWay(dist, i, cells, (c) => walkable(c) && safe(c) && !inPocket(r, c), wait).tile >= 0;
   };
-  return { walkable, passable, escape };
+  /**
+   * The nearest warp tile the bot can take at the end of a walk of up to `cells` steps from `from`: `tile` (-1 = none), its
+   * distance, and the cell before it (-1: the bot is on it). `dist`: a search from there, which leads over no warp tile. The
+   * bot may warp by the time it gets there, the tile does not burn before, and beside the twin is a cell `good` to step off to.
+   */
+  function warpWay(dist: Int16Array, from: number, cells: number, good: (c: number, out: number, twin: number) => boolean, wait = 0): { tile: number; d: number; via: number } {
+    let way = { tile: -1, d: cells + 1, via: -1 };
+    for (const tile of r.warps) {
+      let d = Infinity, via = -1;
+      if (tile === from) d = me.data.onWarp ? Infinity : 0; // on its edge: a step more and it takes the bot
+      else for (const [dx, dy] of DIRS) {
+        const c = tile + dx + dy * COLS;
+        if (dist[c] >= 0 && dist[c] + 1 < d) { d = dist[c] + 1; via = c; }
+      }
+      const on = wait + Math.max(0, d * perStep - config.warpTilePx / 2 / speedOf(me.data)); // when it touches the tile
+      if (d >= way.d || me.data.warpCd > on + 1 || times[tile] <= wait + d * perStep) continue;
+      const twin = warpTwin(r, tile), out = wait + d * perStep + config.warpTransitTicks; // when it comes out
+      if (fallsIn(r, twin) > out + perStep && DIRS.some(([dx, dy]) => good(twin + dx + dy * COLS, out, twin))) way = { tile, d, via };
+    }
+    return way;
+  }
+  let fires: number[][] | undefined;
+  /** A bot in danger that comes out on `twin` at tick `out` can step off to c: c is out of the fire for good before the grace is over, and so is the twin if the bot has to wait there for that. */
+  const landing = (c: number, out: number, twin: number): boolean => {
+    if (r.tiles[c] !== "." || bombs.has(c) || c === r.crater || (collapsing(r, BOT_CORE_LEAD) && fallsIn(r, c) < Infinity)) return false;
+    if (inPocket(r, c)) return false; // it would have to warp back
+    if (times[c] === Infinity) return true;
+    if (!fires) burnTimes(w, r, "", fires = Array.from({ length: COLS * ROWS }, () => []));
+    const burnt = (i: number, by: number) => fires![i].every((t) => t + config.blastTicks < by);
+    return burnt(c, out) || (burnt(c, out + config.warpGraceTicks) && burnt(twin, out + config.warpGraceTicks));
+  };
+  return { walkable, passable, escape, warpWay, landing };
 }
+
+/** Cell i lies in a dead end of up to BOT_POCKET_CELLS cells, which only a warp tile, a brick or a crater shuts off. Bombs do not count: they go. */
+function inPocket(r: RoundData, i: number): boolean {
+  const pocket = [i]; // grows while the search runs
+  for (const c of pocket) {
+    for (const [dx, dy] of DIRS) {
+      const j = c + dx + dy * COLS;
+      if (r.tiles[j] === "." && !r.warps.includes(j) && !pocket.includes(j)) pocket.push(j);
+    }
+    if (pocket.length > BOT_POCKET_CELLS) return false;
+  }
+  return true;
+}
+
+/** The tick from which a calm bot takes a warp tile again: some time after its last warp or spawn, another each time. */
+const botWarpsFrom = (d: PlayerData, n: number): number => {
+  const last = Math.max(d.born, d.warpedAt);
+  return last + BOT_WARP_REST_TICKS + (hash(n, last, 2) % BOT_WARP_REST_SPREAD);
+};
 
 /**
  * Whether a charging bot goes on holding. Every drop starts a charge, so this is also where it decides for a normal or a
@@ -1737,7 +1798,7 @@ function botInput(w: World, id: string, n: number): Input {
   const times = botTimes(w, r);
   const danger = dangerOf(times);
   const start = idx(cellOf(me.x), cellOf(me.y));
-  const { walkable, passable, escape } = botWays(w, r, me, times);
+  const { walkable, passable, escape, warpWay, landing } = botWays(w, r, me, times);
   const rivals = bodies<PlayerData>(w, "player").filter((p) => p.id !== id && !p.data.dead && p.data.warp === 0);
   const leaving = collapsing(r, BOT_CORE_LEAD);
   const stays = (i: number) => !(leaving && fallsIn(r, i) < Infinity) && i !== r.crater; // not about to sink or fall in
@@ -1750,12 +1811,18 @@ function botInput(w: World, id: string, n: number): Input {
     // there the bot can walk its recharge shorter instead of waiting on the spot.
     const paces = liveBombs(w, id) >= me.data.bombs;
     const roomy = (i: number) => DIRS.some(([dx, dy]) => { const c = i + dx + dy * COLS; return walkable(c) && !danger.has(c); });
+    // A dead end behind a warp tile is a trap: the bot could only warp out again.
+    const shut = (i: number) => DIRS.some(([dx, dy]) => r.warps.includes(i + dx + dy * COLS)) && inPocket(r, i);
     let best = -1, cost = Infinity;
     for (let i = 0; i < dist.length; i++) {
       if (dist[i] <= 0 || danger.has(i)) continue;
-      const c = dist[i] + (paces && !roomy(i) ? BOT_ROOM_DETOUR : 0);
+      const c = dist[i] + (paces && !roomy(i) ? BOT_ROOM_DETOUR : 0) + (shut(i) ? BOT_SHUT_DETOUR : 0);
       if (c < cost) { cost = c; best = i; }
     }
+    // Or away over a warp tile, when that is nearer; soon after the last time only when nothing else is left.
+    const rested = best < 0 || r.warps.includes(start) || me.data.warpedAt === 0 || w.tick >= me.data.warpedAt + BOT_WARP_REST_TICKS;
+    const { tile, via } = warpWay(dist, start, rested ? Math.min(cost, COLS * ROWS) - 1 : -1, landing);
+    if (tile >= 0) return steer(me, via < 0 || via === start ? tile : firstStep(prev, start, via), false);
     if (best < 0 && leaving) {
       const step = coreStep(w, r, me);
       if (step >= 0) return steer(me, step, false);
@@ -1773,6 +1840,16 @@ function botInput(w: World, id: string, n: number): Input {
   // In a crater, by choice or shoved: stay in its middle until it is sealed. No button, for no bomb drops in here.
   if (r.tiles[start] === CRATER) return steer(me, start, false);
 
+  const calm = (i: number) => walkable(i) && !danger.has(i);
+  if (r.warps.includes(start)) {
+    // On its edge, and it can take the bot: go through with it. Else off it at once, rather not into a dead end; which way stays the same until it is off.
+    if (warpWay(new Int16Array(COLS * ROWS).fill(-1), start, 0, calm).tile >= 0) return steer(me, start, false);
+    const off = DIRS.map(([dx, dy]) => start + dx + dy * COLS).filter(calm);
+    const open = off.filter((i) => !inPocket(r, i));
+    const ways = open.length ? open : off;
+    if (ways.length) return steer(me, ways[hash(n, me.data.warpedAt, start) % ways.length], false);
+  }
+
   // Out of every bomb's cross, its own included. It stands still for the press: the next cell may lie in the fire.
   if (botTriggers(w, r, me, n, rivals)) return { dx: 0, dy: 0, action: true };
 
@@ -1786,8 +1863,11 @@ function botInput(w: World, id: string, n: number): Input {
   const worth = (i: number): boolean =>
     crossCells(r, i % COLS, Math.floor(i / COLS), range).some((c) => !flat(r.tiles[c]) || targets.has(c) || (reactorHits && c === reactorCell));
 
+  /** Beside a warp tile while the bot has just come out of one: it does not stop there. */
+  const lingers = (i: number): boolean => me.data.warpCd > 0 && r.warps.some((t) => DIRS.some(([dx, dy]) => t + dx + dy * COLS === i));
+
   /** Good to bomb from (i is safe now): no warp tile, something to hit, and a cell that stays safe close by. */
-  const spot = (i: number): boolean => !r.warps.includes(i) && worth(i) && escape(i, range, BOT_ESCAPE_CELLS);
+  const spot = (i: number): boolean => !r.warps.includes(i) && !lingers(i) && worth(i) && escape(i, range, BOT_ESCAPE_CELLS);
 
   // Fresh spawn: first step off the spawn cell to a fixed open neighbour, so a crowd that spawns
   // together spreads out (and visibly starts moving) before anyone bombs. Not when the spawn cell is going or gone:
@@ -1825,11 +1905,18 @@ function botInput(w: World, id: string, n: number): Input {
 
   const slot = Math.floor((w.tick + n * 11) / 30);
   // Never step into a line of fire or onto land about to sink or fall in: the bot would turn back to flee, over and over.
-  const { dist, prev } = bfs(start, (i) => walkable(i) && !danger.has(i));
+  const { dist, prev } = bfs(start, calm);
+  /** The next cell on the way to a warp tile, for a bot with nothing better to do that has not warped for a while, or that is trapped; else -1. */
+  const warpStep = (): number => {
+    if (w.tick < botWarpsFrom(me.data, n) && !inPocket(r, start)) return -1;
+    const { tile, via } = warpWay(dist, start, BOT_WARP_CELLS, calm);
+    return tile < 0 || danger.has(tile) ? -1 : via === start ? tile : firstStep(prev, start, via);
+  };
   // An empty slot: nothing to bomb with. Sealing a crater fills it soonest, and else walking does.
   if (me.data.extraIn > 0) {
     const step = sealStep(r, start, dist, prev, (i) => !danger.has(i) && !rivals.some((p) => cellUnder(p) === i));
-    return steer(me, step >= 0 ? step : strollStep(me, n, slot, (i) => walkable(i) && !danger.has(i)), false);
+    const over = step >= 0 ? -1 : warpStep();
+    return steer(me, step >= 0 ? step : over >= 0 ? over : strollStep(me, n, slot, calm), false);
   }
 
   let best = -1;
@@ -1845,11 +1932,13 @@ function botInput(w: World, id: string, n: number): Input {
     for (let k = 0; k < cands.length && k < 8 && best < 0; k++) if (spot(cands[k][2])) best = cands[k][2];
   }
   if (best < 0) {
+    const over = warpStep();
+    if (over >= 0) return steer(me, over, false);
     // Nothing worth bombing in reach: wander to some reachable cell. The own cell counts too, so the
     // list (and the pick) stays the same while the bot walks: no ping-pong.
     const reach: number[] = [];
-    for (let i = 0; i < dist.length; i++) if (dist[i] >= 0) reach.push(i);
-    best = reach[hash(n, slot, r.round) % reach.length];
+    for (let i = 0; i < dist.length; i++) if (dist[i] >= 0 && !lingers(i)) reach.push(i);
+    best = reach.length ? reach[hash(n, slot, r.round) % reach.length] : start;
   }
   return steer(me, best === start ? start : firstStep(prev, start, best), false);
 }
@@ -1857,7 +1946,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, kos: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, saved: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", hitBy: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, seal: 0, warp: 0, warpCd: 0, onWarp: false, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, kos: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, saved: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", hitBy: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, seal: 0, warp: 0, warpCd: 0, warpedAt: 0, onWarp: false, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1912,7 +2001,7 @@ export const rules: GameRules = {
       if (d.warp > 0) {
         if (d.boost > 0) d.boost--;
         d.held = action; // held on, it is no fresh press when they come out
-        tickTransit(r, p);
+        tickTransit(w, r, p);
         continue;
       }
       movePlayer(r, bombs, p, inp);

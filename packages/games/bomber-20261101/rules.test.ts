@@ -1375,8 +1375,8 @@ describe("remote trigger", () => {
         blown += seen.size;
         hit += hits.size;
       }
-      // Measured over 20 rounds: 7.5 a minute, 2% of them with the bot itself knocked out (by a spilled bomb or a shove).
-      expect(blown / (seeds.length * config.roundSeconds / 60)).toBeGreaterThan(6);
+      // Measured over 40 rounds: 5.9 a minute (single sets of six 4.8 to 6.4), 4% of them with the bot itself knocked out (by a spilled bomb or a shove).
+      expect(blown / (seeds.length * config.roundSeconds / 60)).toBeGreaterThan(4);
       expect(hit).toBeGreaterThan(0.6 * blown);
       expect(self).toBeLessThan(0.06 * blown);
     }, 20000);
@@ -1471,7 +1471,7 @@ describe("bots walk their recharge shorter", () => {
           for (let i = 0; i < rd(w).tiles.length; i++) if (ringOf(i % config.cols, Math.floor(i / config.cols)) <= config.sinkMaxRings) danger.add(i);
         }
         const laid = new Set(bodies<BombData>(w, "bomb").map((b) => idx(b.data.cx, b.data.cy)));
-        const safe = (i: number) => rd(w).tiles[i] === "." && !laid.has(i) && !danger.has(i) && !rd(w).warps.includes(i); // bots keep off warp tiles
+        const safe = (i: number) => rd(w).tiles[i] === "." && !laid.has(i) && !danger.has(i) && !rd(w).warps.includes(i); // a warp tile is no step to walk on
         const free = ids.filter((id) => {
           const { x, y, data: d } = pl(w, id);
           const c = idx(cellOf(x), cellOf(y));
@@ -4255,6 +4255,138 @@ describe("warp tiles", () => {
       }
       expect(data(w, "bot").deaths).toBe(0);
     });
+
+    const go = (w: World, n = 1) => { const inp = rules.bot!(w, "bot", n); tick(w, { bot: inp }); return inp; };
+    /** The bot at the end of a corridor of two cells, whose only way out is the tile A; `end` closes it behind the bot. */
+    function corridor(end: string): World {
+      const w = field({ bot: [5, 5] });
+      for (const [x, y] of [[2, 5], [3, 4], [3, 6], [5, 4], [5, 6]]) setTile(w, x, y, "#");
+      setTile(w, 6, 5, end);
+      Object.assign(data(w, "bot"), { home: -1 });
+      return w;
+    }
+
+    it("flee over a tile when that is the only way out of the fire, and get off the twin", () => {
+      const run = (over: (w: World) => void) => {
+        const w = corridor(".");
+        lay(w, 6, 5, { fuse: 40 });
+        over(w);
+        let warped = false;
+        for (let t = 0; t < 60; t++) { go(w); warped ||= data(w, "bot").warp > 0; }
+        return [warped, data(w, "bot").deaths];
+      };
+      expect(run(() => {})).toEqual([true, 0]);
+      expect(run((w) => { rd(w).warps = []; setTile(w, ...A, "#"); })).toEqual([false, 1]); // there is no other way
+    });
+
+    it("do not warp into a fire that outlasts the grace, whether they flee or not", () => {
+      const round = [B, ...DIRS.map(([dx, dy]) => [B[0] + dx, B[1] + dy] as const)]; // the twin and all around it
+      const first = (burning: number) => {
+        const w = corridor(".");
+        lay(w, 6, 5, { fuse: 40 });
+        for (const c of round) burn(w, c, burning);
+        return rules.bot!(w, "bot", 1).dx;
+      };
+      // Two steps and the transit: out after 21 ticks, safe until tick 30.
+      expect([first(1), first(28), first(32), first(1e6)]).toEqual([-1, -1, 0, 0]);
+      for (let n = 0; n < 8; n++) {
+        const w = corridor("#");
+        for (const c of round) burn(w, c);
+        for (let t = 0; t < 200; t++) { go(w, n); expect(data(w, "bot").warp).toBe(0); }
+      }
+    });
+
+    it("bomb where a warp tile is the way out, and only when they can take it by then", () => {
+      const presses = (over: (w: World) => void = () => {}) => {
+        const w = corridor("b");
+        over(w);
+        return Array.from({ length: 7 }, (_, t) => { w.tick = 700 + t; return rules.bot!(w, "bot", 0).action; }).includes(true);
+      };
+      expect(presses()).toBe(true);
+      expect(presses((w) => { data(w, "bot").warpCd = COOLDOWN; })).toBe(false);
+      expect(presses((w) => { for (const [dx, dy] of DIRS) setTile(w, B[0] + dx, B[1] + dy, "#"); })).toBe(false);
+      const w = corridor("b");
+      while (rd(w).tiles[idx(6, 5)] === "b" && w.tick < 200) go(w, 0);
+      expect([tileAt(rd(w), 6, 5), data(w, "bot").deaths]).toEqual([".", 0]);
+    });
+
+    it("walk straight off the tile they come out on, not into a dead end, and do not go back", () => {
+      const ways = new Set<string>();
+      for (const extraIn of [0, 60]) for (let n = 0; n < 12; n++) {
+        const w = field({ bot: [...A] });
+        setTile(w, 9, 7, "#"); // (10,7), left of the twin, is a dead end now
+        tick(w, {}, 1 + TRANSIT);
+        expect(at(w, "bot")).toEqual(mid(B));
+        Object.assign(data(w, "bot"), { bombs: extraIn ? 0 : 1, extraIn });
+        const { dx, dy } = go(w, n);
+        expect(Math.abs(dx) + Math.abs(dy)).toBe(1);
+        expect(dx).not.toBe(-1);
+        ways.add(String([dx, dy]));
+        for (let t = 1; t < 5; t++) { const inp = go(w, n); if (t < 4) expect([inp.dx, inp.dy]).toEqual([dx, dy]); }
+        for (let t = 5; t < COOLDOWN + 20; t++) {
+          expect([cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)]).not.toEqual([...B]);
+          go(w, n);
+        }
+      }
+      expect(ways.size).toBeGreaterThan(1); // not all the same way
+    });
+
+    it("get out of a dead end behind a tile, as soon as they may warp", () => {
+      for (const over of [{}, { warpCd: 20 }, { bombs: 0, extraIn: 60 }]) for (let n = 0; n < 7; n++) {
+        const w = field({ bot: [4, 5] });
+        rd(w).warps = [idx(5, 5), idx(9, 7)];
+        setTile(w, 3, 5, WATER);
+        w.tick = 500;
+        Object.assign(data(w, "bot"), { home: -1, warpedAt: 499, ...over });
+        let t = 0;
+        while (data(w, "bot").warp === 0 && t < 100) { go(w, n); t++; }
+        expect(t).toBeLessThan(30);
+        for (let k = 0; k < 20; k++) go(w, n);
+        expect([cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)]).not.toEqual([10, 7]); // the dead end on the other side
+      }
+    });
+
+    it("left in peace they warp now and then, with a rest of 4 s or more in between", () => {
+      let warps = 0;
+      const rests: number[] = [];
+      for (let n = 0; n < 6; n++) {
+        const w = field({ bot: [5, 5] });
+        for (let t = 0; t < 60 * config.tickHz; t++) {
+          const { warpedAt } = data(w, "bot");
+          go(w, n);
+          if (data(w, "bot").warp !== TRANSIT) continue;
+          warps++;
+          if (warpedAt) rests.push(w.tick - warpedAt);
+        }
+      }
+      expect(warps).toBeGreaterThan(6);
+      expect(Math.min(...rests)).toBeGreaterThanOrEqual(4 * config.tickHz);
+    });
+
+    it("twelve of them warp all through a round, and none that lives stands still for long", () => {
+      const ids = Array.from({ length: 12 }, (_, i) => `bot:${i + 1}`);
+      const seeds = [1, 2, 3];
+      let early = 0, late = 0, longest = 0;
+      for (const seed of seeds) {
+        const w = createWorld(seed);
+        rules.init!(w);
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        const still = new Map<string, number>();
+        while (rd(w).phase === "play") {
+          const inputs = Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)]));
+          tick(w, inputs);
+          for (const p of bodies<PlayerData>(w, "player")) {
+            if (p.data.warp === TRANSIT) rd(w).sunk > 0 ? late++ : early++;
+            still.set(p.id, p.data.dead || p.data.warp || p.vx || p.vy ? 0 : (still.get(p.id) ?? 0) + 1);
+            longest = Math.max(longest, still.get(p.id)!);
+          }
+        }
+      }
+      // Measured over 40 rounds: 23 in the minute before the collapse, 63 in the two after; longest standstill 9.9 s, 75 s when bots kept off the tiles.
+      expect(early / seeds.length).toBeGreaterThan(10);
+      expect(late / seeds.length).toBeGreaterThan(20);
+      expect(longest).toBeLessThan(12 * config.tickHz);
+    }, 20000);
   });
 });
 
