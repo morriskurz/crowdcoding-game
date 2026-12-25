@@ -1,9 +1,9 @@
 {
-  "id": "75",
-  "spec": "A Swap Token spawns at the arena center 30 seconds into each round. The first player to grab it swaps places with the chain leader and gets 1 second of immunity.",
+  "id": "76",
+  "spec": "During the crumbling-arena finale, show one 10s countdown bar at the top of the screen for all players; remove the separate warning text and the per-tile shake so the bar is the only cue.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/75-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-25T09:56:18.697Z"
+  "branch": "f/76-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-25T10:15:08.763Z"
 }

@@ -1,52 +1,11 @@
 {
-  "intent": "30 seconds into every round one swap token appears on the centre cell, in place of the reactor. The first player to step on it trades places with the chain leader (red ring): they stand where the leader stood, safe from blasts for 1 second, and the leader is pulled into the middle without protection.",
+  "intent": "In the last 10 s before the arena's edge starts to fall, and until its last ring is gone, one bar at the top of the screen runs down to the next ring's fall, the same for players, ghosts and spectators. It replaces the written edge warnings and the trembling of the tiles, so there is one place to read the time; the cracks still show which tiles fall.",
   "accept": [
-    "A test shows exactly one token per round, on the centre cell, 30 s into the round (as soon as no bomb lies there), and the reactor neither stands nor returns while the token lies there",
-    "A test shows that a player stepping on the token and the chain leader trade positions, the token is gone, and only the grabber is safe from blasts for 1 s",
-    "The token cannot be used up without effect: it stays, visibly dimmed, for the leader themself and while there is no leader on the field to swap with",
-    "In a recording past 30 s the token is easy to spot in the middle and unlike the other pickups, and a swap visibly links the two places",
-    "Bots go for the token, so swaps happen in ordinary rounds"
+    "Exactly one bar appears at the top of the screen 10 s before the first ring falls, runs down smoothly to empty at the fall, starts again for the next two rings (4 s each on the same scale, so 40% full) and is gone once the last ring has fallen and in the results (test)",
+    "Player, ghost and spectator see the same bar at the same place, clear of the arena, the HUD panels and the host's controls on every tested screen size (test)",
+    "The HUD never writes an edge-crumbles text any more, neither the calm nor the urgent one; the status line is free for the other countdowns (test)",
+    "The tiles of the ring about to fall no longer tremble: they stay exactly in place until they fall, still cracked so that it is clear which ones go (test)",
+    "The bar adds no other text or marker on the field, and the rules (falls at 60, 64 and 68 s) are unchanged"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "A test shows exactly one token per round, on the centre cell, 30 s into the round (as soon as no bomb lies there), and the reactor neither stands nor returns while the token lies there",
-          "met": true,
-          "evidence": "rules.test.ts 'swap token': 'appears on the centre cell exactly 30 s into the round, once per round', 'the reactor gives way without a blast, stays away while it lies there...', 'waits for any other bomb on the cell'; suite re-run, 569 passed. after/shot-3: token on the centre cell at 2:29 left."
-        },
-        {
-          "text": "A test shows that a player stepping on the token and the chain leader trade positions, the token is gone, and only the grabber is safe from blasts for 1 s",
-          "met": true,
-          "evidence": "rules.test.ts 'whoever steps on its cell trades places with the leader, to the pixel' and 'the taker is safe from blasts for exactly 1 s, the leader not at all' pass. After video about 31 s: bot5 takes it, bot9 (red ring) lands in the centre."
-        },
-        {
-          "text": "The token cannot be used up without effect: it stays, visibly dimmed, for the leader themself and while there is no leader on the field to swap with",
-          "met": true,
-          "evidence": "rules.test.ts 'stays for the leader, without a leader, for a ghost leader, one in transit...' and assets.test.ts 'is dim and still...' (alpha 0.4) pass. swap-dim.png: greyed token without glow while leader bot2 is a ghost."
-        },
-        {
-          "text": "In a recording past 30 s the token is easy to spot in the middle and unlike the other pickups, and a swap visibly links the two places",
-          "met": true,
-          "evidence": "after/shot-3: magenta glowing coin with two white arrows, unlike the orange, green and purple pickups. After video about 31.5 s and swap-beam.png: two thick magenta arrows and rings link the leader's old place and the centre."
-        },
-        {
-          "text": "Bots go for the token, so swaps happen in ordinary rounds",
-          "met": true,
-          "evidence": "rules.test.ts bots 'walk to it past a brick they could bomb, and swap' passes; own simulation of 30 seeded rounds with 8 bots: a swap in all 30, 0.4 to 29.9 s after the token appeared. The recorded round has one too."
-        }
-      ],
-      "findings": [
-        "Minor: the 'SWAPPED!' text sits on top of the swap's own upper arc (after video about 31.5 s, swap-beam.png), so both are harder to read: in assets.ts startSwap/offerText, place it clear of the arcs.",
-        "Note, no game-file fix: the token appears at 30 s as the idea asks, but the recording defaults are 12 s (scripts/preview.mjs) and 20 s (scripts/present). A clip that short shows only the HUD line 'Swap token in Ns'; visible was judged on the 35 s recording.",
-        "older: names, recharge bars and second counters of players standing close overlap (before/shot-2: bot10/bot5 and '3s' over a bar), drawn in assets.ts (placeName/nameStyle and the recharge bar)."
-      ],
-      "packagesTree": "0d5cdb44525ef698777f5b0f3468059072bb63e3+dadbb75bc15f232b309c4ef2c22aefa3b39fe26f",
-      "at": "2026-12-25T09:54:58.401Z"
-    }
-  ]
+  "rounds": []
 }
