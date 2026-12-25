@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, ease, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, warnedRing, WATER, type RoundData } from "./rules.js";
+import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -167,6 +167,21 @@ const WARP_SPARKS = 15;
 const WARP_SPARK = "#7a5cff"; // lighter: a dot of the tile's own colour is lost on the floor
 const WARP_SHIFT_SECS = 0.35; // the pair unfolds on its new cells, and folds up on the old ones
 const WARP_SOUND_GAP = 0.5; // s between two whooshes of others
+const SWAP_COLOR = "#ff2e9f"; // swap token: magenta, for its coin, the arcs of a swap and the event text
+const SWAP_DARK = "#2a0219";
+const SWAP_R = 18; // px: the coin is almost as wide as its cell
+const SWAP_BOX = 2 * SWAP_R + 4; // px, its picture
+const SWAP_DIM = 0.4; // opacity while the local player cannot use it
+const SWAP_POP_SECS = 0.35; // it pops in this fast
+const SWAP_ROCK = 0.22; // rad its arrows rock to either side
+const SWAP_ROCK_HZ = 0.5;
+const SWAP_ARC_SECS = 0.7; // the arcs between two players who traded places: full for the first half, then thinner
+const SWAP_ARC_W = 9; // px, between dark edges and with a white core
+const SWAP_BULGE = 0.24; // how far an arc's control point stands off the straight line, as a share of the distance ...
+const SWAP_BULGE_PX = [26, 80] as const; // ... within these px
+const SWAP_SPARKS = 24; // at each end
+const SWAP_LAND_SECS = 0.25; // both players grow to their full size this fast where they land
+const SWAP_LAG = 0.4; // s after the snapshot the arcs start even if neither player was drawn landing
 
 export const scene: Scene = {
   width: COLS * C,
@@ -219,6 +234,15 @@ let warpFlareAt = -1; // fx.time it was last eased
 let warpTransitAt = -Infinity; // fx.time a player in transit was last drawn
 let myWarpWait = { left: 0, at: -Infinity }; // ticks until the local player may warp again, as last drawn
 let warpSoundAt = -Infinity;
+let swapDrawn: Entity | null = null; // the swap token of the last frame. The background draws it, so that everybody walks on top of it
+let swapUnder: Entity | null = null; // the speed pickup on its cell
+let swapLies = false; // the background of this frame drew the token
+let swapFresh = false; // it has just appeared: it pops in from its first frame on
+let swapPopAt = -Infinity;
+/** The last swap. `t0` is -1 until one of the two is drawn where they landed: entities lag behind the snapshots. */
+let swapArcs: { by: string; leader: string; x: number; y: number; colors: readonly [string, string]; at: number; t0: number } | null = null;
+/** Where each of the two landed, by player id. `data` tells the frames in which the renderer still slides them there. */
+const swapLands = new Map<string, Point & { data: unknown; at: number; t0: number }>();
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -1224,6 +1248,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   drawReactorReach(ctx, tiles);
   drawReactorRespawn(ctx, fx);
   drawCraterWarning(ctx, fx.time);
+  drawSwapPickup(ctx, fx);
 }
 
 function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx, strength = 1): void {
@@ -1651,9 +1676,16 @@ function isSlotBomb(e: Entity): boolean {
   return e.kind === "bomb" && type !== REVENGE_BOMB && type !== REACTOR_BOMB && type !== SPILL_BOMB;
 }
 
+/** The swap that happened between two snapshots of a round, if one did. */
+function swapBetween(prev: Readonly<Ents> | null, next: Readonly<Ents>): NonNullable<RoundData["swapped"]> | null {
+  const s = dataOf(next["round"]).swapped as RoundData["swapped"] | undefined;
+  return s && prev && !dataOf(prev["round"]).swapped && Number.isFinite(s.x) && Number.isFinite(s.y) ? s : null;
+}
+
 /** What shortens the recharges, from the change between two snapshots. Footprints of everyone who walks meanwhile: a pair in the
  *  middle of each tile, which lights up when the tile pays. Crates and a sealed crater: the part of the bar they added flashes. */
 function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound: boolean, fx: Fx): void {
+  const traded = sameRound ? swapBetween(prev, next) : null;
   const time = fx.time;
   const fade = (id: string) => { for (const p of prints) if (p.owner === id && p.paid === Infinity) p.out = Math.min(p.out, time); };
   const ticks = Math.max(1, num(dataOf(prev?.["round"]).ticksLeft, 0) - num(dataOf(next["round"]).ticksLeft, 0));
@@ -1676,7 +1708,8 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       refunds.delete(p.id);
       continue;
     }
-    const warping = num(a.warp, 0) > 0 || num(b.warp, 0) > 0; // no prints lead from one warp tile to the other
+    // No prints lead from one warp tile to the other, nor between two players who traded places.
+    const warping = num(a.warp, 0) > 0 || num(b.warp, 0) > 0 || p.id === traded?.by || p.id === traded?.leader;
     if (warping) for (const f of prints) if (f.owner === p.id) f.out = Math.min(f.out, time);
     const was = num(a.extraIn, 0), left = num(b.extraIn, 0);
     const full = left <= 0;
@@ -2468,9 +2501,15 @@ function diePips(n: number): Array<[number, number]> {
   return pips;
 }
 
+/** Ticks until the next reactor, 0 if none is on its way: the swap token comes first and keeps it away. */
+function reactorWait(rd: Partial<RoundData>): number {
+  const left = num(rd.reactorIn, 0), swap = num(rd.swapIn, 0);
+  return swap > 0 && left >= swap ? 0 : left;
+}
+
 /** Where the next reactor will appear: a dim dashed outline and a ring that fills as the wait runs. */
 function drawReactorRespawn(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  const left = num(playing()?.reactorIn, 0);
+  const left = reactorWait(playing() ?? {});
   if (left <= 0 || latest[REACTOR_ID]) return;
   const x = centre(REACTOR_CX), y = centre(REACTOR_CY);
   const share = clamp(1 - left / config.reactorRespawnTicks, 0, 1);
@@ -2954,8 +2993,211 @@ function drawShieldPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): voi
   ctx.restore();
 }
 
+// --- swap token ------------------------------------------------------------------------------------------
+
+let swapSprites: { coin: Sprite; arrows: Sprite } | null = null;
+/** The token's coin, and its two arrows, which rock: both SWAP_BOX wide. */
+function swapArt(): NonNullable<typeof swapSprites> {
+  if (swapSprites) return swapSprites;
+  const m = SWAP_BOX / 2;
+  // Twice as fine as the tiles: the pop-in and the camera closing in enlarge it.
+  const make = (draw: (g: CanvasRenderingContext2D) => void) => makeSprite(SWAP_BOX * 2 * SPRITE, SWAP_BOX * 2 * SPRITE, (g) => { g.scale(2 * SPRITE, 2 * SPRITE); g.translate(m, m); draw(g as CanvasRenderingContext2D); });
+  const coin = make((g) => {
+    for (const [color, r] of [[SWAP_DARK, SWAP_R + 1.5], ["#ff9ad2", SWAP_R - 1], [SWAP_COLOR, SWAP_R - 3]] as const) {
+      g.fillStyle = color;
+      g.beginPath();
+      g.arc(0, 0, r, 0, Math.PI * 2);
+      g.fill();
+    }
+  });
+  const arrows = make((g) => {
+    g.lineJoin = "round";
+    for (const turn of [0, Math.PI]) { // the upper one points right, the lower one left
+      g.save();
+      g.rotate(turn);
+      g.beginPath();
+      for (const [x, y] of [[-11, -7.4], [2, -7.4], [2, -12], [12, -5], [2, 1.2], [2, -2.8], [-11, -2.8]]) g.lineTo(x, y);
+      g.closePath();
+      g.strokeStyle = SWAP_DARK;
+      g.lineWidth = 3;
+      g.stroke();
+      g.fillStyle = "#ffffff";
+      g.fill();
+      g.restore();
+    }
+  });
+  swapSprites = { coin, arrows };
+  return swapSprites;
+}
+
+/** Whether taking the token would do anything for the local player: somebody else leads and could be moved now. Spectators see it as anybody but the leader does. */
+function swapUsable(fx: Fx): boolean {
+  if (!playing()) return false;
+  const partner = swapPartner(Object.values(latest));
+  return partner !== undefined && partner.id !== fx.me;
+}
+
+/** The swap token as the last frame showed it, over the floor and a speed pickup on its cell but under everybody. Asleep (dim, flat and still) while the local player cannot use it. */
+function drawSwapPickup(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const e = swapDrawn, under = swapUnder;
+  swapDrawn = swapUnder = null;
+  swapLies = e !== null;
+  if (!e) return;
+  if (under) drawSpeedPickup(ctx, under, fx);
+  const { coin, arrows } = swapArt();
+  const awake = swapUsable(fx);
+  const t = (fx.time - swapPopAt) / SWAP_POP_SECS;
+  const pop = t >= 0 && t < 1 ? Math.max(0.01, ease.outBack(t)) : 1;
+  const beat = pulse(fx.time, 1.6);
+  const size = pop * (awake ? 0.97 + 0.07 * beat : 0.95);
+  ctx.save();
+  ctx.translate(e.x, e.y);
+  ctx.scale(size, size);
+  if (awake) drawGlow(ctx, 0, 0, C * (0.95 + 0.15 * beat), SWAP_COLOR, 0.75 + 0.25 * beat);
+  ctx.globalAlpha = awake ? 1 : SWAP_DIM;
+  ctx.drawImage(coin as CanvasImageSource, -SWAP_BOX / 2, -SWAP_BOX / 2, SWAP_BOX, SWAP_BOX);
+  if (awake) ctx.rotate(SWAP_ROCK * Math.sin(fx.time * Math.PI * 2 * SWAP_ROCK_HZ));
+  ctx.drawImage(arrows as CanvasImageSource, -SWAP_BOX / 2, -SWAP_BOX / 2, SWAP_BOX, SWAP_BOX);
+  ctx.restore();
+}
+
+/** Two players traded places: starts what shows it. x, y: where the leader stood; the token's cell is the other end. */
+function startSwap(s: NonNullable<RoundData["swapped"]>, next: Readonly<Ents>, fx: Fx): void {
+  const by = next[s.by], lead = next[s.leader];
+  const cx = centre(REACTOR_CX), cy = centre(REACTOR_CY);
+  const involved = fx.me !== null && fx.me !== "" && (s.by === fx.me || s.leader === fx.me);
+  fx.sfx.play("whoosh", { volume: involved ? 1 : 0.6 * Math.max(nearMe(next, cx, cy, fx), nearMe(next, s.x, s.y, fx)), pitch: 0.8 });
+  if (involved) fx.camera.shake(5, 0.25);
+  offerText(fx, RANK.swap, "SWAPPED!", SWAP_COLOR, s.x, s.y, involved);
+  if (!by || !lead) return; // one of them left at once: nobody to link
+  swapArcs = { by: s.by, leader: s.leader, x: s.x, y: s.y, colors: [playerColor(s.by), playerColor(s.leader)], at: fx.time, t0: -1 };
+  swapLands.clear();
+  for (const p of [by, lead]) {
+    swapLands.set(p.id, { x: p.x, y: p.y, data: p.data, at: fx.time, t0: -1 });
+    sealHops.delete(p.id);
+  }
+}
+
+/** A player as they are drawn after a swap: at once where they landed, not sliding there, and popping up to full size. */
+function landed(e: Entity, fx: Fx): { e: Entity; size: number } {
+  const l = swapLands.get(e.id);
+  const age = l ? fx.time - l.at : 0;
+  if (!l || age < 0 || age > 2 * SWAP_LAG + SWAP_LAND_SECS) {
+    swapLands.delete(e.id);
+    return { e, size: 1 };
+  }
+  // The local player is ahead of the snapshots; a short correction of their place would slide, too.
+  const mine = e.id === fx.me;
+  const to = mine ? latest[e.id] ?? l : l;
+  const off = Math.hypot(e.x - to.x, e.y - to.y);
+  const sliding = off > 0 && (e.data === l.data || (mine && age < SWAP_LAG && off > C * 0.4));
+  if (l.t0 < 0) {
+    if (!mine && e.data !== l.data && off > C / 2 && age < SWAP_LAG) return { e, size: 1 }; // not there yet
+    l.t0 = fx.time;
+    trails.delete(e.id);
+    if (swapArcs && swapArcs.t0 < 0) igniteSwap(swapArcs, fx);
+  }
+  const t = (fx.time - l.t0) / SWAP_LAND_SECS;
+  return { e: sliding ? { ...e, x: to.x, y: to.y } : e, size: t < 1 ? 0.45 + 0.55 * ease.outBack(Math.max(0, t)) : 1 };
+}
+
+/** Sparks from a ring around a cell: from its middle they would hide in one white dot what appears there. */
+function swapSparks(x: number, y: number, colors: readonly string[], fx: Fx): void {
+  for (let k = 0; k < SWAP_SPARKS; k++) {
+    const angle = (k / SWAP_SPARKS) * Math.PI * 2;
+    fx.particles.emit({ x: x + Math.cos(angle) * SWAP_R, y: y + Math.sin(angle) * SWAP_R, count: 1, angle, spread: 0.4, color: colors[k % colors.length], speed: 230, life: 0.55, size: 5, drag: 3 });
+  }
+}
+
+/** The first frame of a swap: sparks in both players' colours fly from both ends. */
+function igniteSwap(s: NonNullable<typeof swapArcs>, fx: Fx): void {
+  s.t0 = fx.time;
+  for (const [x, y] of [[s.x, s.y], [centre(REACTOR_CX), centre(REACTOR_CY)]]) {
+    swapSparks(x, y, s.colors, fx);
+  }
+}
+
+/**
+ * The swap, in arena coordinates over blocks and fire: two bent arrows between the token's cell and where the leader
+ * stood, one for each way, with a head in the colour of the player who went there, and a ring that bursts at both ends.
+ */
+function drawSwapArcs(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const s = swapArcs;
+  if (!s) return;
+  if (s.t0 < 0) {
+    if (fx.time >= s.at && fx.time - s.at < SWAP_LAG) return;
+    igniteSwap(s, fx);
+  }
+  const t = (fx.time - s.t0) / SWAP_ARC_SECS;
+  if (t < 0 || t >= 1) { swapArcs = null; return; }
+  const cx = centre(REACTOR_CX), cy = centre(REACTOR_CY);
+  const out = 1 - (1 - t) ** 3; // fast at first
+  const thin = clamp((1 - t) * 2, 0, 1);
+  const origin = fx.camera.worldToScreen(0, 0);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(fx.camera.zoom, fx.camera.zoom);
+  ctx.setLineDash([]);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.globalAlpha = Math.min(1, 1.5 * thin);
+  const line = (color: string, width: number) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(0.5, width);
+    ctx.stroke();
+  };
+  const w = SWAP_ARC_W * (0.35 + 0.65 * thin);
+  arrow(cx, cy, s.x, s.y, s.colors[0]);
+  arrow(s.x, s.y, cx, cy, s.colors[1]);
+  for (const [x, y] of [[cx, cy], [s.x, s.y]]) {
+    ctx.beginPath();
+    ctx.arc(x, y, 20 + 30 * out, 0, Math.PI * 2);
+    line(SWAP_DARK, 9 * (1 - t) + 2);
+    line(SWAP_COLOR, 6 * (1 - t) + 1);
+    line("#ffffff", 2 * (1 - t));
+  }
+  ctx.restore();
+
+  function arrow(x0: number, y0: number, x1: number, y1: number, color: string): void {
+    const dx = x1 - x0, dy = y1 - y0, dist = Math.hypot(dx, dy);
+    if (dist < C) return; // side by side: the rings tell it
+    const bulge = 2 * clamp(dist * SWAP_BULGE, SWAP_BULGE_PX[0], SWAP_BULGE_PX[1]) / dist;
+    const mx = (x0 + x1) / 2 - dy * bulge / 2, my = (y0 + y1) / 2 + dx * bulge / 2;
+    // Clear of both bodies: from the edge of one to the edge of the other.
+    const a0 = Math.atan2(my - y0, mx - x0), a1 = Math.atan2(y1 - my, x1 - mx);
+    const gap = Math.min(24, dist / 4), head = Math.min(17, dist / 4);
+    const tipX = x1 - Math.cos(a1) * gap, tipY = y1 - Math.sin(a1) * gap;
+    ctx.beginPath();
+    ctx.moveTo(x0 + Math.cos(a0) * gap, y0 + Math.sin(a0) * gap);
+    ctx.quadraticCurveTo(mx, my, tipX - Math.cos(a1) * head, tipY - Math.sin(a1) * head);
+    line(SWAP_DARK, w + 5);
+    line(SWAP_COLOR, w);
+    line("#ffffff", w * 0.36);
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    for (const side of [2.55, -2.55]) ctx.lineTo(tipX + Math.cos(a1 + side) * head * 1.5, tipY + Math.sin(a1 + side) * head * 1.5);
+    ctx.closePath();
+    line(SWAP_DARK, 7);
+    line("#ffffff", 3);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+}
+
+/** The token is drawn with the next background: under the players, whatever the order of the entities. */
+function markSwapPickup(e: Entity, fx: Fx): void {
+  swapDrawn = e;
+  if (!swapFresh) return;
+  swapFresh = false;
+  swapPopAt = fx.time;
+  swapSparks(e.x, e.y, [SWAP_COLOR], fx);
+}
+
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  const look = e.kind === "player" ? trackWarp(e, fx) : WHOLE;
+  const land = e.kind === "player" && swapLands.size ? landed(e, fx) : null;
+  if (land) e = land.e;
+  let look = e.kind === "player" ? trackWarp(e, fx) : WHOLE;
+  if (land && land.size !== 1 && look === WHOLE) look = { size: land.size, turn: 0 };
   if (look.size <= 0) return; // in a warp tile: nothing of them is left on the field
   if (e.kind === "player" || e.kind === "bomb") recordBody(e, fx, look.size);
   if (e.kind === "player") measureName(ctx, e, fx);
@@ -2975,7 +3217,9 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
     }
   }
   else if (e.kind === "pickup") {
-    if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
+    if (dataOf(e).type === SWAP_PICKUP) markSwapPickup(e, fx);
+    else if (dataOf(e).type === SPEED_PICKUP && swapLies && cellAt(e) === REACTOR_CY * COLS + REACTOR_CX) swapUnder = e;
+    else if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
     else if (dataOf(e).type === SHIELD_PICKUP) drawShieldPickup(ctx, e, fx);
     else drawPickup(ctx, e, fx);
   }
@@ -3090,7 +3334,9 @@ function placeName(e: Entity, name: string, fx: Fx): { dy: number; dim: number }
 export function nameStyle(e: Entity, name: string, fx: Fx): NameStyle {
   startFrame(fx);
   const look = e.kind === "player" ? warpLook(e, fx) : WHOLE;
-  if (look.size <= 0) return { color: "#ffffff", alpha: 0, dy: NAME_WARP_DY, size: NAME_WORLD_MIN_PX }; // the renderer keeps a player's at 0.3
+  const land = swapLands.get(e.id);
+  const sliding = land !== undefined && e.data === land.data && Math.hypot(e.x - land.x, e.y - land.y) > 1; // to where a swap put them: their body is there already
+  if (look.size <= 0 || sliding) return { color: "#ffffff", alpha: 0, dy: NAME_WARP_DY, size: NAME_WORLD_MIN_PX }; // the renderer keeps a player's at 0.3
   // The local player's name chooses first, whatever the order.
   const myName = self && fx.names?.[self.id];
   if (self && myName && self.id !== e.id && !nameTags.has(self.id)) placeName(self, myName, fx);
@@ -3118,7 +3364,7 @@ const GRID_COST = 40; // px a place off the event's axes counts as further away
 const UNSTABLE_COST = 120; // the same for a place that something is about to walk into
 
 /** Importance of the events. The local player's own beat others of the same rank, never those above. */
-const RANK = { winner: 8, bounty: 7, blastGrow: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2 } as const;
+const RANK = { winner: 8, bounty: 7, blastGrow: 6, spill: 5, knockout: 4, revenge: 3, swap: 3, pickup: 2 } as const;
 
 interface Point { x: number; y: number }
 export interface Box { x: number; y: number; w: number; h: number }
@@ -3292,9 +3538,9 @@ function scoreFountain(p: Entity, gain: number, fx: Fx): void {
 }
 
 /** A shield left the field. Whoever stands there and carries one only now took it; else it ran out, or sank. */
-function shieldGone(e: Entity, prev: Readonly<Ents>, next: Readonly<Ents>, fx: Fx): void {
+function shieldGone(e: Entity, prev: Readonly<Ents>, next: Readonly<Ents>, fx: Fx, stood: (p: Entity) => Point): void {
   const taker = Object.values(next).find((p) =>
-    p.kind === "player" && Math.abs(p.x - e.x) <= C / 2 && Math.abs(p.y - e.y) <= C / 2 &&
+    p.kind === "player" && Math.abs(stood(p).x - e.x) <= C / 2 && Math.abs(stood(p).y - e.y) <= C / 2 &&
     dataOf(p).shield === true && prev[p.id] !== undefined && dataOf(prev[p.id]).shield !== true);
   if (taker) {
     fx.particles.emit({ x: e.x, y: e.y, count: 22, color: SHIELD_COLOR, speed: 170, life: 0.55, size: 4, drag: 3 });
@@ -3350,11 +3596,12 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds, warpSteps, warpBursts]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds, warpSteps, warpBursts, swapLands]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
   for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
   if (!sameRound || dataOf(next["round"]).phase !== "play") breaking = null;
-  if (!sameRound) { warpSteps.clear(); warpBursts.clear(); warpShift = null; warpTransitAt = -Infinity; warpFlareAt = -1; }
+  if (!sameRound) { warpSteps.clear(); warpBursts.clear(); warpShift = null; warpTransitAt = -Infinity; warpFlareAt = -1; swapFresh = false; swapArcs = null; swapLands.clear(); }
+  if (swapArcs && (!next[swapArcs.by] || !next[swapArcs.leader])) swapArcs = null;
   trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
   for (const e of Object.values(next)) {
@@ -3411,6 +3658,10 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   }
 
   if (sameRound && pr.phase === "play" && nr.phase === "play") warpsMoved(pr.warps, nr.warps, next, fx);
+  const swap = sameRound ? swapBetween(prev, next) : null;
+  if (swap) startSwap(swap, next, fx);
+  /** Where somebody stood when they took a pickup: before the swap of the same tick. */
+  const stood = (p: Entity): Point => (swap && p.id === swap.by ? { x: centre(REACTOR_CX), y: centre(REACTOR_CY) } : swap && p.id === swap.leader ? swap : p);
   const marked = num(nr.crater, -1);
   if (pr.round === nr.round && marked >= 0 && marked !== num(pr.crater, -1)) {
     fx.sfx.play("hit", { volume: 0.8 * nearMe(next, centre(marked % COLS), centre(Math.floor(marked / COLS)), fx), pitch: 0.6 }); // it cracks
@@ -3436,6 +3687,10 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (e.kind === "bomb" && dataOf(e).type !== REACTOR_BOMB && str(dataOf(e).owner, "") === fx.me) fx.sfx.play("click", { volume: 0.6 });
     if (e.kind === "pickup" && dataOf(e).type === SPEED_PICKUP) {
       fx.particles.emit({ x: e.x, y: e.y, count: 28, color: SPEED_COLOR, speed: 170, life: 0.7, size: 4, drag: 3 });
+    }
+    if (e.kind === "pickup" && dataOf(e).type === SWAP_PICKUP) {
+      swapFresh = true;
+      fx.sfx.play("powerup", { volume: 0.7 * nearMe(next, e.x, e.y, fx), pitch: 1.4 });
     }
     if (e.kind === "blast") {
       const d = dataOf(e);
@@ -3471,15 +3726,16 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   }
 
   for (const e of Object.values(prev)) {
-    if (e.kind !== "pickup" || next[e.id]) continue;
+    if (e.kind !== "pickup" || next[e.id] || dataOf(e).type === SWAP_PICKUP) continue; // the token's end: startSwap
     if (dataOf(e).type === SHIELD_PICKUP) {
-      if (pr.round === nr.round) shieldGone(e, prev, next, fx);
+      if (pr.round === nr.round) shieldGone(e, prev, next, fx, stood);
       continue;
     }
     const speed = dataOf(e).type === SPEED_PICKUP;
     // Collected (not burnt): somebody stands on it now.
     for (const p of Object.values(next)) {
-      if (p.kind !== "player" || Math.abs(p.x - e.x) > C / 2 || Math.abs(p.y - e.y) > C / 2) continue;
+      const at = stood(p);
+      if (p.kind !== "player" || Math.abs(at.x - e.x) > C / 2 || Math.abs(at.y - e.y) > C / 2) continue;
       if (speed) {
         // Only the collector is boosted; a round reset clears the pickup and every boost.
         if (num(dataOf(p).boost, 0) <= 0) continue;
@@ -3613,7 +3869,7 @@ export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> |
   if (boost > 0) return { text: `SPEED ${(boost / config.tickHz).toFixed(1)}s`, color: SPEED_COLOR, urgent: false };
   const grow = due(rd.nextIn);
   if (secsOf(grow) <= BLAST_GROW_URGENT_SECS) return { text: `LONGER BLASTS IN ${secsOf(grow)}`, color: BLAST_GROW_URGENT_COLOR, urgent: true };
-  const calm = ([["Edge crumbles", ring], ["Longer blasts", grow], ["Reactor", reactor ? Infinity : due(rd.reactorIn)], ["Crater", crater]] as Array<[string, number]>)
+  const calm = ([["Edge crumbles", ring], ["Longer blasts", grow], ["Reactor", reactor ? Infinity : due(reactorWait(rd))], ["Crater", crater], ["Swap token", due(rd.swapIn)]] as Array<[string, number]>)
     .reduce((a, b) => (b[1] < a[1] ? b : a));
   return { text: calm[1] < Infinity ? `${calm[0]} in ${secsOf(calm[1])}s` : "", urgent: false };
 }
@@ -3754,6 +4010,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   drawShatters(ctx, fx);
+  drawSwapArcs(ctx, fx);
   ctx.globalAlpha = 1;
   for (const m of streakMarks) {
     const s = fx.camera.worldToScreen(m.x, m.y);
