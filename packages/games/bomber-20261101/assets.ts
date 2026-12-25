@@ -25,6 +25,8 @@ const BAR_TEXT = "#ffffff";
 const BAR_FLASH = "#ffffff";
 const BAR_PRICE = "#ff5a1f"; // what blowing the own bomb now would cost, ready to spend
 const BAR_DEBT = "#ff1f3d"; // the same time once spent, until time, tiles or crates have paid it back
+const BAR_SAVED = "#24e845"; // time saved from knockouts: the next recharge starts with this much done
+const SAVED_FLASH_SECS = 0.6; // the part a knockout added flashes this long: past the flash of the full bar that often comes with it
 const BAR_FULL_SECS = 0.35; // the whole bar flashes this long when the recharge is over
 const SPARK_SECS = 0.35; // the spark of a remote trigger, from the player who pressed to their bomb
 const SPARK_WAIT = 0.2; // s after its snapshot it starts even if its blast is not drawn (off screen)
@@ -164,6 +166,7 @@ interface Footprint { owner: string; x: number; y: number; turn: number; t0: num
 const prints: Footprint[] = [];
 const barJumps = new Map<string, Array<{ t0: number; ticks: number }>>(); // what crates and sealed craters took off a recharge, and when (fx.time), by player id
 const barFulls = new Map<string, number>(); // when (fx.time) each player's recharge was over
+const barSaves = new Map<string, { t0: number; from: number; to: number }>(); // the last growth of each player's saved ticks, and when (fx.time)
 const barSpots = new Map<string, Point & { e: Entity }>(); // the middle of each bar of this frame, by player id; the overlay draws them over bombs and fire
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
@@ -994,12 +997,13 @@ function barAt(e: Entity): Point {
   return { x: e.x, y: e.y - e.r - headroom(dataOf(e)) - BAR_H / 2 };
 }
 
-/** Shares (0..1) of the bar's width that are lit and gold. `share` counts while the slot recharges, `charge` (1 = heavy) while the
- *  bomb lies on the field. */
-export function barFill(state: "ready" | "out" | "charging", share: number, charge = 0): { lit: number; gold: number } {
-  if (state === "ready") return { lit: 1, gold: 0 };
-  if (state === "out") return { lit: 0, gold: clamp(charge, 0, 1) };
-  return { lit: clamp(share, 0, 1), gold: 0 };
+/** Shares (0..1) of the bar's width that are lit, gold and green, each from the left end. `share` counts while the slot recharges,
+ *  `charge` (1 = heavy) while the bomb lies on the field, `saved` (of a recharge) whenever none runs. */
+export function barFill(state: "ready" | "out" | "charging", share: number, charge = 0, saved = 0): { lit: number; gold: number; green: number } {
+  const green = clamp(saved, 0, 1);
+  if (state === "ready") return { lit: 1, gold: 0, green };
+  if (state === "out") return { lit: 0, gold: clamp(charge, 0, 1), green };
+  return { lit: clamp(share, 0, 1), gold: 0, green: 0 };
 }
 
 /** The text on the bar: the whole seconds left of a recharge, else nothing. */
@@ -1009,8 +1013,9 @@ export function barLabel(state: "ready" | "out" | "charging", extraIn: number): 
 
 /** What the bar of a player shows now, lengths as shares of its width. From the last snapshot: the drawn entity lags behind it and
  *  would show a ready bomb right after the blast. `price`: what a press now would cost, 0 if it would not blow their bomb. `debt`:
- *  what is still owed for that, before the recharge itself lights any. `flashes`: the parts just added or paid back, with their opacity. */
-function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging"; lit: number; gold: number; heavy: boolean; price: number; debt: number; label: string; flashes: Array<{ from: number; to: number; alpha: number }> } {
+ *  what is still owed for that, before the recharge itself lights any. `flashes`: the parts just added or paid back, with their opacity.
+ *  `save`: the same for the green part; `full` when it grew to a whole recharge. */
+function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging"; lit: number; gold: number; green: number; heavy: boolean; price: number; debt: number; label: string; flashes: Array<{ from: number; to: number; alpha: number }>; save?: { from: number; to: number; alpha: number; full: boolean } } {
   const d = dataOf(latest[e.id] ?? e);
   const extraIn = num(d.extraIn, 0);
   const part = (ticks: number) => ticks / config.extraBombTicks;
@@ -1038,7 +1043,10 @@ function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging";
     if (age >= 0 && age < BAR_FULL_SECS) flashes.push({ from: 0, to: 1, alpha: fade(age, BAR_FULL_SECS) });
   }
   const debt = state === "charging" ? clamp(-share, 0, part(TRIGGER_COST_TICKS)) : 0;
-  return { state, ...barFill(state, share, heavy ? 1 : chargeShare(d)), heavy, price, debt, label: barLabel(state, extraIn), flashes };
+  const grown = barSaves.get(e.id), age = grown ? time - grown.t0 : -1;
+  const save = grown && state !== "charging" && age >= 0 && age < SAVED_FLASH_SECS
+    ? { from: part(grown.from), to: Math.min(1, part(grown.to)), alpha: fade(age, SAVED_FLASH_SECS), full: grown.to >= config.koSaveMaxTicks } : undefined;
+  return { state, ...barFill(state, share, heavy ? 1 : chargeShare(d), part(num(d.saved, 0))), heavy, price, debt, label: barLabel(state, extraIn), flashes, save };
 }
 
 /** px from the bar's left end to a share of its width. */
@@ -1046,15 +1054,18 @@ const barX = (share: number): number => BAR_PAD + share * BAR_IN;
 
 /** The bomb bar of a living player, the only sign of their bomb, with its upper left corner at (0, 0) and the canvas scaled by `zoom`. */
 function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number, zoom: number): void {
-  const { state, lit, gold, heavy, price, debt, label, flashes } = barNow(e, time);
-  const part = (from: number, to: number, color: string) => {
+  const { state, lit, gold, green, heavy, price, debt, label, flashes, save } = barNow(e, time);
+  const part = (from: number, to: number, color: string, top = BAR_PAD) => {
     if (to <= from) return;
     ctx.fillStyle = color;
-    ctx.fillRect(barX(from), BAR_PAD, (to - from) * BAR_IN, BAR_H - 2 * BAR_PAD);
+    ctx.fillRect(barX(from), top, (to - from) * BAR_IN, BAR_H - BAR_PAD - top);
   };
+  // Green has the whole height, but only the lower half while the price or the charge need the same place.
+  const greenTop = price > 0 || gold > 0 ? BAR_H / 2 : BAR_PAD;
   ctx.globalAlpha = 1;
   if (heavy) for (const at of [0.15, 0.5, 0.85]) drawGlow(ctx, barX(at), BAR_H / 2, 15, BAR_GOLD, 0.6 + 0.2 * pulse(time, 1 / HEAVY_PULSE_HZ));
   else if (gold > 0) drawGlow(ctx, barX(gold), BAR_H / 2, 15, BAR_GOLD, 0.9);
+  if (save?.full) for (const at of [0.15, 0.5, 0.85]) drawGlow(ctx, barX(at), BAR_H / 2, 22, BAR_SAVED, save.alpha); // the next bomb comes without a wait
   ctx.fillStyle = BAR_BACK; // over the glow, which would hide how far the charge is
   roundRect(ctx, 0, 0, BAR_W, BAR_H, 3);
   ctx.fill();
@@ -1063,10 +1074,17 @@ function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number, zoom: n
   part(0, gold, BAR_GOLD);
   part(0, price, BAR_PRICE);
   part(0, debt, BAR_DEBT);
+  if (greenTop > BAR_PAD) part(0, green, BAR_BACK, greenTop - 1); // a dark line between the two
+  part(0, green, BAR_SAVED, greenTop);
   for (const f of flashes) {
     ctx.globalAlpha = f.alpha;
     part(f.from, f.to, BAR_FLASH);
     if (state === "charging") drawGlow(ctx, barX(f.to), BAR_H / 2, 10, BAR_FLASH, 0.8);
+  }
+  if (save) {
+    ctx.globalAlpha = save.alpha;
+    part(save.from, save.to, BAR_FLASH, greenTop);
+    drawGlow(ctx, barX(save.to), (greenTop + BAR_H - BAR_PAD) / 2, 10, BAR_FLASH, 0.8);
   }
   ctx.globalAlpha = 1;
   // Counted from the right end, like the time left: the label changes as the fill passes a mark.
@@ -1225,11 +1243,17 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       fade(p.id);
       barJumps.delete(p.id);
       barFulls.delete(p.id);
+      barSaves.delete(p.id);
       continue;
     }
     const was = num(a.extraIn, 0), left = num(b.extraIn, 0);
     const full = left <= 0;
-    if (full && (was > 0 || blasted.has(p.id))) barFulls.set(p.id, time); // the latter: the crates of the blast itself filled it
+    // The latter: the crates or knockouts of the blast itself filled it, or saved time covered all of the recharge.
+    if (full && (was > 0 || blasted.has(p.id))) barFulls.set(p.id, time);
+    // A blast spends all that was saved, so what is there after it is new.
+    const before = num(a.saved, 0), saved = num(b.saved, 0), kept = blasted.has(p.id) ? 0 : before;
+    if (saved > kept) barSaves.set(p.id, { t0: time, from: kept, to: saved });
+    else if (saved < before || blasted.has(p.id)) barSaves.delete(p.id);
     if (full && was <= 0) { // nothing to walk for
       fade(p.id);
       continue;
@@ -1249,7 +1273,10 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       lightPair(p.id, time);
     }
     // What neither time nor tiles explain, crates did, or a sealed crater. How long a new recharge has run is unknown: less than one crate's worth.
-    const start = config.extraBombTicks + (triggered.has(p.id) || left > config.extraBombTicks ? TRIGGER_COST_TICKS : 0); // of a new recharge
+    // It started shorter by what was saved. A knockout between the two snapshots came before the blast and was saved, too: later it would have filled the slot.
+    const refund = Math.max(0, knockoutsScored(a, b) * config.koRefundTicks - was);
+    const usual = config.extraBombTicks - Math.min(config.koSaveMaxTicks, before + refund);
+    const start = usual + (triggered.has(p.id) || left > usual ? TRIGGER_COST_TICKS : 0); // of a new recharge
     const extra = (fresh ? start : was - ticks) - left - walkCutOf(first + paid) + walkCutOf(first);
     if (!full && samePhase && extra >= config.crateCutTicks) jumps.push({ t0: time, ticks: fresh ? extra - (extra % config.crateCutTicks) : extra });
     // Soft: it comes with every tile. When the slot is full, the louder one of the refill plays instead (onSnapshot).
@@ -2828,7 +2855,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls, barSaves]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
   for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
   trackSteps(prev, next, sameRound, fx);
@@ -3010,7 +3037,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       }
     }
     const scored = pr.round === nr.round && knockoutsScored(a, b) > 0;
-    // Recharged. A knockout fills the slot too, but has its own sound.
+    // Recharged. A knockout may fill the slot too, but has its own sound.
     if (mine && !scored && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity)) fx.sfx.play("blip", { volume: 0.5 });
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
