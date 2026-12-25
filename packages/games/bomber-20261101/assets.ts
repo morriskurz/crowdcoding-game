@@ -75,9 +75,11 @@ const CRUMBLE_LIGHT = 0; // the lighter look of the rings after it, once the edg
 const CRUMBLE_OPEN = CRUMBLE_STAGES + 1; // the last seconds: its cracks are open and the glow below shines through
 const CRUMBLE_DARK = "#0b0709"; // cracks and gaps
 const CRUMBLE_CHIP = "#d8c3a4"; // the broken edge of the land that stays
-const CRUMBLE_SHAKE = 1.8; // px, the most a tile trembles
 const CRUMBLE_GAP = 1.5; // px, how far each tile shrinks from its sides
 const CRUMBLE_PULSE_SECS = 1; // one slow swell of the glow
+const SINK_BAR_BACK = "#0b0e14"; // the track of the countdown to the next ring's fall
+const SINK_BAR_RIM = "rgba(255,255,255,0.6)";
+const SINK_BAR_PAD = 3; // px of track around the fill
 const BREAK_SECS = 0.7; // each cell of a ring that just fell breaks up and sinks this long
 const BREAK_STAGGER = 0.22; // s, the most a cell waits before that
 const BREAK_PIECES = [3, 4, 5] as const; // stones per cell, one way to break for each
@@ -423,7 +425,7 @@ const CHAIN_GAP = 4;
 const CHAIN_W = 164; // px, where it stands in one row with the scoreboard and the timer
 const CHAIN_W_MIN = 144; // px, the least that holds the badge and its label
 
-/** How to win, always on screen: the first thing a newcomer reads. */
+/** How to win: the first thing a newcomer reads. Only the countdown bar of the falling edge takes its place. */
 export const GOAL_TEXT = "Blow up rivals. Most points wins!";
 const GOAL_EM = 0.62; // width of a letter in font sizes, on the safe side
 
@@ -432,7 +434,7 @@ export interface HudLayout {
   zoom: number;
   bounds: { x: number; y: number; w: number; h: number }; // for the camera: puts the arena at `arena`
   arena: { x: number; y: number; w: number; h: number }; // on screen, without shake
-  goal: { x: number; y: number; w: number; h: number; px: number }; // GOAL_TEXT, centred in it at a font size of px
+  goal: { x: number; y: number; w: number; h: number; px: number }; // GOAL_TEXT, centred in it at a font size of px, or the countdown bar, which fills it
   board: { x: number; y: number; w: number; rows: number };
   timer: { x: number; y: number; w: number }; // the room it has; the panel is centred in it
   chain: Box; // the KO chain badge and its label; empty for spectators while nobody leads or carries a pot, and in the results
@@ -697,13 +699,12 @@ function crumbledTile(t: string, cx: number, cy: number, stage: number): Sprite 
   return c.img;
 }
 
-/** A tile in its last seconds: it trembles and shrinks away from its neighbours over a red-orange glow. */
+/** A tile in its last seconds: it shrinks away from its neighbours over a red-orange glow. */
 function drawFallingTile(ctx: CanvasRenderingContext2D, img: Sprite, cx: number, cy: number, secs: number, glow: number): void {
-  const x = cx * C, y = cy * C, turn = noise(cx, cy, 7) * 6.3;
-  const share = clamp((secs * config.tickHz) / config.sinkWarnTicks, 0, 1), shake = CRUMBLE_SHAKE * (0.35 + 0.65 * share), gap = CRUMBLE_GAP * Math.min(1, secs * 2);
+  const x = cx * C, y = cy * C, gap = CRUMBLE_GAP * Math.min(1, secs * 2);
   ctx.fillStyle = `rgb(${Math.round(52 + 178 * glow)},${Math.round(16 + 74 * glow)},${Math.round(10 + 22 * glow)})`;
   ctx.fillRect(x, y, C, C);
-  ctx.drawImage(img as CanvasImageSource, x + gap + Math.sin(secs * 41 + turn) * shake, y + gap + Math.cos(secs * 33 + turn * 2) * shake, C - 2 * gap, C - 2 * gap);
+  ctx.drawImage(img as CanvasImageSource, x + gap, y + gap, C - 2 * gap, C - 2 * gap);
   ctx.globalAlpha = 0.04 + 0.18 * glow;
   ctx.fillStyle = CRUMBLE_HOT;
   ctx.fillRect(x, y, C, C);
@@ -3861,15 +3862,13 @@ export function statusLine(rd: Partial<RoundData>, me: Record<string, unknown> |
   }
   // What would only come after the end of the round never comes.
   const due = (ticks: unknown): number => { const t = num(ticks, 0); return t > 0 && t <= ticksLeft ? t : Infinity; };
-  const ring = num(rd.sunk, 0) < config.sinkMaxRings ? due(rd.sinkIn) : Infinity;
-  if (ring <= config.sinkWarnTicks) return { text: `EDGE CRUMBLES ${secsOf(ring)}`, color: "#ff5a47", urgent: true };
   const crater = due(rd.craterIn);
   if (num(rd.crater, -1) >= 0 && crater < Infinity) return { text: `CRATER OPENS ${secsOf(crater)}`, color: "#ff5a47", urgent: true };
   const boost = num(me?.boost, 0);
   if (boost > 0) return { text: `SPEED ${(boost / config.tickHz).toFixed(1)}s`, color: SPEED_COLOR, urgent: false };
   const grow = due(rd.nextIn);
   if (secsOf(grow) <= BLAST_GROW_URGENT_SECS) return { text: `LONGER BLASTS IN ${secsOf(grow)}`, color: BLAST_GROW_URGENT_COLOR, urgent: true };
-  const calm = ([["Edge crumbles", ring], ["Longer blasts", grow], ["Reactor", reactor ? Infinity : due(reactorWait(rd))], ["Crater", crater], ["Swap token", due(rd.swapIn)]] as Array<[string, number]>)
+  const calm = ([["Longer blasts", grow], ["Reactor", reactor ? Infinity : due(reactorWait(rd))], ["Crater", crater], ["Swap token", due(rd.swapIn)]] as Array<[string, number]>)
     .reduce((a, b) => (b[1] < a[1] ? b : a));
   return { text: calm[1] < Infinity ? `${calm[0]} in ${secsOf(calm[1])}s` : "", urgent: false };
 }
@@ -3881,7 +3880,53 @@ function fitPx(ctx: CanvasRenderingContext2D, text: string, px: number, maxW: nu
   return w > maxW ? Math.max(1, Math.floor((px * maxW) / w)) : px;
 }
 
-/** How to win, in one line above the arena; the same for everyone, at any time. */
+/**
+ * The countdown to the next ring's fall, `since` ticks after the snapshot `rd`: how full its bar is (1 = config.sinkBarTicks
+ * left, 0 = it falls) and the whole seconds left. Null while there is none to show.
+ */
+export function sinkBar(rd: Partial<RoundData>, since: number): { fill: number; secs: number } | null {
+  const sinkIn = num(rd.sinkIn, 0);
+  if (rd.phase !== "play" || num(rd.sunk, 0) >= config.sinkMaxRings || sinkIn <= 0 || sinkIn > config.sinkBarTicks) return null;
+  if (sinkIn > num(rd.ticksLeft, Infinity)) return null; // the round ends first
+  const left = sinkIn - since;
+  return { fill: clamp(left / config.sinkBarTicks, 0, 1), secs: Math.max(1, secsOf(left)) };
+}
+
+/** That countdown in the goal line's place, the same for everyone: a bar that runs out towards the left, and its seconds. */
+function drawSinkBar(ctx: CanvasRenderingContext2D, goal: HudLayout["goal"], bar: { fill: number; secs: number }): void {
+  const { x, y, w, h } = goal;
+  const ix = x + SINK_BAR_PAD, iy = y + SINK_BAR_PAD, iw = w - 2 * SINK_BAR_PAD, ih = h - 2 * SINK_BAR_PAD;
+  ctx.save();
+  ctx.fillStyle = SINK_BAR_BACK;
+  roundRect(ctx, x, y, w, h, h / 2);
+  ctx.fill();
+  ctx.strokeStyle = SINK_BAR_RIM;
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, x + 0.75, y + 0.75, w - 1.5, h - 1.5, h / 2 - 0.75);
+  ctx.stroke();
+  ctx.save();
+  roundRect(ctx, ix, iy, iw, ih, ih / 2);
+  ctx.clip();
+  ctx.fillStyle = CRUMBLE_HOT;
+  ctx.fillRect(ix, iy, iw * bar.fill, ih);
+  // One faint mark per whole second, on the fill only.
+  ctx.fillStyle = "rgba(11,14,20,0.35)";
+  for (let t = config.tickHz; t < bar.fill * config.sinkBarTicks; t += config.tickHz) ctx.fillRect(ix + (iw * t) / config.sinkBarTicks - 0.75, iy, 1.5, ih);
+  ctx.restore();
+  ctx.font = font(goal.px, 800);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = SINK_BAR_BACK;
+  const ty = y + h / 2 + goal.px * 0.355; // half the height of its digits
+  ctx.strokeText(String(bar.secs), x + w / 2, ty);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(String(bar.secs), x + w / 2, ty);
+  ctx.restore();
+}
+
+/** How to win, in one line above the arena; the same for everyone, whenever the countdown bar is not there. */
 function drawGoal(ctx: CanvasRenderingContext2D, goal: HudLayout["goal"]): void {
   ctx.font = font(fitPx(ctx, GOAL_TEXT, goal.px, goal.w), 800);
   ctx.textAlign = "center";
@@ -4034,7 +4079,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const layout = hudLayout(W, H);
   drawEventText(ctx, fx, layout.arena);
   ctx.globalAlpha = 1;
-  drawGoal(ctx, layout.goal);
+  const sink = sinkBar(rd, sinceTick(fx.time));
+  if (sink) drawSinkBar(ctx, layout.goal, sink);
+  else drawGoal(ctx, layout.goal);
 
   // Timer and scoreboard: beside or above the arena, never on it.
   const wide = layout.mode === "column";

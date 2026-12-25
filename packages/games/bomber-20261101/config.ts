@@ -93,6 +93,7 @@ export const config = {
   sinkStartSeconds: 60, // seconds into a round when the edge starts to crumble: the outermost ring falls
   sinkStepTicks: 60, // and the next ring every 4 s after that, until sinkMaxRings are gone
   sinkWarnTicks: 45, // each ring shows its warning look for the last 3 s before it falls
+  sinkBarTicks: 150, // 10 s: full length of the one countdown bar at the top of the screen, which runs down to the next ring's fall (first shown this long before the first ring falls; later rings are 4 s apart, so the bar starts them at 40%)
   sinkMaxRings: 3, // rings that fall per round (the 7 x 5 core island always stays)
   shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away
 
