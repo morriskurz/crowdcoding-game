@@ -80,6 +80,7 @@ const BREAK_SECS = 0.7; // each cell of a ring that just fell breaks up and sink
 const BREAK_STAGGER = 0.22; // s, the most a cell waits before that
 const BREAK_PIECES = [3, 4, 5] as const; // stones per cell, one way to break for each
 const BREAK_THICK = 5; // px of underside below a stone
+const BREAK_DUST = "#b8ab98";
 const BREAK_DUST_CELLS = 6; // this many cells of the ring puff dust
 const LEADER_COLOR = "#ff2d2d"; // the chain leader is the bounty target: ring and event text
 const REVENGE_COLOR = "#b45cff"; // everything about the ghost's revenge bomb
@@ -122,14 +123,14 @@ const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles
 
 const CRATER_HOT = "#ff2414"; // the tile about to fall in: hot red, flashing to white
 const CRATER_CRACK = "#0a0406";
-const CRATER_STONE = "#a89f92"; // rim and debris: grey-brown, unlike a brick
-const CRATER_DUST = "#4a443c";
-const SEAL_DUST = "#b8ab98";
-const CRATER_ARTS = 3; // different holes, so that neighbours do not look stamped
-const SEAL_RIM = "#ffc14d"; // the arc around a crater that is being filled
-const SEAL_RIM_R = C / 2 + 2; // px from the tile's middle to its sides: outside the player who stands in there
+const CRATER_GRAY = "#5c5c62"; // the marker of a crater, open or sealed: neutral, unlike the blue floor, the violet walls and the orange bricks
+const CRATER_EDGE = "#7d7d84"; // a thin line inside its edge
+const CRATER_ROUND = 4; // px, the radius of its corners
+const CRATER_STONE = "#8d8d94"; // debris
+const CRATER_DUST = "#48484d";
+const SEAL_DUST = "#b4b4bb";
+const PILLAR_RIM = "#ffffff"; // around the marker of a sealed crater, and the arc that closes while it is being sealed
 const SEAL_POP_SECS = 0.15; // the finished pillar jumps up this fast
-const SEAL_CRACK_TICKS = [120, 25] as const; // ticks left when the first cracks show on it, and when they reach its edges
 const SEAL_SHAKE_TICKS = 22; // it trembles for its last 1.5 s
 const SEAL_HOP_SECS = 0.3; // who stood in it hops onto the tile beside it
 const SEAL_HOP = 9; // px, how high
@@ -237,109 +238,44 @@ function block(g: CanvasRenderingContext2D, side: string, top0: string, top1: st
   g.fill();
 }
 
-/** Jagged cracks from the middle of a tile to its edges, as points relative to that middle; the same for the same `seed`. */
-function crackLines(seed: number): Array<Array<[number, number]>> {
-  return Array.from({ length: 7 }, (_, k) => {
-    const a = ((k + 0.3 * Math.sin(seed * 5 + k * 2.3)) / 7) * Math.PI * 2 + seed;
-    const reach = (C / 2) / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a))); // to the edge of the square
-    return Array.from({ length: 6 }, (_, j): [number, number] => {
-      const out = (reach * j) / 5, side = j === 0 || j === 5 ? 0 : (j % 2 ? 1 : -1) * (1.6 + 1.2 * Math.sin(seed + k * 3 + j));
-      return [Math.cos(a) * out - Math.sin(a) * side, Math.sin(a) * out + Math.cos(a) * side];
-    });
+/** Jagged cracks from the middle of a tile to its edges, as points relative to that middle. */
+const CRACK_LINES = Array.from({ length: 7 }, (_, k) => {
+  const a = ((k + 0.3 * Math.sin(2.5 + k * 2.3)) / 7) * Math.PI * 2 + 0.5;
+  const reach = (C / 2) / Math.max(Math.abs(Math.cos(a)), Math.abs(Math.sin(a))); // to the edge of the square
+  return Array.from({ length: 6 }, (_, j): [number, number] => {
+    const out = (reach * j) / 5, side = j === 0 || j === 5 ? 0 : (j % 2 ? 1 : -1) * (1.6 + 1.2 * Math.sin(0.5 + k * 3 + j));
+    return [Math.cos(a) * out - Math.sin(a) * side, Math.sin(a) * out + Math.cos(a) * side];
   });
-}
+});
 
-/** A hole: broken stone around a pit that gets darker towards the middle, with light on the wall at its lower edge. */
-function drawCrater(g: CanvasRenderingContext2D, seed: number): void {
-  const N = 14, m = C / 2;
-  const edge = (r: number, wobble: number): Array<[number, number]> => Array.from({ length: N }, (_, k) => {
-    const a = (k / N) * Math.PI * 2;
-    const q = r + wobble * Math.sin(k * 2.4 + seed * 3.1) + wobble * 0.6 * Math.cos(k * 4.1 + seed);
-    return [m + Math.cos(a) * q, m + Math.sin(a) * q];
-  });
-  const path = (pts: ReadonlyArray<readonly [number, number]>, dy = 0) => {
-    g.beginPath();
-    pts.forEach(([x, y], i) => (i ? g.lineTo(x, y + dy) : g.moveTo(x, y + dy)));
-    g.closePath();
-  };
-  g.fillStyle = "#161c38";
-  g.fillRect(0, 0, C, C);
-  roundRect(g, 1, 1, C - 2, C - 2, 5);
-  g.fillStyle = "#4b4640";
+/** The marker of a crater in the middle of its cell: a cracked gray tile. A sealed one is the same with a white rim, up to the edges of the cell. */
+export function drawMarker(g: CanvasRenderingContext2D, sealed: boolean): void {
+  const size = config.craterMarkerPx, at = (C - size) / 2, rim = config.pillarRimPx;
+  if (sealed) {
+    roundRect(g, at - rim, at - rim, size + 2 * rim, size + 2 * rim, CRATER_ROUND + rim);
+    g.fillStyle = PILLAR_RIM;
+    g.fill();
+  }
+  roundRect(g, at, at, size, size, CRATER_ROUND);
+  g.fillStyle = CRATER_GRAY;
   g.fill();
-  // Cracks run on from the rim to the edges of the tile.
+  g.save();
+  g.clip();
+  g.strokeStyle = CRATER_EDGE;
+  g.lineWidth = 2; // half of it is clipped away
+  g.stroke();
   g.lineCap = "round";
   g.lineJoin = "round";
-  g.strokeStyle = "#0c0a0d";
-  g.lineWidth = 1.8;
+  g.strokeStyle = CRATER_CRACK;
+  g.lineWidth = 2.2;
   g.beginPath();
-  for (const line of crackLines(seed)) line.forEach(([x, y], i) => (i ? g.lineTo(m + x, m + y) : g.moveTo(m + x, m + y)));
+  const k = size / C;
+  for (const line of CRACK_LINES) line.forEach(([x, y], i) => (i ? g.lineTo(C / 2 + x * k, C / 2 + y * k) : g.moveTo(C / 2 + x * k, C / 2 + y * k)));
   g.stroke();
-  // The rim: single stones with gaps, brighter at the top where the light comes from.
-  const inner = edge(14.6, 1.1), outer = edge(18.2, 0.9);
-  for (let k = 0; k < N; k++) {
-    if ((k + Math.round(seed * 2)) % 5 === 4) continue; // broken away
-    const n = (k + 1) % N, gap = 0.12;
-    const mix = (a: [number, number], b: [number, number], t: number): [number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    path([mix(inner[k], inner[n], gap), mix(outer[k], outer[n], gap), mix(outer[k], outer[n], 1 - gap), mix(inner[k], inner[n], 1 - gap)]);
-    g.fillStyle = ["#d0c7b9", CRATER_STONE, "#bdb3a5"][k % 3];
-    g.fill();
-  }
-  // The pit: its wall, lit at the bottom, then the dark, pushed up so that the wall shows below it.
-  const pit = edge(15, 1.1);
-  g.save();
-  path(pit);
-  g.clip();
-  g.fillStyle = "#83786a";
-  g.fillRect(0, 0, C, C);
-  path(pit, -3.5);
-  g.fillStyle = "#3a332e";
-  g.fill();
-  path(pit, -6);
-  const dark = g.createRadialGradient(m, m - 2, 2, m, m - 3, 16);
-  dark.addColorStop(0, "#000000");
-  dark.addColorStop(0.7, "#050406");
-  dark.addColorStop(1, "#15110f");
-  g.fillStyle = dark;
-  g.fill();
   g.restore();
 }
 
-/** A sealed crater: a raised block of its broken stone, wedged together. Transparent around it: the crater's rim shows there. */
-function drawSealed(g: CanvasRenderingContext2D): void {
-  const w = C - 2, h = C - 2 - LIFT;
-  block(g, "#4a4138", "#cfc5b6", "#a0968a", 5);
-  // The side: joints between its stones, and the shadow at its foot.
-  g.fillStyle = "#2c2620";
-  g.fillRect(4, C - 3, C - 8, 2);
-  for (const x of [10, 19, 30]) g.fillRect(x, C - LIFT, 1.6, LIFT - 2);
-  // The top: odd stones in different shades with dark joints.
-  roundRect(g, 1, 1, w, h, 5);
-  g.save();
-  g.clip();
-  const stones: Array<[string, number[]]> = [
-    ["#c4baab", [0, 0, 16, 0, 13, 13, 0, 16]], ["#ddd4c6", [16, 0, 29, 0, 27, 10, 13, 13]], ["#b3a99b", [29, 0, 40, 0, 40, 17, 27, 10]],
-    ["#a89f92", [0, 16, 13, 13, 17, 23, 9, 34, 0, 34]], ["#cdc3b4", [13, 13, 27, 10, 30, 21, 17, 23]], ["#998f82", [27, 10, 40, 17, 40, 34, 33, 34, 30, 21]],
-    ["#8f8578", [17, 23, 30, 21, 33, 34, 9, 34]],
-  ];
-  g.lineJoin = "round";
-  g.strokeStyle = "#5a5046";
-  g.lineWidth = 1.8;
-  for (const [shade, at] of stones) {
-    g.beginPath();
-    for (let k = 0; k < at.length; k += 2) (k ? g.lineTo(at[k], at[k + 1]) : g.moveTo(at[k], at[k + 1]));
-    g.closePath();
-    g.fillStyle = shade;
-    g.fill();
-    g.stroke();
-  }
-  g.restore();
-  g.fillStyle = "rgba(255,250,238,0.75)";
-  roundRect(g, 5, 2, C - 10, 2.2, 1);
-  g.fill();
-}
-
-let art: { floor: Sprite[]; wall: Sprite; pillar: Sprite; brick: Sprite; craters: Sprite[]; sealed: Sprite } | null = null;
+let art: { floor: Sprite[]; wall: Sprite; pillar: Sprite; brick: Sprite; crater: Sprite; sealed: Sprite } | null = null;
 function tileArt(): NonNullable<typeof art> {
   if (art) return art;
   const floor = ["#222b52", "#1e2649"].map((c) => sprite((g) => {
@@ -382,17 +318,15 @@ function tileArt(): NonNullable<typeof art> {
     roundRect(g, 6, 2.5, C - 12, 2, 1);
     g.fill();
   });
-  const craters = Array.from({ length: CRATER_ARTS }, (_, k) => sprite((g) => drawCrater(g, k + 0.5)));
-  art = { floor, wall, pillar, brick, craters, sealed: sprite(drawSealed) };
+  art = { floor, wall, pillar, brick, crater: sprite((g) => drawMarker(g, false)), sealed: sprite((g) => drawMarker(g, true)) };
   return art;
 }
 
-/** The art of a whole tile. */
+/** The art of a whole tile. Craters, open or sealed, lie on plain floor: drawCraters adds their marker. */
 function tileImage(t: string, cx: number, cy: number): Sprite {
   const a = tileArt();
   if (t === "#") return ringOf(cx, cy) === 0 ? a.wall : a.pillar;
-  if (t === ".") return a.floor[(cx + cy) % 2];
-  return t === CRATER || t === PILLAR ? a.craters[(cx + 2 * cy) % CRATER_ARTS] : a.brick;
+  return t === "." || t === CRATER || t === PILLAR ? a.floor[(cx + cy) % 2] : a.brick;
 }
 
 const HUD_COL = 208; // px, the HUD column left of the arena
@@ -741,7 +675,7 @@ function breakRing(before: string, after: string, next: Readonly<Ents>, fx: Fx):
     if (after[i] !== WATER || before[i] === WATER) continue;
     const cx = i % COLS, cy = Math.floor(i / COLS);
     if (me) dist = Math.min(dist, Math.hypot(me.x - centre(cx), me.y - centre(cy)));
-    if (before[i] === CRATER) continue; // a hole: no stone left to break
+    if (before[i] === CRATER) continue; // broken already
     // The break runs around the ring in three waves, a little uneven.
     const wave = 0.5 + 0.5 * Math.sin(Math.atan2(cy - (ROWS - 1) / 2, cx - (COLS - 1) / 2) * 3);
     cells.push({ t: before[i], cx, cy, kind: Math.floor(noise(cx, cy, 100) ** 1.4 * BREAK_PIECES.length), delay: BREAK_STAGGER * (0.6 * wave + 0.4 * noise(cx, cy, 101)) });
@@ -753,7 +687,7 @@ function breakRing(before: string, after: string, next: Readonly<Ents>, fx: Fx):
   fx.camera.shake(3 + 6 * near, 0.4);
   for (let k = 0; k < Math.min(BREAK_DUST_CELLS, cells.length); k++) {
     const { cx, cy } = cells[Math.floor(((k + 0.5) * cells.length) / BREAK_DUST_CELLS) % cells.length];
-    fx.particles.emit({ x: centre(cx), y: centre(cy), count: 4, color: SEAL_DUST, speed: 45, life: 0.5, size: 6, drag: 3, additive: false });
+    fx.particles.emit({ x: centre(cx), y: centre(cy), count: 4, color: BREAK_DUST, speed: 45, life: 0.5, size: 6, drag: 3, additive: false });
   }
 }
 
@@ -900,7 +834,7 @@ function crackTo(ctx: CanvasRenderingContext2D, x: number, y: number, line: Read
   }
 }
 
-/** How far each crater with a living player in it is filled (0..1), by cell; the longest stay in it counts. */
+/** How far each crater with a living player in it is sealed (0..1), by cell; the longest stay in it counts. */
 export function sealing(time: number): Map<number, number> {
   const cells = new Map<number, number>();
   const rd = playing();
@@ -918,67 +852,26 @@ export function sealing(time: number): Map<number, number> {
   return cells;
 }
 
-// The stones that fill a crater, from its rim to its middle: angle, distance and radius in px, and the share at which each comes.
-const FILL_STONES = [[11, 17.5, 5.4, 0, 0.5], [8, 11, 5.2, 0.3, 0.68], [4, 4.6, 5, 0.6, 0.78]]
-  .flatMap(([n, out, r, from, to]) => Array.from({ length: n }, (_, k) => {
-    const turn = (k * 4) % n; // not one after the other
-    return { a: (turn / n) * Math.PI * 2 + out, out, r: r + 0.6 * Math.sin(k * 5), at: from + ((to - from) * k) / n };
-  }));
-// Those in front of whoever stands in it: they pile up over the feet.
-const FRONT_STONES = [0.1, 0.9, 0.5, 0.3, 0.7, 0.2, 0.8, 0.4, 0.6].map((u, k) => {
-  const a = Math.PI * u, high = k > 4;
-  return { a, out: high ? 13 : 18, r: high ? 4.6 : 5.6, at: 0.1 + k * 0.08 };
-});
-
-/** Stones of a crater's fill around (x, y) at `share`: each comes in over the rim and grows into its place. */
-function drawStones(ctx: CanvasRenderingContext2D, stones: typeof FILL_STONES, x: number, y: number, share: number): void {
-  for (const [k, s] of stones.entries()) {
-    const p = clamp((share - s.at) / 0.2, 0, 1);
-    if (p <= 0) continue;
-    const out = s.out + 6 * (1 - p), r = s.r * (0.35 + 0.65 * p);
-    const sx = x + Math.cos(s.a) * out, sy = y + Math.sin(s.a) * out;
-    for (const [dy, color] of [[1.8, "#3a332c"], [0, ["#d0c7b9", CRATER_STONE, "#8f8578"][k % 3]]] as const) {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      for (let c = 0; c < 6; c++) {
-        const a = c * (Math.PI / 3) + k, q = r * (1 + 0.16 * Math.sin(c * 2.6 + k * 1.7));
-        if (c) ctx.lineTo(sx + Math.cos(a) * q, sy + dy + Math.sin(a) * q);
-        else ctx.moveTo(sx + Math.cos(a) * q, sy + dy + Math.sin(a) * q);
-      }
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
+/** From the middle of a cell to the middle of a pillar's rim, in the unit direction (dx, dy): a square with round corners. */
+function rimAt(dx: number, dy: number): number {
+  const half = (config.craterMarkerPx + config.pillarRimPx) / 2, round = CRATER_ROUND + config.pillarRimPx / 2, flat = half - round;
+  const ax = Math.abs(dx), ay = Math.abs(dy), r = half / Math.max(ax, ay);
+  if (Math.min(ax, ay) * r <= flat) return r;
+  const along = flat * (ax + ay);
+  return along + Math.sqrt(Math.max(0, along * along - 2 * flat * flat + round * round));
 }
 
-/** Craters being filled: stone closing in on the pit. What lies in front of the player in it comes with them (drawPlayer). */
-function drawSealing(ctx: CanvasRenderingContext2D, time: number): void {
-  for (const [i, share] of sealing(time)) {
-    const x = centre(i % COLS), y = centre(Math.floor(i / COLS));
-    ctx.save();
-    ctx.globalAlpha = share;
-    ctx.fillStyle = "#5d5349";
-    ctx.beginPath();
-    ctx.arc(x, y, 15, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    drawStones(ctx, FILL_STONES, x, y, share);
-    ctx.restore();
-  }
-}
-
-/** The arc around a crater being filled: starts at the top and closes clockwise, over the player in it and their rings. */
+/** The arc around a crater being sealed: starts at the top and closes clockwise into the rim of the pillar, over the player in it and their rings. */
 function drawSealRim(ctx: CanvasRenderingContext2D, x: number, y: number, share: number): void {
   ctx.save();
   ctx.globalAlpha = 1;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  for (const [part, color, width] of [[1, "#0b0d1a", 6.5], [share, SEAL_RIM, 4]] as const) {
-    const n = Math.max(1, Math.ceil(64 * part));
+  for (const [part, color, width] of [[1, "#0b0d1a", config.pillarRimPx + 2.5], [share, PILLAR_RIM, config.pillarRimPx]] as const) {
+    const n = Math.max(1, Math.ceil(96 * part));
     ctx.beginPath();
     for (let k = 0; k <= n; k++) {
-      const a = (k / n) * part * Math.PI * 2, dx = Math.sin(a), dy = -Math.cos(a);
-      const r = Math.min(SEAL_RIM_R / Math.max(Math.abs(dx), Math.abs(dy)), SEAL_RIM_R * 1.25); // a square with blunt corners
+      const a = (k / n) * part * Math.PI * 2, dx = Math.sin(a), dy = -Math.cos(a), r = rimAt(dx, dy);
       if (k) ctx.lineTo(x + dx * r, y + dy * r);
       else ctx.moveTo(x + dx * r, y + dy * r);
     }
@@ -989,38 +882,23 @@ function drawSealRim(ctx: CanvasRenderingContext2D, x: number, y: number, share:
   ctx.restore();
 }
 
-/** Sealed craters: stone blocks that jump up, crack as their time runs out and tremble before they fall back in. */
-function drawPillars(ctx: CanvasRenderingContext2D, tiles: string, time: number): void {
+/** The markers of all craters. A sealed one jumps up at first and trembles before it opens again. */
+function drawCraters(ctx: CanvasRenderingContext2D, tiles: string, time: number): void {
   const list = dataOf(latest["round"]).pillars;
   const left = new Map((Array.isArray(list) ? list as RoundData["pillars"] : []).map((s) => [s.i, s.left] as const));
-  const img = tileArt().sealed as CanvasImageSource;
-  for (let i = tiles.indexOf(PILLAR); i >= 0; i = tiles.indexOf(PILLAR, i + 1)) {
-    const ticks = Math.max(0, (left.get(i) ?? config.sealedTicks) - sinceTick(time));
-    const pop = clamp((time - (pillarPops.get(i) ?? -Infinity)) / SEAL_POP_SECS, 0, 1);
-    const size = pop < 1 ? C * (0.55 + 0.45 * pop + 0.3 * Math.sin(pop * Math.PI)) : C;
-    const secs = ticks / config.tickHz;
-    const shake = ticks < SEAL_SHAKE_TICKS ? 0.7 + 1.1 * (1 - ticks / SEAL_SHAKE_TICKS) : 0;
-    const x = centre(i % COLS) + Math.sin(secs * 47) * shake, y = centre(Math.floor(i / COLS)) + Math.cos(secs * 37) * shake * 0.6;
-    ctx.drawImage(img, x - size / 2, y - size / 2, size, size);
-    const [first, last] = SEAL_CRACK_TICKS;
-    const grown = clamp((first - ticks) / (first - last), 0, 1);
-    if (grown <= 0) continue;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x - C / 2 + 1.5, y - C / 2 + 1.5, C - 3, C - 3);
-    ctx.clip();
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = CRATER_CRACK;
-    ctx.lineWidth = 1.2 + 1.6 * grown;
-    ctx.beginPath();
-    // One after the other, each half its length at once: all of them short would look like a stick figure.
-    for (const [k, line] of crackLines((i % CRATER_ARTS) + 0.5).entries()) {
-      const p = clamp((grown - ((k * 3) % 7) * 0.09) / 0.46, 0, 1);
-      if (p > 0) crackTo(ctx, x, y - LIFT / 2, line, (0.5 + 0.5 * p) * (line.length - 1));
+  const { crater, sealed } = tileArt();
+  for (let i = 0; i < tiles.length; i++) {
+    if (tiles[i] !== CRATER && tiles[i] !== PILLAR) continue;
+    let x = centre(i % COLS), y = centre(Math.floor(i / COLS)), size = C;
+    if (tiles[i] === PILLAR) {
+      const ticks = Math.max(0, (left.get(i) ?? config.sealedTicks) - sinceTick(time)), secs = ticks / config.tickHz;
+      const pop = clamp((time - (pillarPops.get(i) ?? -Infinity)) / SEAL_POP_SECS, 0, 1);
+      if (pop < 1) size = C * (0.55 + 0.45 * pop + 0.3 * Math.sin(pop * Math.PI));
+      const shake = ticks < SEAL_SHAKE_TICKS ? 0.7 + 1.1 * (1 - ticks / SEAL_SHAKE_TICKS) : 0;
+      x += Math.sin(secs * 47) * shake;
+      y += Math.cos(secs * 37) * shake * 0.6;
     }
-    ctx.stroke();
-    ctx.restore();
+    ctx.drawImage((tiles[i] === PILLAR ? sealed : crater) as CanvasImageSource, x - size / 2, y - size / 2, size, size);
   }
 }
 
@@ -1052,7 +930,7 @@ function drawCraterWarning(ctx: CanvasRenderingContext2D, time: number): void {
   ctx.beginPath();
   // Long and forked from the first frame (short bare ones look like a stick figure), at the edges just before it opens.
   const grown = 0.6 + 0.4 * Math.min(1, t * 1.15);
-  for (const [c, line] of crackLines((i % CRATER_ARTS) + 0.5).entries()) {
+  for (const [c, line] of CRACK_LINES.entries()) {
     const n = grown * (line.length - 1);
     crackTo(ctx, x, y, line, n);
     // Two thin side branches, one to each side.
@@ -1142,14 +1020,13 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawShore(ctx, tiles, fx.time);
     drawBreaking(ctx, fx.time);
   }
-  drawPillars(ctx, tiles, fx.time);
+  drawCraters(ctx, tiles, fx.time);
   const rd = playing();
   if (rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0) drawBreakLine(ctx, rd.sunk + 1, fx.time);
   ctx.restore();
   drawPrints(ctx, fx.time);
   drawReactorReach(ctx, tiles);
   drawReactorRespawn(ctx, fx);
-  drawSealing(ctx, fx.time);
   drawCraterWarning(ctx, fx.time);
 }
 
@@ -2194,13 +2071,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   if (seat && num(d.seal, 0) > 0) {
     const i = Math.floor(seat.y / C) * COLS + Math.floor(seat.x / C);
     const share = sealing(fx.time).get(i);
-    if (share !== undefined) {
-      drawSealRim(ctx, centre(i % COLS), centre(Math.floor(i / COLS)), share);
-      ctx.save();
-      ctx.globalAlpha = 1; // the stones do not blink with a protected player
-      drawStones(ctx, FRONT_STONES, centre(i % COLS), centre(Math.floor(i / COLS)), share);
-      ctx.restore();
-    }
+    if (share !== undefined) drawSealRim(ctx, centre(i % COLS), centre(Math.floor(i / COLS)), share);
   }
   if (d.shield === true) drawBubbleRim(ctx, e, d);
   barSpots.set(e.id, { ...barAt(e), e });
