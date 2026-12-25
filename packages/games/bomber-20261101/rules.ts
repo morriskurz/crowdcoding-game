@@ -1,8 +1,8 @@
 // Agent-editable rules. Pure functions only. See guard script for banned APIs.
 // Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
-// A dropped bomb lies still on the tile where it was placed and blasts exactly 3 s later (a Heavy bomb later, see below),
-// whenever in the round and whoever dropped it, unless its owner or another blast sets it off before that: a cross that stops at pillars and breaks the first brick it meets. Nothing
-// moves it; the only bomb that moves is the hot potato (see below). It blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
+// A dropped bomb lies on the tile where it was placed and blasts exactly 3 s later (a Heavy bomb later, see below),
+// whenever in the round and whoever dropped it, unless its owner or another blast sets it off before that: a cross that stops at pillars and breaks the first brick it meets. No
+// player moves it; only a conveyor tile carries it a cell on, and only a hot potato can be shoved (see below). It blocks everybody like a wall; only a player standing on it when it drops, or when a conveyor tile slides it under them, can walk off, and not back on.
 // Heavy bomb: whoever keeps the button held after a drop and stands still on that bomb for 1 s makes it heavy: 2 cells more
 // reach, and it blasts 5 s after that moment instead. Letting go, any movement input, a shove or a knockout ends the
 // charge until a new press drops a bomb, and the bomb stays a normal one on its own fuse. In all else a heavy bomb counts
@@ -106,8 +106,14 @@
 // ahead without a speed boost. Walking off sideways is not disturbed. Walls, pillars, bricks, bombs and the sea stop the ride at the
 // middle of the tile, craters do not. Being carried shortens no recharge, walking against the arrow only by the way really
 // made, and nobody turns by it. The tile and the cell its arrow points to start without a brick, and no crater opens in
-// either; no spawn or speed pickup lands on the tile, but bombs do. A Heavy bomb cannot be charged there: its owner is
-// carried off it.
+// either; no spawn or speed pickup lands on the tile, but bombs do. From the cell an arrow points to, 4 more can be reached at the
+// start: bricks that shut it in make way.
+// A bomb on a conveyor tile, whatever its type, rides just as fast to the middle of the next cell and stays there. Its cell, the one it
+// blocks, blasts from and is set off on, changes when its middle crosses over; fuse, reach and owner stay the same. It waits
+// at the middle of the tile while the next cell is no place for a bomb (a wall, pillar, brick, crater, warp tile or water, the tile about
+// to fall in, the swap token's cell or another bomb's), and turns back to it when that happens on the way. Players do not stop
+// it: it slides under them. Whoever was on the tile with it rides along; whoever comes after it is held at the middle of the tile
+// while it lies ahead. Into a fire it slides, and goes off there on the next tick. The ride ends the charge of a Heavy bomb.
 // Bots walk around them, and get off sideways or ride along when they are on one.
 //
 // Longer blasts: 110 s into a round, and again every 20 s, every normal bomb reaches a cell further, the hot potato too. Bombs already
@@ -260,8 +266,9 @@ export interface BombData {
   fuseMax: number;
   range: number;
   type: string;
-  cx: number; // the cell it lies on
+  cx: number; // the cell it lies on, always the one x and y are in: what it blocks, blasts from and is set off on. x and y are off its middle only on a conveyor ride
   cy: number;
+  rode?: number; // cell index of the conveyor tile that brought it to its cell: whoever was on that tile with it may follow
   grow?: number; // reactor only: ticks until its range next grows (0 = at its maximum)
   remote?: boolean; // its owner pressed to blow it: it goes off next tick, and their recharge starts TRIGGER_COST_TICKS longer
   shoves?: number; // hot potato only: increments each time a player shoves it (client effect trigger)
@@ -288,7 +295,7 @@ export interface PickupData {
   ttl?: number; // shields only: ticks until it disappears
 }
 
-/** A conveyor tile: its cell and the way it carries players. */
+/** A conveyor tile: its cell and the way it carries players and bombs. */
 export interface Belt {
   i: number; // cell index
   dx: number; // unit grid direction of the arrow (exactly one of dx, dy is not 0)
@@ -485,7 +492,8 @@ export function crossCells(r: RoundData, cx: number, cy: number, range: number):
 /**
  * Ticks until each cell burns, sinks or falls in, as things stand now (0 = burning, Infinity = safe). A bomb in reach of an
  * earlier one goes off along with it; that is the only way the reactor does, and only by a blast that counts for somebody,
- * while a spilled bomb waits for its own fuse.
+ * while a spilled bomb waits for its own fuse. A bomb on a conveyor tile counts on both cells, its own and the one it is
+ * carried to, if it can be there by then.
  * `without`: id of a bomb to leave out. `fires`: gets, per cell, the tick every single blast there starts at (below 0: burning).
  */
 function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Float64Array {
@@ -496,23 +504,36 @@ function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Fl
     if (b.data.owner) credited[i] = 0;
     fires?.[i].push(b.data.ticksLeft - config.blastTicks);
   }
-  const left = bodies<BombData>(w, "bomb").filter((b) => b.id !== without).map((b) => b.data);
-  const due = (b: BombData) => {
-    if (b.type === SPILL_BOMB) return b.fuse;
-    if (b.type === REACTOR_BOMB) return credited[idx(b.cx, b.cy)];
-    return Math.min(b.fuse, times[idx(b.cx, b.cy)]);
+  const left = bodies<BombData>(w, "bomb").filter((b) => b.id !== without).map((e) => ({ b: e.data, i: idx(e.data.cx, e.data.cy), ride: rideOf(w, r, e) }));
+  type Lying = (typeof left)[number];
+  const gone = new Map<number, number>(); // cells of the bombs dealt with, and when those go off
+  /** The first tick whose blasts find it on the cell it is carried to (Infinity = never). */
+  const there = ({ ride }: Lying) => (!ride || left.some((o) => o.i === ride.to) ? Infinity : (gone.get(ride.to) ?? 0) + ride.ticks + 1);
+  const due = (o: Lying) => {
+    if (o.b.type === SPILL_BOMB) return o.b.fuse;
+    if (o.b.type === REACTOR_BOMB) return credited[o.i];
+    return Math.min(o.b.fuse, times[o.i], o.ride ? Math.max(times[o.ride.to], there(o)) : Infinity);
   };
   while (left.length) {
     let k = 0;
     for (let i = 1; i < left.length; i++) if (due(left[i]) < due(left[k])) k = i;
-    const [b] = left.splice(k, 1);
-    const at = due(b);
+    const o = left[k], { b, ride } = o;
+    const at = due(o);
     if (at === Infinity) break; // only an untouched reactor is left
-    const counts = b.rootOwner !== "" || credited[idx(b.cx, b.cy)] <= at; // by itself, or for whoever sets it off
-    for (const i of crossCells(r, b.cx, b.cy, b.range)) {
-      times[i] = Math.min(times[i], at);
-      if (counts) credited[i] = Math.min(credited[i], at);
-      fires?.[i].push(at);
+    left.splice(k, 1);
+    gone.set(o.i, at);
+    const from = [o.i];
+    if (ride && there(o) <= b.fuse) from.push(ride.to);
+    for (const c of from) {
+      // It may ride out of the fire that would set it off here, or miss the one over there: then it burns down after all.
+      const ticks = ride && at < b.fuse ? [at, b.fuse] : [at];
+      if (c !== o.i && at < there(o)) ticks.shift(); // it is not there yet
+      const counts = b.rootOwner !== "" || from.some((i) => credited[i] <= at); // by itself, or for whoever sets it off
+      for (const i of crossCells(r, c % COLS, Math.floor(c / COLS), b.range)) {
+        times[i] = Math.min(times[i], ticks[0]);
+        if (counts) credited[i] = Math.min(credited[i], ticks[0]);
+        fires?.[i].push(...ticks);
+      }
     }
   }
   const ring = warnedRing(r); // last: the sea takes bombs without setting them off
@@ -850,7 +871,10 @@ function slide(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<Pla
   const cx = cellOf(p.x), cy = cellOf(p.y);
   const tx = horizontal ? cx + s : cx;
   const ty = horizontal ? cy : cy + s;
-  const open = flat(tileAt(r, tx, ty)) && !bombs.has(idx(tx, ty));
+  const ahead = bombs.get(idx(tx, ty));
+  // A bomb closes a cell, but not to a player on their way there who was on the conveyor tile with it when it rode off: whoever came later is not past the middle.
+  const along = ahead?.data.rode === idx(cx, cy) && (horizontal ? p.x - centre(cx) : p.y - centre(cy)) * s > 0;
+  const open = flat(tileAt(r, tx, ty)) && (!ahead || along);
   let used = 0;
   // Corner assist: line up with the row / column first, but only toward an open cell.
   const perp = horizontal ? p.y - centre(cy) : p.x - centre(cx);
@@ -955,7 +979,7 @@ function triggerBomb(b: BombData, p: Entity<PlayerData>): void {
 
 /** One more tick of a running charge; at heavyChargeTicks the bomb under the player becomes heavy. `holds`: button held, no movement input. */
 function tickCharge(bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>, holds: boolean): void {
-  const b = bombs.get(idx(cellOf(p.x), cellOf(p.y)))?.data; // nobody else's bomb can lie there but a ghost's or a hot potato
+  const b = bombs.get(idx(cellOf(p.x), cellOf(p.y)))?.data; // somebody else's may lie there, too: a ghost's, a hot potato or one that slid under them
   if (!holds || !b || b.owner !== p.id) {
     p.data.charge = 0; // for good: the button is still down or already up, so only a new press starts another
     return;
@@ -1320,6 +1344,7 @@ function potatoShoves(w: World, r: RoundData, bombs: Map<number, Entity<BombData
     b.data.cy += pick.dy * pick.cells;
     b.x = centre(b.data.cx);
     b.y = centre(b.data.cy);
+    delete b.data.rode;
     b.data.rootOwner = pick.by.id;
     b.data.shoves = (b.data.shoves ?? 0) + 1;
     bombs.set(idx(b.data.cx, b.data.cy), b);
@@ -1576,7 +1601,7 @@ function moveWarps(w: World, r: RoundData): void {
 // --- conveyor tiles --------------------------------------------------------------------------------------
 
 const BELT_SPEED = C / config.conveyorTileTicks; // px per tick
-const BELT_ROOM = 4; // so many cells, or more, can be reached from the cell a conveyor tile carries to, while there are such places
+const BELT_ROOM = 4; // so many cells, or more, can be reached from the cell a conveyor tile carries to, bricks make way for that where they must
 
 /** Walking from cell `from` to the next cell `to` goes against the arrow of a conveyor tile on `from`. */
 const upBelt = (r: RoundData, from: number, to: number): boolean => {
@@ -1584,8 +1609,8 @@ const upBelt = (r: RoundData, from: number, to: number): boolean => {
   return b !== undefined && from - to === beltExit(b) - b.i;
 };
 
-/** How many cells, counted up to BELT_ROOM, a player carried along `b` can walk to from its exit, neither back over `b` nor against another of `belts`, nor through the reactor. */
-function beltRoom(r: RoundData, belts: readonly Belt[], b: Belt): number {
+/** The cell `b` carries to and, up to BELT_ROOM of them, those a player can walk to from there, neither back over `b` nor against another of `belts`, nor through the reactor. */
+function beltReach(r: RoundData, belts: readonly Belt[], b: Belt): number[] {
   const seen = [beltExit(b)]; // grows while the search runs
   for (const c of seen) {
     for (const [dx, dy] of DIRS) {
@@ -1593,10 +1618,31 @@ function beltRoom(r: RoundData, belts: readonly Belt[], b: Belt): number {
       if (r.tiles[i] !== "." || i === b.i || i === idx(REACTOR_CX, REACTOR_CY) || seen.includes(i)) continue;
       if (belts.some((o) => (o.i === c || o.i === i) && o.dx === -dx && o.dy === -dy)) continue;
       seen.push(i);
-      if (seen.length > BELT_ROOM) return BELT_ROOM;
+      if (seen.length > BELT_ROOM) return seen;
     }
   }
-  return seen.length - 1;
+  return seen;
+}
+
+/** How many cells, up to BELT_ROOM, can be reached from the one `b` carries to. */
+const beltRoom = (r: RoundData, belts: readonly Belt[], b: Belt): number => beltReach(r, belts, b).length - 1;
+
+/** Clears bricks around the cell `b` carries to, each time the one that opens up most, until it has BELT_ROOM. */
+function openExit(r: RoundData, b: Belt): void {
+  for (let room = beltRoom(r, r.belts, b); room < BELT_ROOM;) {
+    const shut = r.tiles;
+    let best = shut;
+    for (const c of beltReach(r, r.belts, b)) for (const [dx, dy] of DIRS) {
+      const i = c + dx + dy * COLS;
+      if (!blockOf(shut[i])) continue;
+      setTile(r, i, ".");
+      const opened = beltRoom(r, r.belts, b);
+      if (opened > room) { room = opened; best = r.tiles; }
+      r.tiles = shut;
+    }
+    if (best === shut) return; // no brick left that would help
+    r.tiles = best;
+  }
 }
 
 /** Two conveyor tiles too close to each other: side by side, one where the other carries to, or both carrying to the same cell. */
@@ -1607,7 +1653,7 @@ function beltsClash(a: Belt, b: Belt): boolean {
 
 /**
  * Lays the conveyor tiles of a new round, after its warp tiles: conveyorCore on the core, which never sinks, along with
- * the cells they carry to, and the others outside it. Bricks on them and on those cells make way.
+ * the cells they carry to, and the others outside it. Bricks on them and on those cells make way, and more of them where a tile would carry into a small dead end.
  */
 function startBelts(w: World, r: RoundData): void {
   r.belts = [];
@@ -1641,6 +1687,46 @@ function startBelts(w: World, r: RoundData): void {
     if (!next) return; // never on this arena: there are far more places than tiles
     r.belts.push(next);
     for (const i of [next.i, beltExit(next)]) if (blockOf(r.tiles[i])) setTile(r, i, ".");
+    for (const b of r.belts) openExit(r, b);
+  }
+}
+
+/** Cell i takes a bomb that slides there: where one may be dropped, but for the tile about to fall in and the swap token's cell. Other bombs are up to the caller. */
+const slidable = (w: World, r: RoundData, i: number): boolean =>
+  landable(r, i % COLS, Math.floor(i / COLS)) && i !== r.crater && i !== tokenCell(w);
+
+/**
+ * Where the conveyor tile under a bomb carries it, and after how many ticks its middle is over there; undefined without a
+ * tile, or while that cell is no place for a bomb. Another bomb there does not count: it goes off some time.
+ */
+export function rideOf(w: World, r: RoundData, b: Entity<BombData>): { to: number; ticks: number } | undefined {
+  const { cx, cy, type } = b.data;
+  const belt = type === REACTOR_BOMB ? undefined : beltAt(r, idx(cx, cy));
+  if (!belt || !slidable(w, r, beltExit(belt))) return undefined;
+  const past = (b.x - centre(cx)) * belt.dx + (b.y - centre(cy)) * belt.dy;
+  return { to: beltExit(belt), ticks: Math.ceil((C / 2 - (Math.abs(past) < C / 2 ? past : 0)) / BELT_SPEED) }; // x and y elsewhere: a bot thinks a shove through (botPotato)
+}
+
+/**
+ * Moves every bomb on a conveyor tile, or not yet at the middle of the cell it was carried to. Call it once per tick, after all
+ * players: whoever rides along with a bomb is on the next cell before it closes that. In the order of `bodies`, so of
+ * two that want onto the same cell always the same one gets it.
+ */
+function carryBombs(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>): void {
+  for (const b of bodies<BombData>(w, "bomb")) {
+    const { cx, cy } = b.data;
+    const i = idx(cx, cy);
+    const ride = rideOf(w, r, b);
+    const to = ride && !bombs.has(ride.to) ? ride.to : i; // on to the next cell, or else to the middle of its own
+    const near = (v: number, goal: number) => (Math.abs(goal - v) <= BELT_SPEED ? goal : v + Math.sign(goal - v) * BELT_SPEED);
+    b.x = near(b.x, centre(to % COLS));
+    b.y = near(b.y, centre(Math.floor(to / COLS)));
+    if (to === i || idx(cellOf(b.x), cellOf(b.y)) !== to) continue;
+    bombs.delete(i);
+    bombs.set(to, b);
+    b.data.cx = to % COLS;
+    b.data.cy = Math.floor(to / COLS);
+    b.data.rode = i;
   }
 }
 
@@ -2742,6 +2828,7 @@ export const rules: GameRules = {
         despawn(w, k.id);
       }
     }
+    carryBombs(w, r, bombs); // after all players, see there, and before the sea and craters take what lies on their cells
     tickSwap(w, r); // after all moves, before sea, craters and blasts take anybody
     moveWarps(w, r); // before tickSink: the pair never goes down
     tickSink(w, r); // after the moves: a player who reached the next ring this tick is safe

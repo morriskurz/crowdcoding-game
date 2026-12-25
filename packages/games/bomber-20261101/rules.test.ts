@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, leavePlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
-  rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
+  rules, blastCells, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
   REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, POTATO_BOMB, SHOVE_TICKS, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, warpTwin, blastGrowthAt, beltAt, beltExit,
   type Belt, type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
@@ -4494,6 +4494,28 @@ describe("conveyor tiles", () => {
     }
   });
 
+  it("at the start of every round 4 more cells can be reached from where any of them carries to, against no arrow and not through the reactor", () => {
+    const wrong: unknown[] = [];
+    for (let seed = 1; seed <= 1000; seed++) {
+      const w = createWorld(seed);
+      rules.init!(w);
+      for (const round of [1, 2]) {
+        const r = rd(w);
+        const against = (from: number, to: number) => r.belts.some((o) => (o.i === from || o.i === to) && from - to === beltExit(o) - o.i);
+        for (const b of r.belts) {
+          const seen = [beltExit(b)];
+          for (const c of seen) for (const [dx, dy] of DIRS) {
+            const i = c + dx + dy * config.cols;
+            if (r.tiles[i] === "." && i !== b.i && i !== idx(REACTOR_CX, REACTOR_CY) && !against(c, i) && !seen.includes(i)) seen.push(i);
+          }
+          if (seen.length < 5) wrong.push({ seed, round, b, cells: seen.length });
+        }
+        nextRound(w);
+      }
+    }
+    expect(wrong).toEqual([]);
+  }, 20000);
+
   it("other cells and arrows every round and for every seed; the same for the same seed", () => {
     const layout = (seed: number, rounds = 1) => {
       const w = createWorld(seed);
@@ -4642,11 +4664,294 @@ describe("conveyor tiles", () => {
     expect(pl(warps, "a").data.warp).toBeGreaterThan(0);
   });
 
-  it("a bomb can be dropped on one, but not charged there: its owner is carried off", () => {
+  it("a bomb can be dropped on one, but not charged there: the ride ends that, for its owner goes along with it", () => {
     const w = field(5, 5, 1, 0);
     tick(w, { a: bomb }, RIDE + config.heavyChargeTicks);
-    expect(bombs(w).map((b) => [b.data.type, b.data.cx, b.data.cy])).toEqual([["normal", 5, 5]]);
+    expect(bombs(w).map((b) => [b.data.type, b.data.cx, b.data.cy])).toEqual([["normal", 6, 5]]);
     expect([at(w), pl(w, "a").data.charge]).toEqual([mid(6, 5), 0]);
+  });
+
+  describe("carry bombs", () => {
+    /** Puts a bomb on the middle of a cell, with a fuse that outlasts the test unless told otherwise. */
+    const place = (w: World, cx: number, cy: number, data: Partial<BombData> = {}) => {
+      const b = lay(w, cx, cy);
+      Object.assign(b.data, data);
+      return b;
+    };
+    const lies = (b: Entity<BombData>) => [b.data.cx, b.data.cy, b.x, b.y];
+    const resting = (cx: number, cy: number) => [cx, cy, ...mid(cx, cy)];
+    const far: Record<string, [number, number]> = { a: [13, 11] };
+
+    it("from middle to middle in 8 ticks, all four ways, a step every tick, in the cell their middle is in, and no further", () => {
+      for (const [dx, dy] of DIRS) {
+        const w = field(5, 5, dx, dy, far);
+        const b = place(w, 5, 5);
+        for (let t = 1; t < RIDE; t++) {
+          tick(w);
+          expect(b.x).toBeCloseTo(centre(5) + dx * t * PER_TICK, 6);
+          expect(b.y).toBeCloseTo(centre(5) + dy * t * PER_TICK, 6);
+          const over = t * PER_TICK > config.cell / 2;
+          expect([b.data.cx, b.data.cy]).toEqual(over ? [5 + dx, 5 + dy] : [5, 5]);
+          expect([cellOf(b.x), cellOf(b.y)]).toEqual([b.data.cx, b.data.cy]);
+        }
+        for (let t = 0; t < 5; t++) {
+          tick(w);
+          expect(lies(b)).toEqual(resting(5 + dx, 5 + dy));
+        }
+      }
+    });
+
+    it("of every type, with fuse, range and owner unchanged, and they blast from the cell they were carried to", () => {
+      for (const type of ["normal", HEAVY_BOMB, REVENGE_BOMB, SPILL_BOMB, POTATO_BOMB]) {
+        const range = type === REVENGE_BOMB ? 0 : 3;
+        const owner = type === POTATO_BOMB ? "" : "a", fuse = 20;
+        const w = field(5, 5, 1, 0, far);
+        const b = place(w, 5, 5, { type, owner, rootOwner: "a", fuse, fuseMax: 50, range });
+        for (let t = 1; t < fuse; t++) {
+          tick(w);
+          expect({ ...b.data }).toMatchObject({ type, owner, rootOwner: "a", fuse: fuse - t, fuseMax: 50, range });
+        }
+        expect({ type, at: lies(b) }).toEqual({ type, at: resting(6, 5) });
+        expect(blasts(w)).toEqual([]);
+        tick(w);
+        expect(blasts(w).map((e) => [type, e.data.owner, e.data.cx, e.data.cy, e.x, e.y, e.data.right])).toEqual([[type, "a", ...resting(6, 5), range]]);
+      }
+    });
+
+    it("a blast on the way is centred on the cell the bomb's middle is in", () => {
+      for (const [fuse, cx] of [[4, 5], [5, 6]]) { // over the edge with the 4th step; the last tick of a fuse has none
+        const w = field(5, 5, 1, 0, far);
+        place(w, 5, 5, { fuse });
+        tick(w, {}, fuse);
+        expect(blasts(w).map((e) => [e.data.cx, e.data.cy, e.x, e.y])).toEqual([resting(cx, 5)]);
+      }
+    });
+
+    it("a dropped one goes alongside its owner, wherever on the tile they pressed, and lets them walk off", () => {
+      for (const [dx, dy] of DIRS) for (const off of [-19, -10, 0, 10, 14]) {
+        const w = field(5, 5, dx, dy);
+        const a = pl(w, "a");
+        a.x += off * dx;
+        a.y += off * dy;
+        tick(w, { a: bomb });
+        const [b] = bombs(w);
+        const along = (e: { x: number; y: number }) => (e.x - centre(5)) * dx + (e.y - centre(5)) * dy;
+        const lead = along(a) - along(b);
+        for (let t = 2; t <= 14; t++) {
+          const was = along(a);
+          tick(w);
+          expect(along(a)).toBeCloseTo(Math.min(config.cell, was + PER_TICK), 6); // neither held up nor pushed back
+          if (along(b) < config.cell && along(a) < config.cell) expect(along(a) - along(b)).toBeCloseTo(lead, 6);
+        }
+        expect({ dx, dy, off, a: at(w), b: lies(b) }).toEqual({ dx, dy, off, a: mid(5 + dx, 5 + dy), b: resting(5 + dx, 5 + dy) });
+        tick(w, { a: go(dx, dy) }, 8);
+        expect(at(w)).toEqual(mid(5 + 2 * dx, 5 + 2 * dy));
+        tick(w, { a: go(-dx, -dy) }, 8);
+        expect(at(w)).toEqual(mid(5 + 2 * dx, 5 + 2 * dy)); // not back on
+      }
+    });
+
+    it("whoever comes onto the tile after a bomb waits at its middle, and follows once the bomb is gone", () => {
+      const w = field(5, 5, 1, 0, { a: [4, 5] });
+      const b = place(w, 5, 5);
+      tick(w, { a: right }, 20);
+      expect([at(w), lies(b)]).toEqual([mid(5, 5), resting(6, 5)]);
+      tick(w, {}, 5);
+      expect(at(w)).toEqual(mid(5, 5));
+      delete w.entities[b.id];
+      tick(w, {}, RIDE);
+      expect(at(w)).toEqual(mid(6, 5));
+    });
+
+    it("wait at the middle of the tile while the next cell takes no bomb, and go on when it does", () => {
+      const other = (w: World) => bombs(w).find((b) => b.data.cx === 6)!;
+      const ways: Record<string, [(w: World) => void, (w: World) => void]> = {
+        brick: [(w) => setTile(w, 6, 5, "b"), (w) => setTile(w, 6, 5, ".")],
+        wall: [(w) => setTile(w, 6, 5, "#"), (w) => setTile(w, 6, 5, ".")],
+        pillar: [(w) => { setTile(w, 6, 5, PILLAR); rd(w).pillars = [{ i: idx(6, 5), left: 1000 }]; }, (w) => { setTile(w, 6, 5, "."); }],
+        water: [(w) => setTile(w, 6, 5, WATER), (w) => setTile(w, 6, 5, ".")],
+        crater: [(w) => setTile(w, 6, 5, CRATER), (w) => setTile(w, 6, 5, ".")],
+        cracking: [(w) => { rd(w).crater = idx(6, 5); }, (w) => { rd(w).crater = -1; }],
+        warp: [(w) => { rd(w).warps = [idx(6, 5), idx(8, 7)]; }, (w) => { rd(w).warps = []; }],
+        bomb: [(w) => { lay(w, 6, 5); }, (w) => { delete w.entities[other(w).id]; }],
+      };
+      for (const [name, [close, open]] of Object.entries(ways)) {
+        const w = field(5, 5, 1, 0, far);
+        const b = place(w, 5, 5);
+        close(w);
+        for (let t = 0; t < 12; t++) {
+          tick(w);
+          expect({ name, at: lies(b) }).toEqual({ name, at: resting(5, 5) });
+        }
+        open(w);
+        tick(w, {}, 3); // 16 px on the way when it closes again: back, never further
+        expect(b.x).toBeCloseTo(centre(5) + 3 * PER_TICK, 6);
+        close(w);
+        for (let t = 0; t < 6; t++) {
+          const was = b.x;
+          tick(w);
+          expect(b.x).toBeLessThanOrEqual(was);
+        }
+        expect({ name, at: lies(b) }).toEqual({ name, at: resting(5, 5) });
+        open(w);
+        tick(w, {}, RIDE);
+        expect({ name, at: lies(b) }).toEqual({ name, at: resting(6, 5) });
+      }
+    });
+
+    it("not onto the swap token's cell", () => {
+      const w = field(6, 6, 1, 0, far);
+      delete w.entities[REACTOR_ID];
+      rd(w).swapIn = 1;
+      tick(w);
+      expect(get(w, SWAP_ID)).toBeDefined();
+      const b = place(w, 6, 6);
+      tick(w, {}, 12);
+      expect(lies(b)).toEqual(resting(6, 6));
+      delete w.entities[SWAP_ID];
+      rd(w).reactorIn = 1000;
+      tick(w, {}, RIDE);
+      expect(lies(b)).toEqual(resting(7, 6));
+    });
+
+    it("under a player standing there, who can then walk off any way, but not back on", () => {
+      for (const [dx, dy] of DIRS) {
+        const w = field(4, 5, 1, 0, { v: [5, 5] });
+        const b = place(w, 4, 5);
+        for (let t = 0; t < RIDE; t++) {
+          tick(w);
+          expect(at(w, "v")).toEqual(mid(5, 5));
+        }
+        expect(lies(b)).toEqual(resting(5, 5));
+        tick(w, { v: go(dx, dy) }, 8);
+        const off = at(w, "v");
+        if (dx !== -1) expect(off).toEqual(mid(5 + dx, 5 + dy)); // (the way back over the tile is against its arrow)
+        tick(w, { v: go(-dx, -dy) }, 8);
+        if (dx !== -1) expect(at(w, "v")).toEqual(off);
+      }
+    });
+
+    it("into a fire, where they go off on the next tick, for whoever's blast it is", () => {
+      const w = field(5, 5, 1, 0, { ...far, v: [11, 11] });
+      const b = place(w, 5, 5, { owner: "a", rootOwner: "a" });
+      tick(w, {}, 3);
+      spawn<BlastData>(w, { kind: "blast", x: centre(6), y: centre(5), r: 1, data: { owner: "v", ticksLeft: 5, cx: 6, cy: 5, up: 0, down: 0, left: 0, right: 0 } });
+      tick(w);
+      expect([b.data.cx, w.entities[b.id] !== undefined]).toEqual([6, true]);
+      tick(w);
+      expect(w.entities[b.id]).toBeUndefined();
+      expect(blasts(w).map((e) => [e.data.owner, e.data.cx, e.data.right])).toEqual([["v", 6, 0], ["v", 6, 2]]);
+    });
+
+    it("block and are set off where they lie now: the tile is free again, the next cell closed", () => {
+      const w = field(5, 5, 1, 0, { a: [6, 4], v: [5, 4] });
+      place(w, 5, 5);
+      tick(w, {}, RIDE);
+      tick(w, { a: go(0, 1), v: go(0, 1) }, 4);
+      expect([at(w), at(w, "v")]).toEqual([mid(6, 4), [centre(5), centre(4) + 4 * config.moveSpeed]]);
+    });
+
+    it("a remote trigger blows one where it has got to", () => {
+      const w = field(5, 5, 1, 0);
+      tick(w, { a: bomb });
+      put(w, "a", 11, 9);
+      tick(w, {}, 6);
+      tick(w, { a: bomb });
+      tick(w);
+      expect(blasts(w).map((e) => [e.data.cx, e.data.cy, e.data.remote])).toEqual([[6, 5, "a"]]);
+    });
+
+    it("a hot potato can be shoved off a tile, also on its way, and onto one, which carries it on", () => {
+      const off = field(5, 5, 1, 0, { a: [5, 4] });
+      const b = place(off, 5, 5, { type: POTATO_BOMB, owner: "", rootOwner: "" });
+      tick(off, {}, 2);
+      pl(off, "a").data.fy = 1;
+      tick(off, { a: bomb });
+      expect([lies(b), b.data.rootOwner]).toEqual([resting(5, 8), "a"]);
+
+      const on = field(5, 5, 0, 1, { a: [1, 5] });
+      const c = place(on, 2, 5, { type: POTATO_BOMB, owner: "", rootOwner: "" });
+      pl(on, "a").data.fx = 1;
+      pl(on, "a").data.fy = 0;
+      tick(on, { a: bomb });
+      expect([c.data.cx, c.data.cy, c.x]).toEqual([5, 5, centre(5)]);
+      expect(c.y).toBeCloseTo(centre(5) + PER_TICK, 6); // from the middle on, in this very tick
+      tick(on, {}, RIDE - 1);
+      expect(lies(c)).toEqual(resting(5, 6));
+      tick(on, {}, 3);
+      expect(lies(c)).toEqual(resting(5, 6));
+    });
+
+    it("go down with the ring they are on when it sinks; one on the way that has reached the next ring stays", () => {
+      for (const [ticks, left] of [[3, 0], [4, 1]]) {
+        const w = field(1, 5, 1, 0, far); // from ring 1 to ring 2
+        const b = place(w, 1, 5);
+        rd(w).sinkIn = ticks;
+        tick(w, {}, ticks);
+        expect(rd(w).sunk).toBe(1);
+        expect(bombs(w).length).toBe(left);
+        if (left) {
+          tick(w, {}, RIDE);
+          expect(lies(b)).toEqual(resting(2, 5));
+        }
+      }
+    });
+
+    it("not in the results", () => {
+      const w = field(5, 5, 1, 0, far);
+      const b = place(w, 5, 5);
+      Object.assign(rd(w), { phase: "results", ticksLeft: 40 });
+      tick(w, {}, 10);
+      expect(lies(b)).toEqual(resting(5, 5));
+    });
+
+    it("the danger covers the crosses of both cells, if the bomb can get over there by then", () => {
+      const from = idx(5, 5), to = idx(5, 6);
+      const danger = (fuse: number, prepare: (w: World) => void = () => {}) => {
+        const w = field(5, 5, 0, 1, far);
+        const b = place(w, 5, 5, { fuse });
+        prepare(w);
+        const r = rd(w), cells = dangerCells(w, r);
+        const [here, there] = [from, to].map((i) => crossCells(r, ...xy(i), b.data.range));
+        return { both: [...here, ...there].every((i) => cells.has(i)), here: here.every((i) => cells.has(i)) && cells.size === new Set(here).size };
+      };
+      expect(danger(40)).toEqual({ both: true, here: false });
+      expect(danger(5)).toEqual({ both: true, here: false }); // it blasts over there: see above
+      expect(danger(4)).toEqual({ both: false, here: true });
+      expect(danger(40, (w) => setTile(w, 5, 6, "b"))).toMatchObject({ here: true });
+      expect(danger(40, (w) => setTile(w, 5, 6, CRATER))).toEqual({ both: false, here: true });
+    });
+
+    it("and every blast of a whole bot round burns only cells that were in danger the tick before", () => {
+      const wrong: unknown[] = [];
+      let rides = 0;
+      for (const seed of [1, 2, 3, 4]) {
+        const w = createWorld(seed);
+        rules.init!(w);
+        const ids = Array.from({ length: 10 }, (_, i) => `bot:${i + 1}`);
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        while (rd(w).phase === "play") {
+          // A bomb for every free conveyor tile now and then, for bots drop none there.
+          if (w.tick % 60 === 0) for (const { i } of rd(w).belts) {
+            const [cx, cy] = xy(i);
+            if (!bodies<BombData>(w, "bomb").some((b) => b.data.cx === cx && b.data.cy === cy)) place(w, cx, cy, { fuse: 1 + (w.tick / 60) % 45, range: 3 });
+          }
+          const danger = dangerCells(w, rd(w)), before = new Set(blasts(w).map((e) => e.id));
+          const known = new Set(bodies(w, "bomb").map((e) => e.id));
+          runTick(w, rules, Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)])));
+          for (const b of bodies<BombData>(w, "bomb")) {
+            if (cellOf(b.x) !== b.data.cx || cellOf(b.y) !== b.data.cy) wrong.push([seed, w.tick, "cell"]);
+            if (known.has(b.id) && b.data.rode !== undefined) rides++;
+          }
+          const lying = bodies<BombData>(w, "bomb").map((b) => idx(b.data.cx, b.data.cy));
+          if (new Set(lying).size !== lying.length) wrong.push([seed, w.tick, "two on a cell"]);
+          const fresh = !known.has(REACTOR_ID); // one that appears in a fire goes off in that same tick
+          for (const e of blasts(w)) if (!before.has(e.id) && !(fresh && e.data.cx === REACTOR_CX && e.data.cy === REACTOR_CY) && blastCells(e.data).some((i) => !danger.has(i))) wrong.push([seed, w.tick, e.data]);
+        }
+      }
+      expect(wrong).toEqual([]);
+      expect(rides).toBeGreaterThan(1000);
+    }, 20000);
   });
 
   it("go down with their ring; those on the core stay for the round", () => {
