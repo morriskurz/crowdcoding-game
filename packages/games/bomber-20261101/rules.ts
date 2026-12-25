@@ -25,7 +25,10 @@
 // Pushing against a wall, being shoved and drifting as a ghost do not count, and nothing is saved up while the slot is full.
 // The island shrinks: its edge collapses in one go. 60 s into the round the outermost ring of land (with the border wall)
 // sinks into the sea, the next two follow 4 s apart, and the 7 x 5 core stays for the rest of the round. A falling ring
-// drowns everyone on it, protected or not; for the last 3 s before that it is a warning. From the first warning until the
+// drowns everyone on it, protected or not: a knockout for the last rival who hit them this round, however long ago, and
+// for nobody without one. A hit is a blast that knocks them out or breaks their shield, or a shockwave that moves them; it
+// counts for whoever started the chain reaction, own blasts never do, and a rival who has left the game gets nothing.
+// For the last 3 s before a ring falls it is a warning. From the first warning until the
 // last ring is gone, players and speed pickups are placed on the core, and further out only while it has no free floor.
 // Bots set off for the core some seconds before that, and bomb their way in where bricks are in it.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
@@ -97,7 +100,7 @@ export interface PlayerData {
   pend: number; // the pot: pending knockouts, not in ko and score yet; lost on this player's own knockout
   pendIn: number; // ticks alive left until the pot is banked (0 = nothing pending)
   gain: number; // knockouts credited during the current tick, inherited ones included, on their way into the pot; always 0 between ticks
-  kos: number; // how many knockouts those are, without inherited pots: each pays a refund of recharge time; always 0 between ticks
+  kos: number; // how many knockouts those are, without inherited pots: each pays a refund of recharge time and a cell of range; always 0 between ticks
   deaths: number; // times knocked out this round
   dead: boolean; // ghost waiting to respawn
   respawn: number; // ticks until respawn while dead
@@ -113,7 +116,8 @@ export interface PlayerData {
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (dropping a bomb and blowing it both need a fresh press)
   charge: number; // ticks the button has been held for a Heavy bomb, the tick of the drop included (0 = not charging)
-  killer: string; // who knocked this player out last ("" = nobody / self)
+  killer: string; // who was credited with this player's last knockout, on a falling ring the rival in hitBy ("" = nobody / self)
+  hitBy: string; // id of the last rival whose blast hit this player this round: knocked them out, broke their shield or shoved them ("" = nobody yet)
   home: number; // cell index of the last (re)spawn
   born: number; // tick of the last (re)spawn
   lead: boolean; // has the most banked knockouts of the round (at most one player); kept through an own knockout
@@ -615,6 +619,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     fillSlot(d);
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
+    d.hitBy = "";
     d.lead = false;
     d.boost = 0;
     d.shield = false;
@@ -912,13 +917,17 @@ function bankPot(d: PlayerData): void {
 }
 
 /**
- * Moves the knockouts credited this tick into their scorers' pots, pays the refunds for them and runs the clocks of the living. Call it after every
+ * Moves the knockouts credited this tick into their scorers' pots, pays the refunds and the blast range for them and runs the clocks of the living. Call it after every
  * knockout of the tick: whoever is knocked out in the tick their clock would run out has lost the pot already, and a
  * knockout scored in that tick restarts the clock.
  */
 function settlePots(w: World): void {
   for (const { data: d } of bodies<PlayerData>(w, "player")) {
-    if (d.kos > 0) refundKnockouts(d); // first: it looks at the pot from before this tick
+    // Knockout streak. Also for a ghost, whose bomb outlived them or who went down in this same tick: it starts their next streak.
+    const cells = Math.max(0, Math.min(d.kos, config.koRangeMax - d.range));
+    d.range += cells;
+    d.koRange += cells;
+    if (d.kos > 0) refundKnockouts(d); // before the pot grows: it looks at the pot from before this tick
     if (d.gain > 0) {
       d.pend += d.gain;
       d.gain = 0;
@@ -945,6 +954,11 @@ interface Shockwave {
   owner: string; // the bomb's root owner
 }
 
+/** Remembers whose blast hit a player last; their own blasts and ownerless ones do not count. */
+function noteHit(p: Entity<PlayerData>, owner: string): void {
+  if (owner && owner !== p.id) p.data.hitBy = owner;
+}
+
 /** Shoves every living player hit by a shockwave, at most once per tick (the first wave that can move them). */
 function shovePlayers(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, waves: Shockwave[]): void {
   if (!waves.length) return;
@@ -952,7 +966,10 @@ function shovePlayers(w: World, r: RoundData, bombs: Map<number, Entity<BombData
     if (p.data.dead) continue;
     const cx = cellOf(p.x), cy = cellOf(p.y);
     if (p.data.protect <= 0 && blastAt(w, cx, cy)) continue; // burns where they stand
-    for (const s of waves) if (s.cx === cx && s.cy === cy && shove(w, r, bombs, p, s)) break;
+    for (const s of waves) if (s.cx === cx && s.cy === cy && shove(w, r, bombs, p, s)) {
+      noteHit(p, s.owner);
+      break;
+    }
   }
 }
 
@@ -1066,7 +1083,7 @@ function ageBlasts(w: World): void {
 /**
  * Knocks a player out; `killer` scores, unless it is the player's own id. The credit waits in `gain` and `kos` until
  * settlePots, so `pend` is still the pot from before this tick: the order of a tick's knockouts matters neither to the pots
- * nor to the refunds.
+ * nor to the refunds, nor to the blast range, which settlePots adds too.
  */
 function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
   const d = p.data;
@@ -1100,17 +1117,12 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
       k.data.score += config.leaderBountyPoints;
       k.data.bountySeq++;
     }
-    // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
-    if (k.data.range < config.koRangeMax) {
-      k.data.range++;
-      k.data.koRange++;
-    }
   }
 }
 
 // --- sinking rings ---------------------------------------------------------------------------------------
 
-/** Counts down to the next sink; at 0 the outermost ring of land turns to water with everything on it. */
+/** Counts down to the next sink; at 0 the outermost ring of land turns to water with everything on it. Whoever goes down is a knockout for the last rival who hit them, if still in the game. */
 function tickSink(w: World, r: RoundData): void {
   if (r.sunk >= config.sinkMaxRings || --r.sinkIn > 0) return;
   const ring = ++r.sunk;
@@ -1121,7 +1133,8 @@ function tickSink(w: World, r: RoundData): void {
   for (const k of bodies<PickupData>(w, "pickup")) if (ringOf(k.data.cx, k.data.cy) <= ring) despawn(w, k.id);
   for (const p of bodies<PlayerData>(w, "player")) {
     if (p.data.dead || ringOf(cellOf(p.x), cellOf(p.y)) > ring) continue;
-    knockOut(w, r, p, p.id); // nobody scores
+    const rival = get<PlayerData>(w, p.data.hitBy);
+    knockOut(w, r, p, rival?.kind === "player" ? rival.id : p.id); // p.id: nobody scores
     p.data.drowned = true;
   }
 }
@@ -1720,7 +1733,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, kos: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, saved: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, seal: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, kos: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, saved: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", hitBy: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, seal: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1801,6 +1814,7 @@ export const rules: GameRules = {
       if (p.data.dead || p.data.protect > 0) continue;
       const b = blastAt(w, cellOf(p.x), cellOf(p.y));
       if (!b) continue;
+      noteHit(p, b.data.owner);
       if (p.data.shield) {
         p.data.shield = false;
         p.data.shieldSeq++;

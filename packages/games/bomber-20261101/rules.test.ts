@@ -2758,7 +2758,7 @@ describe("sinking rings", () => {
     });
   });
 
-  it("drowns players on the ring, even protected ones, and nobody scores", () => {
+  it("drowns players on the ring, even protected ones, and nobody scores without an earlier hit", () => {
     const w = arena({ a: [1, 1], b: [3, 2], c: [13, 5], d: [7, 7] });
     rd(w).sinkIn = 1;
     pl(w, "c").data.protect = 20;
@@ -2774,6 +2774,186 @@ describe("sinking rings", () => {
       expect([p.data.dead, p.data.drowned]).toEqual([false, false]);
       expect(tileAt(rd(w), cellOf(p.x), cellOf(p.y))).toBe(".");
     }
+  });
+
+  describe("credit the last rival who hit the fallen", () => {
+    const data = (w: World, id: string) => pl(w, id).data;
+    /** a, b and c on the core, v on ring 1, nothing in hand to spill; the players join in this order. */
+    function field(order = "abcv"): World {
+      const HOME: Record<string, [number, number]> = { a: [5, 5], b: [9, 5], c: [5, 7], v: [1, 5] };
+      const w = arena(Object.fromEntries([...order].map((id) => [id, HOME[id]])));
+      noSink(w);
+      noCraters(w);
+      for (const id of order) data(w, id).bombs = 0;
+      return w;
+    }
+    /** One tick in which v burns where they stand in a one-cell blast of `owner`. */
+    function burn(w: World, owner: string): void {
+      const v = pl(w, "v");
+      v.data.protect = 0;
+      const b = spawn<BlastData>(w, { kind: "blast", x: v.x, y: v.y, r: 1, data: { owner, ticksLeft: 2, cx: cellOf(v.x), cy: cellOf(v.y), up: 0, down: 0, left: 0, right: 0 } });
+      tick(w);
+      b.data.ticksLeft = 1; // gone at the start of the next tick
+    }
+    const breakShield = (w: World, owner: string) => { data(w, "v").shield = true; burn(w, owner); expect(data(w, "v")).toMatchObject({ dead: false, shield: false }); };
+    /** v at (8,5) is shoved to (9,5) by a bomb of `owner` at (5,5). */
+    function shoveV(w: World, owner: string, protect = 0): void {
+      for (const id of ["a", "b", "c"]) put(w, id, 9, 9); // out of reach
+      put(w, "v", 8, 5);
+      data(w, "v").protect = protect;
+      spawn<BombData>(w, { kind: "bomb", x: centre(5), y: centre(5), r: 1, data: { owner, rootOwner: owner, fuse: 1, fuseMax: 1, range: 2, type: "normal", cx: 5, cy: 5 } });
+      tick(w);
+    }
+    /** The ring falls with v on it. */
+    function fall(w: World): void {
+      put(w, "v", 1, 5);
+      rd(w).sunk = 0;
+      rd(w).sinkIn = 1;
+      tick(w);
+      expect(data(w, "v")).toMatchObject({ dead: true, drowned: true });
+      expect(spills(w)).toEqual([]);
+    }
+    const spills = (w: World) => bombs(w).filter((b) => b.data.type === SPILL_BOMB);
+    const pots = (w: World) => ["a", "b", "c"].map((id) => get<PlayerData>(w, id)?.data.pend ?? -1);
+
+    it("after a shove, a shove under protection and a broken shield, however long ago", () => {
+      const ways: Record<string, (w: World) => void> = {
+        shove: (w) => { shoveV(w, "a"); expect(pl(w, "v").x).toBe(centre(9)); },
+        protectedShove: (w) => { shoveV(w, "a", 20); expect(pl(w, "v").x).toBe(centre(9)); },
+        shield: (w) => breakShield(w, "a"),
+      };
+      for (const [way, hurt] of Object.entries(ways)) {
+        const w = field();
+        hurt(w);
+        expect({ way, pots: pots(w), hitBy: data(w, "v").hitBy }).toEqual({ way, pots: [0, 0, 0], hitBy: "a" });
+        tick(w, {}, 20 * config.tickHz);
+        Object.assign(data(w, "v"), { pend: 3, pendIn: 50 });
+        fall(w);
+        // Everything a normal knockout pays: 1 + half the pot, rounded up, a cell of range and saved recharge time.
+        expect({ way, pots: pots(w), killer: data(w, "v").killer }).toEqual({ way, pots: [3, 0, 0], killer: "a" });
+        expect(data(w, "a")).toMatchObject({ koRange: 1, range: config.blastRange + 1, kos: 0, gain: 0 });
+      }
+    });
+
+    it("a shockwave that cannot move the player is no hit", () => {
+      const w = field();
+      setTile(w, 9, 5, "#");
+      shoveV(w, "a");
+      expect(pl(w, "v").x).toBe(centre(8));
+      fall(w);
+      expect([pots(w), data(w, "v").killer]).toEqual([[0, 0, 0], ""]);
+    });
+
+    it("after an earlier knockout, by blast or by a shove into the sea, through respawn and one fall after another", () => {
+      const ways: Record<string, (w: World) => void> = {
+        blast: (w) => burn(w, "a"),
+        sea: (w) => { setTile(w, 9, 5, WATER); shoveV(w, "a"); },
+      };
+      for (const [way, knock] of Object.entries(ways)) {
+        const w = field();
+        knock(w);
+        expect({ way, dead: data(w, "v").dead, pots: pots(w) }).toEqual({ way, dead: true, pots: [1, 0, 0] });
+        for (const n of [2, 3]) {
+          tick(w, {}, config.respawnTicks);
+          expect(data(w, "v").dead).toBe(false);
+          fall(w);
+          expect({ way, n, pots: pots(w), killer: data(w, "v").killer }).toEqual({ way, n, pots: [n, 0, 0], killer: "a" });
+          noSink(w);
+        }
+      }
+    });
+
+    it("the last of two rivals gets it, also when both hit in the same tick", () => {
+      const w = field();
+      breakShield(w, "a");
+      breakShield(w, "b");
+      fall(w);
+      expect([pots(w), data(w, "v").killer]).toEqual([[0, 1, 0], "b"]);
+
+      const both = field();
+      data(both, "v").shield = true;
+      spawn<BlastData>(both, { kind: "blast", x: centre(9), y: centre(5), r: 1, data: { owner: "b", ticksLeft: 2, cx: 9, cy: 5, up: 0, down: 0, left: 0, right: 0 } });
+      shoveV(both, "a"); // into b's fire
+      expect(data(both, "v")).toMatchObject({ shield: false, hitBy: "b" });
+    });
+
+    it("own and ownerless blasts neither count nor wipe out a rival's hit; without a hit nobody scores", () => {
+      for (const owner of ["v", ""]) {
+        for (const rival of ["", "a"]) {
+          const w = field();
+          if (rival) breakShield(w, rival);
+          breakShield(w, owner);
+          shoveV(w, owner);
+          fall(w);
+          expect({ owner, rival, pots: pots(w), killer: data(w, "v").killer }).toEqual({ owner, rival, pots: [rival ? 1 : 0, 0, 0], killer: rival });
+        }
+      }
+    });
+
+    it("a new round forgets the hit", () => {
+      const w = field();
+      breakShield(w, "a");
+      expect(data(w, "v").hitBy).toBe("a");
+      rd(w).ticksLeft = 1;
+      tick(w, {}, 1 + config.resultsSeconds * config.tickHz);
+      expect([rd(w).phase, rd(w).round, data(w, "v").hitBy]).toEqual(["play", 2, ""]);
+      rd(w).tiles = openTiles();
+      fall(w);
+      expect([pots(w), data(w, "v").killer]).toEqual([[0, 0, 0], ""]);
+    });
+
+    it("a rival who has left gets nothing and is not named, nor does an earlier one step in", () => {
+      const w = field();
+      breakShield(w, "b");
+      breakShield(w, "a");
+      leavePlayer(w, rules, "a");
+      expect(data(w, "v").hitBy).toBe("a");
+      fall(w);
+      expect([pots(w), data(w, "v").killer]).toEqual([[-1, 0, 0], ""]);
+    });
+
+    it("the leader going down pays the bounty", () => {
+      const w = field();
+      data(w, "v").ko = 3;
+      tick(w);
+      expect(data(w, "v").lead).toBe(true);
+      breakShield(w, "a");
+      fall(w);
+      expect([...tally(w, "a"), data(w, "a").bountySeq]).toEqual([0, config.leaderBountyPoints, 1, 1]);
+    });
+
+    it("two who hit each other and go down together both score the same in either player order", () => {
+      for (const order of ["abcv", "vcba"]) {
+        const w = field(order);
+        data(w, "a").hitBy = "v";
+        data(w, "v").hitBy = "a";
+        for (const [id, pend] of [["a", 3], ["v", 1]] as const) Object.assign(data(w, id), { pend, pendIn: 50, range: config.blastRange + 1, koRange: 1 });
+        put(w, "a", 1, 7);
+        fall(w);
+        for (const [id, killer, pend] of [["a", "v", 1 + 1], ["v", "a", 1 + 2]] as const) {
+          expect({ order, id, ...data(w, id) }).toMatchObject({ order, id, dead: true, drowned: true, killer, pend, koRange: 1, range: config.blastRange + 1 });
+        }
+      }
+    });
+
+    it("the revenge bomb of the fallen burns for that rival", () => {
+      const w = field();
+      breakShield(w, "a");
+      fall(w);
+      put(w, "v", 7, 7);
+      tick(w, { v: bomb });
+      expect(bombs(w).map((b) => [b.data.type, b.data.rootOwner])).toEqual([[REVENGE_BOMB, "a"]]);
+    });
+
+    it("a crater opening under someone hit before still credits nobody", () => {
+      const w = field();
+      breakShield(w, "a");
+      put(w, "v", 7, 7);
+      Object.assign(rd(w), { crater: idx(7, 7), craterIn: 1 });
+      tick(w);
+      expect(data(w, "v")).toMatchObject({ dead: true, drowned: true, killer: "", hitBy: "a" });
+      expect(pots(w)).toEqual([0, 0, 0]);
+    });
   });
 
   it("a blast knockout is not a drowning", () => {
