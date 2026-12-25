@@ -54,5 +54,16 @@
         "minutes": 6.6
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "rules: recharging bots keep walking to reload + test",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 12,
+    "done": false
   }
 ]
