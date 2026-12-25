@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
-import { barFill, barLabel, bombSlot, chargeShare, closeUpFor, crumbleGlow, crumbleStage, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { barAlphas, barFill, barLabel, bombSlot, chargeShare, closeUpFor, crumbleGlow, crumbleStage, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, WATER } from "./rules.js";
 
@@ -553,6 +553,21 @@ describe("bomb bar", () => {
       expect(fill(b)).toBeCloseTo(T);
       expect(b.rects.every((k) => k.alpha === 1 && k.style !== BAR.flash)).toBe(true);
     }
+  });
+
+  it("fades a bar that others cover, so that a crowd shows no pile of half labels", () => {
+    const at = (x: number, y = 0) => ({ x, y });
+    expect(barAlphas([])).toEqual([]);
+    expect(barAlphas([at(0), at(60), at(120)])).toEqual([1, 1, 1]);
+    expect(barAlphas([at(0), at(40)])).toEqual([1, 1]); // neighbours on the grid keep both
+    expect(barAlphas([at(0), at(0), at(2)])).toEqual([1, 0, 0]); // on one tile: one bar
+    expect(barAlphas([at(0), at(30)])[1]).toBeCloseTo(0.5); // 30 of its 48 px are free
+    expect(barAlphas([at(0), at(4), at(44)])[2]).toBe(1); // a bar that is not drawn hides nobody
+    const crowd = (list: Entity[], me = "") => barsOf(list, now + 1, me);
+    const three = ["p", "q", "r"].map((id, i) => ent(id, "player", READY, 100 + 3 * i));
+    expect(crowd(three)).toHaveLength(1);
+    expect(crowd(three, "r")).toHaveLength(1);
+    expect(crowd(three, "r")[0].x).toBeGreaterThan(crowd(three)[0].x); // the local player's own bar always stays
   });
 
   it("fills evenly while it recharges, and never shows a full bar right after the blast", () => {
@@ -2041,7 +2056,12 @@ describe("the event text in a crowd", () => {
         const solid = c.texts.length; // names and marks on the players
         drawOverlay(c.ctx, fx);
         const where = `${W}x${H} ${n} players frame ${f}`;
-        expect(c.bars, where).toHaveLength(list.filter((e) => e.kind === "player" && !(e.data as Record<string, unknown>).dead).length);
+        // Every living player has their bar, or it is gone under the bars of the others (barAlphas).
+        const living = list.filter((e) => e.kind === "player" && !(e.data as Record<string, unknown>).dead);
+        const mid = (e: Entity) => camera.worldToScreen(e.x, e.y).x;
+        const own = living.filter((e) => c.bars.some((b) => Math.abs(b.x + b.w / 2 - mid(e)) < 2));
+        expect(c.bars.length, where).toBeLessThanOrEqual(living.length);
+        for (const e of living) if (!own.includes(e)) expect(c.bars.some((b) => Math.abs(b.x + b.w / 2 - mid(e)) < b.w), `${e.id}, ${where}`).toBe(true);
         for (const n of placed) expect(c.bars.filter((b) => overlap(b, n.box) && !(n.own !== null && Math.abs(b.x + b.w / 2 - n.own) < 2)), n.at).toEqual([]);
         const texts = c.texts.slice(solid).filter((t) => t.s.includes(" +1 KO"));
         expect(texts.length, where).toBeLessThanOrEqual(1);
