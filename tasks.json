@@ -73,5 +73,16 @@
         "minutes": 11
       }
     ]
+  },
+  {
+    "id": "t5",
+    "title": "rules: bots shove into the sea far less and keep off the shore next to rivals, so rounds stay as survivable as before + limits in tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "done": false
   }
 ]
