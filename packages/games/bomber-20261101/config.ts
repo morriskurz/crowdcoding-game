@@ -20,9 +20,8 @@ export const config = {
   blastRange: 2, // cells per arm at round start
   maxBlastRange: 6, // pickups never push the range past this
   bombsPerPlayer: 1, // the one bomb slot every player has, full at the start of a round
-  extraBombTicks: 60, // 4 s from the blast of a player's bomb until their slot is full again
+  extraBombTicks: 60, // 4 s from the blast of a player's bomb until their slot is full again; the bar over a player shows it in 20 segments
   crateCutTicks: 30, // 2 s come off a player's running recharge for every crate (brick) they break
-  cratesPerRefund: 5, // every 5th crate a player breaks in a round fills their empty slot at once
   walkCutTiles: 4, // tiles a living player has to walk during a recharge for each cut
   walkCutTicks: 15, // 1 s comes off the running recharge for every walkCutTiles tiles walked
   walkCutMaxTicks: 150, // walking takes at most 10 s off one recharge
@@ -30,7 +29,7 @@ export const config = {
   heavyChargeTicks: 15, // 1 s: keep the button held this long, standing still on the bomb just dropped, and it becomes a Heavy bomb
   heavyFuseTicks: 75, // 5 s, counted from the moment the bomb becomes heavy
   heavyRangeBonus: 2, // cells per arm on top of the owner's normal reach; may exceed maxBlastRange
-  heavyRingPx: 40, // diameter in arena px of the pulsing ring around a Heavy bomb, also of the ring that fills while charging
+  heavyRingPx: 40, // diameter in arena px of the pulsing ring around a Heavy bomb
 
   // Pickups dropped by broken bricks
   pickupChance: 0.12,

@@ -1,47 +1,13 @@
 {
-  "intent": "Walking reloads your bomb: while the bomb slot recharges, every 4 tiles a living player really walks take 1 s off that recharge, paid tile by tile, so a player who keeps moving bombs again clearly sooner than one who stands still. Footprints that jump into the bomb icon show the walk paying off.",
+  "intent": "Each living player carries one recharge bar of 20 segments over the head as the only sign of their bomb: it empties when the bomb blasts, visibly jumps ahead with every tile walked and every crate broken, and its last segment is gold and fills while the player holds to make a heavy bomb. The bomb icon with its ring, the crate pips, the flying crate pieces, the crate and bomb-ready texts, the charge ring around the player and the hidden every-5th-crate refill are gone. The recharge keeps its current length of 4 s, so one segment is 1/20 of it.",
   "accept": [
-    "Every 4 tiles (160 px) of actual walking during a recharge take exactly 1 s (15 ticks) off it, a quarter with each tile, so short recharges after a broken crate get shorter too; constant walking refills after about 3 s, standing still after 4 s",
-    "Pushing against a wall, being shoved, drifting as a ghost or walking with a full slot cuts nothing, and progress starts at 0 with every recharge",
-    "The walking cut is capped at 10 s in one recharge cycle, however long that recharge is (checked by a test, as today's 4 s recharge ends before the cap)",
-    "A recharging player who walks leaves a pair of footprints per tile that visibly jumps into the bomb icon above their head as the tile pays, seen in the after clip; no new text on the field"
+    "Every living player has exactly one straight bar of 20 segments above the head, 19 in one colour and the last one gold and wider; no bomb icon, recharge ring, crate pips or pink charge ring around a player remain",
+    "While the slot recharges the segments fill from left to right with time, and a walked tile or a broken crate makes the bar jump ahead by what it really took off, with a short flash of the added part",
+    "While the bomb lies on the field the bar is empty; holding the button for a heavy bomb fills the gold segment, and it stays gold until that bomb blasts",
+    "Breaking crates shows no text, no pop and no pieces flying to the player; the bar alone tells it. A refilled bomb shows as a full bar, without a text",
+    "Every crate takes the same 2 s off a running recharge, and the 5th crate of a round is no longer special (test in rules.test.ts)"
   ],
   "rounds": [
-    {
-      "verdict": "fix",
-      "score": 3,
-      "playerImpact": true,
-      "visible": false,
-      "criteria": [
-        {
-          "text": "Every 4 tiles (160 px) of actual walking during a recharge takes 1 s (15 ticks) off it: a constantly walking player has the bomb back after about 3 s, one standing still after the usual 4 s",
-          "met": true,
-          "evidence": "rules.ts creditWalk; rules.test.ts 'the 4th tile takes 15 ticks (1 s) off, so the slot is full after 45 ticks instead of 60' covers walker (45) and still player (60). Holds for a recharge that no crate shortened; see finding 1."
-        },
-        {
-          "text": "Pushing against a wall, being shoved, drifting as a ghost or walking with a full slot cuts nothing, and progress starts at 0 with every recharge",
-          "met": true,
-          "evidence": "rules.test.ts 'walking' block: wall/brick/bomb push, shove, ghost drift, full slot, and a new recharge starting at 0; all pass."
-        },
-        {
-          "text": "The walking cut is capped at 10 s in one recharge cycle, however long that recharge is (checked by a test, as today's 4 s recharge ends before the cap)",
-          "met": true,
-          "evidence": "rules.test.ts 'takes at most 150 ticks (10 s) off one recharge, then counts no further' passes."
-        },
-        {
-          "text": "A recharging player who walks leaves footprints that build up over 4 tiles and, on the 4th, visibly jump into the bomb icon above their head; no new text on the field",
-          "met": true,
-          "evidence": "Prints: after/shot-3 (bot2, top right) and after/video.mp4 around 9 s (bot4). The jump is NOT in the 12 s preview; seen in a separate 32 s after recording of the same scenario, about 24 s (bot7) and 26 s (bot8): white prints fly up to the icon. No new text. assets.test.ts 'light up on the 4th tile a"
-        }
-      ],
-      "findings": [
-        "Walking pays nothing after a bomb that broke a crate, the usual opening bomb: crateCutTicks leaves about 30 of 60 ticks, but 4 tiles take 32 ticks at normal speed, so the slot fills first and the prints just fade (after/video.mp4 about 9-10.5 s, bot4 and bot2). In 6 simulated 3-minute bot rounds only 2 of 96 recharges with a crate got a walking cut. Fix in rules.ts creditWalk: pay the cut out per ",
-        "The 12 s before/after clip never shows the payoff, only a few prints of about 11 px beside two players, so a phone viewer cannot tell what changed; in a longer recording the first jump I saw came at about 24 s. With the per-tile payout, in assets.ts (trackSteps, launchPrints) let each pair of prints jump to the icon and the arc step forward as its tile is paid, then check that the clip shows it.",
-        "older: player names overlap each other when players stand close (bot10/bot11 in before and after shot-2)."
-      ],
-      "packagesTree": "2e7e1f5d6e82419052f8b0f1ff3f4695a2549ac8+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-25T00:28:22.530Z"
-    },
     {
       "verdict": "pass",
       "score": 4,
@@ -49,32 +15,38 @@
       "visible": true,
       "criteria": [
         {
-          "text": "Every 4 tiles (160 px) of actual walking during a recharge take exactly 1 s (15 ticks) off it, a quarter with each tile, so short recharges after a broken crate get shorter too; constant walking refills after about 3 s, standing still after 4 s",
+          "text": "Every living player has exactly one straight bar of 20 segments above the head, 19 in one colour and the last one gold and wider; no bomb icon, recharge ring, crate pips or pink charge ring around a player remain",
           "met": true,
-          "evidence": "rules.test.ts, run and passing: '4 tiles take exactly 15 ticks off, 8 tiles exactly 30'; 'every tile takes 3 or 4 ticks off at once' (walking 42 ticks = 2.8 s, standing still 60 = 4 s); after a broken crate 23 ticks walking against 30 standing."
+          "evidence": "after/shot-1..3: a segmented bar with a wider gold end over every visible living player; bomb icons, recharge rings, crate pips and bot7's pink charge ring from before/shot-1 are gone (remaining pink rings belong to heavy bombs). Diff removes drawBombIcon, drawCrateSegments, drawChargeRing; test 'is"
         },
         {
-          "text": "Pushing against a wall, being shoved, drifting as a ghost or walking with a full slot cuts nothing, and progress starts at 0 with every recharge",
+          "text": "While the slot recharges the segments fill from left to right with time, and a walked tile or a broken crate makes the bar jump ahead by what it really took off, with a short flash of the added part",
           "met": true,
-          "evidence": "rules.test.ts 'walking' block passes: wall/brick/bomb push, shove, ghost drift, full slot, and every new recharge starting at 0."
+          "evidence": "after/video 6-9 s: bot10's bar starts about half full with a white flash when its blast breaks a crate, then fills left to right, gold last. 7.6-9 s: bot4's bar gains a flashing part as footprints land. Tests 'jumps and flashes at once by what crates took off, and by no more' and 'make the bar jump "
         },
         {
-          "text": "The walking cut is capped at 10 s in one recharge cycle, however long that recharge is (checked by a test, as today's 4 s recharge ends before the cap)",
+          "text": "While the bomb lies on the field the bar is empty; holding the button for a heavy bomb fills the gold segment, and it stays gold until that bomb blasts",
           "met": true,
-          "evidence": "rules.test.ts 'takes at most 150 ticks (10 s) off one recharge, then counts no further' passes on a 1000-tick recharge. The cap is not reached in play with the 4 s recharge."
+          "evidence": "after/shot-2 and shot-3: bot4's bar is dark while its normal bomb lies; bot7, bot8 and bot9 have a dark bar with a glowing gold end while their heavy bombs lie. after/video 6-7 s: bot10's gold goes out at the blast. Test 'fills only the gold segment while the bomb is charged, keeps it lit while it i"
         },
         {
-          "text": "A recharging player who walks leaves a pair of footprints per tile that visibly jumps into the bomb icon above their head as the tile pays, seen in the after clip; no new text on the field",
+          "text": "Breaking crates shows no text, no pop and no pieces flying to the player; the bar alone tells it. A refilled bomb shows as a full bar, without a text",
           "met": true,
-          "evidence": "after/video.mp4: bot4 about 7.8-9.1 s, bot2 about 9.5-10.6 s, bot10 about 11-12 s: bright prints fly from the floor into the bomb icon, which flashes. after/shot-3 shows bot2's (top right). Nothing like it in the before clip; no new text."
+          "evidence": "after/video 3.4 s: bot4's blast breaks crates, only debris on the crates and a full bar with a white flash. Diff removes throwShards, drawRefundPop and the 'CRATES: BOMB!' and 'BOMB READY' texts (these showed to the local player only, so the spectator clip cannot show their removal); tests 'a crate "
+        },
+        {
+          "text": "Every crate takes the same 2 s off a running recharge, and the 5th crate of a round is no longer special (test in rules.test.ts)",
+          "met": true,
+          "evidence": "rules.ts creditCrates subtracts n * crateCutTicks (30 ticks = 2 s) and cratesPerRefund is deleted; test 'each crate takes exactly 30 ticks off, however many the player broke before' covers 12 crates in a row. I ran the game's tests: 392 passed."
         }
       ],
       "findings": [
-        "minor, not blocking: for a moment while they land, the prints cover the recharge arc and part of the walking player (bot2 in after/shot-3); if it bothers viewers, lower FOOT_FLY_SCALE in assets.ts.",
-        "older: player names overlap or fade behind each other when players stand close (bot10/bot11 in before and after shot-2)."
+        "minor, not blocking: a bar crosses a bomb when its player stands on or just below it (after/shot-3: bot7's bar hides the lower fuse of its heavy bomb, bot8's lies over the bottom of its bomb's ring); drawBars in assets.ts draws bars over bombs",
+        "minor, not blocking: the bars of two players side by side join into one long strip (after/shot-2: bot10 and bot11); drawBars / BAR_W in assets.ts",
+        "older: a name can lie over a pickup (after/video about 9 s: bot4 over the blast pickup); placeName in assets.ts does not avoid pickups"
       ],
-      "packagesTree": "1f04867f82ef69b311853b41b99082e3cbb06131+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-25T00:39:07.006Z"
+      "packagesTree": "c04502fbd3daa27866a4e9cbdbeb7b4630b6adcd+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-25T01:18:58.703Z"
     }
   ]
 }

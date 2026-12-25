@@ -1,37 +1,34 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { blastCovers, CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type BlastData, type RoundData } from "./rules.js";
+import { CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
 const ROWS = config.rows;
 const SPEED_COLOR = "#35e0ff";
 const BOOST_ENDING_TICKS = 15; // the aura blinks for the last second
-const ICON_R = 6.5; // the bomb icon above the head: its body, and the middle of its recharge ring
-const ICON_RING_W = 2.8;
-const ICON_REACH = ICON_R + ICON_RING_W / 2 + 0.6; // px from its middle to the dark edge around the ring, which sets it off from orange bricks
-const ICON_SPARK = { dx: 5, dy: 4.5, r: 3.5 }; // the lit fuse on its upper right; no higher than the ring, which names need
-const CRATE_COLOR = "#ff9a4d"; // a brick's top face: crate debris, the pop of a refunded bomb
-const CRATE_LIT = "#ff6a3d"; // the lit segments: redder than the recharge arc inside them
-const CRATE_RING_R = 10.5; // px, the middle of the broken ring around the bomb icon: one segment per crate since the last refund
-const CRATE_RING_W = 2.6;
-const CRATE_RING_GAP = 0.3; // rad between two segments
-const CRATE_RING_REACH = CRATE_RING_R + CRATE_RING_W / 2 + 0.5; // px from its middle to its dark edge
-const REFUND_POP_SECS = 0.4;
-const SHARDS_PER_CRATE = 4; // pieces of a broken crate that fly to the bomb icon of the player it is credited to
-const SHARDS_MAX = 60; // in the air at once, over all players
-const SHARD_PX = 7.5; // px, without the dark edge
-const SHARD_EDGE = 1.5;
-const SHARD_SECS = 0.45; // one flight
-const SHARD_STAGGER = 0.05; // s between the pieces of one crate
-const SHARD_GLOW_SECS = 0.12; // the icon's ring lights up this long where one lands
-const SHARD_LIGHT = "#ffe3c2"; // their lit top edge, and that glow
+// The bomb bar above the head: 19 equal segments and a wider gold one, in arena px.
+const BAR_SEGS = 19;
+const BAR_W = 48; // below 50: neighbours on the grid stand 40 px apart
+const BAR_H = 9;
+const BAR_PAD = 1.5; // the dark edge around the segments
+const BAR_GOLD_W = 6;
+const BAR_PITCH = (BAR_W - 2 * BAR_PAD - BAR_GOLD_W) / BAR_SEGS; // from one segment to the next
+const BAR_GAP = 0.75;
+const BAR_BACK = "#080b12";
+const BAR_LIT = "#b4d4ff";
+const BAR_DIM = "#38445e";
+const BAR_GOLD = "#ffc21a";
+const BAR_GOLD_DIM = "#6e5210";
+const BAR_FLASH = "#ffffff";
+const BAR_FULL_SECS = 0.35; // the whole bar flashes this long when the recharge is over
+const CRATE_COLOR = "#ff9a4d"; // a brick's top face: crate debris
 const FOOT_EDGE = 1.8; // px of dark edge around a print
 const FOOT_SPREAD = 8; // px from the walking line to the middle of a print: clear of the trail on that line
 const FOOT_STRIDE = 5; // px one foot of a pair is ahead of the middle, and the other behind
 const FOOT_DARK = "#0b0e14";
-const FOOT_LIGHT = "#ffffff"; // lit prints, and the pulse where they land
+const FOOT_LIGHT = "#ffffff"; // lit prints
 const FOOT_DELAY = 0.08; // s until a new print shows: the drawn player lags behind the snapshots
 const FOOT_IN_SECS = 0.08;
 const FOOT_OUT_SECS = 0.4; // the prints of a tile that never paid fade this long
@@ -43,10 +40,8 @@ const FOOT_BEND = 0.25; // how far the two swing apart on their way, as a share 
 const TILE_STAGGER = 0.12; // s between two tiles paid in one snapshot
 const FOOT_FLY_SECS = 0.4;
 const FOOT_FLY_SCALE = 1.35; // size at take-off, against the floor
-const FOOT_LAND_SCALE = 0.8; // and at the icon
-const FOOT_GLOW_SECS = 0.22;
-const FOOT_PULSE = 9; // px the ring around the icon grows as prints land
-const CUT_FLASH_SECS = 0.4; // the part of the recharge arc that a tile added stays bright this long
+const FOOT_LAND_SCALE = 0.8; // and at the bar
+const CUT_FLASH_SECS = 0.4; // the part of the bar that a tile or a crate added flashes this long
 const PRINTS_MAX = 320; // on the floor at once, over all players
 const FOOT_FLIGHTS_MAX = 120; // in the air at once, over all players
 const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player; also the pot of pending knockouts
@@ -72,7 +67,7 @@ const REVENGE_RING_GAP_LEAD = 14;
 const REVENGE_ICON_R = 12; // the bomb over the head of a ghost that still has one
 const REVENGE_FUSE_H = 15; // its fuse and spark reach this far above the body
 const REVENGE_SPARK = "#ffd21f";
-const HEAVY_COLOR = "#ff4fd8"; // Heavy bomb: hot pink, for its ring, the ring that fills while charging, and the puff
+const HEAVY_COLOR = "#ff4fd8"; // Heavy bomb: hot pink, for its ring and the puff
 const HEAVY_DARK = "#14060f";
 const HEAVY_RING_R = config.heavyRingPx / 2;
 const HEAVY_RING_W = 4; // px
@@ -81,7 +76,7 @@ const HEAVY_BREATH = 1.5; // px the ring's radius swings around HEAVY_RING_R
 const HEAVY_PULSE_HZ = 1.5;
 const HEAVY_BODY_R = 15; // px: as big as fits inside the ring at its smallest
 const HEAVY_ROOM = HEAVY_RING_R + HEAVY_BREATH + HEAVY_RING_W / 2 + HEAVY_EDGE; // px from its middle to the ring's outermost edge
-const CHARGE_SHOW_TICKS = 3; // the charge ring shows from this tick on, not on every tap
+const CHARGE_SHOW_TICKS = 3; // the gold segment starts to fill at this tick, not on every tap
 const SPILL_DARK = "#0b0e14"; // backing and edges: spilled bombs and their blasts lie in the fire of the knockout
 const SPILL_HOT = "#ff2a12"; // the rim of its body on a flash
 const SPILL_RING_R = C * 0.95; // px, the ring on a full fuse
@@ -136,8 +131,7 @@ const spillBlastMarks: Array<{ blast: SpillBlast; t: number }> = []; // spill bl
 const spillBombMarks: Entity[] = []; // spilled bombs of this frame; the overlay draws them and their blasts over fire and ghosts
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
-const chargeMarks: Array<{ x: number; y: number; share: number }> = []; // charging players of this frame; the overlay draws their rings over the bombs, which may lie on top of them
-const bombsOut = new Set<string>(); // ids of the players whose own bomb lies on the field, rebuilt every snapshot
+const bombsOut = new Map<string, boolean>(); // the players whose own bomb lies on the field, and whether it is a Heavy one; rebuilt every snapshot
 let leader: string | null = null; // the player the spectator camera is on when no bomb lies: the most knockouts, pot included
 let potHolder: string | null = null; // whose badge spectators see while nobody leads: the biggest pot
 let flashStart = -Infinity;
@@ -147,17 +141,16 @@ const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit directi
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
 interface Shatter { x: number; y: number; r: number; seq: number; t0: number; shown: boolean }
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
-const refundPops = new Map<string, number>(); // when (fx.time) a player's bomb came back for their 5th crate
-const popMarks: Array<Point & { t: number }> = []; // those pops at their icons in this frame, t = 0..1; the overlay draws them over fire and particles
-/** Something on its way to a bomb icon. bend: how far its path swings out, as a share of its length; turn: rad, for its look. */
+/** The print of a paid tile on its way to a bomb bar; it lies on the floor until t0. bend: how far its path swings out, as a
+ *  share of its length; turn: the walking direction, rad. */
 interface Flight { owner: string; x: number; y: number; bend: number; turn: number; t0: number }
-const shards: Flight[] = []; // crate pieces; turn = how far they spin
-const footFlights: Flight[] = []; // prints of paid tiles; turn = the walking direction. They lie on the floor until t0
+const footFlights: Flight[] = [];
 /** lift: when (fx.time) it takes off and leaves a ghost, Infinity until its tile pays. out: when it starts to fade without a flight. */
 interface Footprint { owner: string; x: number; y: number; turn: number; side: number; t0: number; lift: number; out: number }
 const prints: Footprint[] = [];
-const cutJumps = new Map<string, Array<{ t0: number; ticks: number }>>(); // paid tiles by player id: the icon's arc jumps by each at its t0, when its prints land
-const iconSpots = new Map<string, Point>(); // the bomb icons as drawn in this frame, by player id
+const barJumps = new Map<string, Array<{ t0: number; ticks: number }>>(); // what tiles and crates took off a recharge, by player id: the bar jumps by each at its t0 (a tile's when its prints land)
+const barFulls = new Map<string, number>(); // when (fx.time) each player's recharge was over
+const barSpots = new Map<string, Point & { e: Entity }>(); // the middle of each bar of this frame, by player id; the overlay draws them over bombs and fire
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -802,147 +795,116 @@ function facing(d: Record<string, unknown>): { dx: number; dy: number } {
   return dx === 0 && dy === 0 ? { dx: 0, dy: 1 } : { dx, dy };
 }
 
-/** How full the ring of a charging player is (0..1); 0 = no ring, also in the first ticks of a press. */
+/** How far a player is with charging their bomb (0..1); 0 also in the first ticks of a press. */
 export function chargeShare(d: Record<string, unknown>): number {
   const charge = num(d.charge, 0);
   return d.dead === true || charge < CHARGE_SHOW_TICKS ? 0 : clamp(charge / config.heavyChargeTicks, 0, 1);
 }
 
-/** Space kept free above the head for whatever sits there now (rings); the bomb icon and the name stack on top of it. */
+/** Space kept free above the head for whatever sits there now (rings); the bomb bar and the name stack on top of it. */
 function headroom(d: Record<string, unknown>): number {
   if (d.shield === true) return shieldGap(d) + 3;
   if (d.lead === true) return 12;
-  if (chargeShare(d) > 0) return Math.ceil(HEAVY_ROOM - HEAVY_BREATH - config.playerR);
   if (num(d.boost, 0) > 0) return 9;
   return num(d.protect, 0) > 0 ? 6 : 3;
 }
 
-/** Lit crate segments of a player: crates since the last refund. From the last snapshot, like the icon. */
-function crateSegments(e: Entity): number {
-  return Math.max(0, num(dataOf(latest[e.id] ?? e).crates, 0)) % config.cratesPerRefund;
+/** The middle of a living player's bomb bar in the arena. */
+function barAt(e: Entity): Point {
+  return { x: e.x, y: e.y - e.r - headroom(dataOf(e)) - BAR_H / 2 };
 }
 
-/** From the middle of a player's bomb icon to its outer edge: a few px more while the crate segments surround it. */
-function iconReach(e: Entity): number {
-  return crateSegments(e) > 0 ? CRATE_RING_REACH : ICON_REACH;
+/** How many of the bar's 19 equal segments are lit, and how much of the gold one after them. `share` counts while the slot
+ *  recharges (all 20 alike), `charge` (0..1, 1 = heavy) while the bomb lies on the field. */
+export function barFill(state: "ready" | "out" | "charging", share: number, charge = 0): { base: number; gold: number } {
+  if (state === "ready") return { base: BAR_SEGS, gold: 1 };
+  if (state === "out") return { base: 0, gold: clamp(charge, 0, 1) };
+  const lit = clamp(share, 0, 1) * (BAR_SEGS + 1);
+  return { base: Math.min(BAR_SEGS, lit), gold: Math.max(0, lit - BAR_SEGS) };
 }
 
-/** The middle of a living player's bomb icon in the arena. */
-function bombIconAt(e: Entity): Point {
-  return { x: e.x, y: e.y - e.r - headroom(dataOf(e)) - iconReach(e) };
-}
-
-/** The crate segments around the bomb icon at `icon`, clockwise from the top; nothing while none is lit. */
-function drawCrateSegments(ctx: CanvasRenderingContext2D, icon: Point, lit: number): void {
-  if (lit <= 0) return;
-  const inner = ICON_R + ICON_RING_W / 2; // the dark backing starts at the recharge ring, so the two never touch
-  ctx.strokeStyle = "rgba(11,14,20,0.85)";
-  ctx.lineWidth = CRATE_RING_REACH - inner;
-  ctx.beginPath();
-  ctx.arc(icon.x, icon.y, (CRATE_RING_REACH + inner) / 2, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.lineWidth = CRATE_RING_W;
-  const part = (Math.PI * 2) / config.cratesPerRefund;
-  for (let i = 0; i < config.cratesPerRefund; i++) {
-    const from = -Math.PI / 2 + i * part;
-    ctx.strokeStyle = i < lit ? CRATE_LIT : "rgba(170,100,70,0.4)";
-    ctx.beginPath();
-    ctx.arc(icon.x, icon.y, CRATE_RING_R, from + CRATE_RING_GAP / 2, from + part - CRATE_RING_GAP / 2);
-    ctx.stroke();
-  }
-}
-
-/** A bomb refunded by crates, around (0, 0) at t = 0..1: a white flash on the icon and a ring that widens. */
-function drawRefundPop(ctx: CanvasRenderingContext2D, t: number): void {
-  const out = 1 - (1 - t) ** 2; // fast at first
-  const circle = (r: number) => {
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-  };
-  if (t < 0.5) {
-    ctx.globalAlpha = 0.9 * (1 - t * 2);
-    ctx.fillStyle = "#ffffff";
-    circle(ICON_REACH + 4 * out);
-    ctx.fill();
-  }
-  ctx.globalAlpha = Math.min(1, (1 - t) * 2);
-  circle(ICON_REACH + 20 * out);
-  for (const [color, w] of [[CRATE_COLOR, 8 - 4 * t], ["#ffffff", 3 - 1.5 * t]] as const) {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = w;
-    ctx.stroke();
-  }
-}
-
-/** Sends the pieces of the crate that broke at (x, y), in cell (cx, cy), to the player whose blast broke it. */
-function throwShards(cx: number, cy: number, x: number, y: number, prev: Readonly<Ents>, next: Readonly<Ents>, fx: Fx): void {
-  const crates = (e: Entity | undefined) => num(dataOf(e).crates, 0);
-  const blast = Object.values(next).find((e) => {
-    if (e.kind !== "blast" || prev[e.id] || !blastCovers(e.data as unknown as BlastData, cx, cy)) return false;
-    const owner = str(dataOf(e).owner, "");
-    return prev[owner] !== undefined && crates(next[owner]) > crates(prev[owner]);
-  });
-  if (!blast) return;
-  const owner = str(dataOf(blast).owner, "");
-  if (dataOf(next[owner]).dead === true) return; // a ghost has no bomb icon
-  for (let i = 0; i < SHARDS_PER_CRATE && shards.length < SHARDS_MAX; i++) {
-    const a = Math.PI * (0.25 + i / 2); // one from each corner of the crate
-    const side = i % 2 ? 1 : -1;
-    shards.push({ owner, x: x + Math.cos(a) * C * 0.3, y: y + Math.sin(a) * C * 0.3, bend: side * (0.12 + 0.05 * i), turn: side * (5 + i), t0: fx.time + i * SHARD_STAGGER });
-  }
-}
-
-/** Draws what flies to the bomb icons, over bricks, fire and players. It follows the icon, and its ring lights up as it lands,
- *  growing by `pulse` px.
- *  `piece` draws one at (0, 0) in arena px, t = 0..1 of its way; `heading` is the direction to the icon. */
-function drawFlights(ctx: CanvasRenderingContext2D, fx: Fx, list: Flight[], secs: number, glowSecs: number, glowColor: string, pulse: number, piece: (s: Flight, t: number, heading: number) => void): void {
-  const glows = new Map<string, number>(); // by player id: one glow each, however many pieces land
-  const z = fx.camera.zoom;
-  for (let i = list.length - 1; i >= 0; i--) {
-    const s = list[i];
-    const age = fx.time - s.t0;
-    const e = latest[s.owner];
-    if (!e || age >= secs + glowSecs) { list.splice(i, 1); continue; }
-    if (age >= secs) {
-      glows.set(s.owner, Math.max(glows.get(s.owner) ?? 0, 1 - (age - secs) / glowSecs));
-      continue;
+/** What the bar of a player shows now. From the last snapshot: the drawn entity lags behind it and would show a ready bomb right
+ *  after the blast. `flashes`: the parts just added, in segments, with their opacity. */
+function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging"; base: number; gold: number; heavy: boolean; flashes: Array<{ from: number; to: number; alpha: number }> } {
+  const d = dataOf(latest[e.id] ?? e);
+  const slot = bombSlot(num(d.bombs, config.bombsPerPlayer), bombsOut.has(e.id), num(d.extraIn, 0));
+  const heavy = slot.state === "out" && bombsOut.get(e.id) === true;
+  const flashes: Array<{ from: number; to: number; alpha: number }> = [];
+  const fade = (age: number, secs: number) => 1 - (age / secs) ** 2;
+  let share = slot.share;
+  if (slot.state === "charging") {
+    const part = (ticks: number) => ticks / config.extraBombTicks;
+    const jumps = barJumps.get(e.id) ?? [];
+    for (const j of jumps) if (time < j.t0) share -= part(j.ticks); // its prints are still on their way
+    share = Math.max(0, share);
+    let later = 0; // ticks added by the jumps after this one
+    for (const j of [...jumps].sort((a, b) => b.t0 - a.t0)) {
+      const age = time - j.t0;
+      if (age < 0) continue;
+      if (age >= CUT_FLASH_SECS) break;
+      // Time has gone on since it landed: that part is not the jump's.
+      const to = share - part(later + Math.max(0, latestAt - j.t0) * config.tickHz);
+      flashes.push({ from: Math.max(0, to - part(j.ticks)) * (BAR_SEGS + 1), to: Math.max(0, to) * (BAR_SEGS + 1), alpha: fade(age, CUT_FLASH_SECS) });
+      later += j.ticks;
     }
-    const to = iconSpots.get(s.owner) ?? bombIconAt(e); // not drawn: off screen
-    const t = clamp(age / secs, 0, 1);
-    const k = t * t * (3 - 2 * t);
-    const dx = to.x - s.x, dy = to.y - s.y, out = s.bend * Math.sin(k * Math.PI);
-    const at = fx.camera.worldToScreen(s.x + dx * k - dy * out, s.y + dy * k + dx * out);
-    ctx.save();
-    ctx.translate(at.x, at.y);
-    ctx.scale(z, z);
-    piece(s, t, Math.atan2(dy, dx));
-    ctx.restore();
+  } else if (slot.state === "ready") {
+    const age = time - (barFulls.get(e.id) ?? -Infinity);
+    if (age >= 0 && age < BAR_FULL_SECS) flashes.push({ from: 0, to: BAR_SEGS + 1, alpha: fade(age, BAR_FULL_SECS) });
   }
-  for (const [id, glow] of glows) {
-    const to = iconSpots.get(id) ?? bombIconAt(latest[id]);
-    const at = fx.camera.worldToScreen(to.x, to.y);
-    ctx.globalAlpha = glow;
-    ctx.strokeStyle = glowColor;
-    ctx.lineWidth = (ICON_RING_W + 1) * z;
-    ctx.beginPath();
-    ctx.arc(at.x, at.y, (ICON_R + pulse * (1 - glow)) * z, 0, Math.PI * 2);
-    ctx.stroke();
+  return { state: slot.state, ...barFill(slot.state, share, heavy ? 1 : chargeShare(d)), heavy, flashes };
+}
+
+/** px from the bar's left end to where `lit` segments end. */
+const barX = (lit: number): number => BAR_PAD + Math.min(lit, BAR_SEGS) * BAR_PITCH + Math.max(0, lit - BAR_SEGS) * BAR_GOLD_W;
+
+/** Where the lit part of a player's bar ends, in the arena: paid footprints fly there. */
+function barEdge(e: Entity, time: number): Point {
+  const at = barSpots.get(e.id) ?? barAt(e); // not drawn: off screen
+  const { base, gold } = barNow(e, time);
+  return { x: at.x - BAR_W / 2 + barX(base + gold), y: at.y };
+}
+
+/** The bomb bar of a living player, the only sign of their bomb, with its upper left corner at (0, 0). */
+function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number): void {
+  const { state, base, gold, heavy, flashes } = barNow(e, time);
+  const segments = (from: number, to: number, color: string, grow = 0) => {
+    ctx.fillStyle = color;
+    for (let i = Math.floor(from); i < to; i++) {
+      const w = i < BAR_SEGS ? BAR_PITCH - BAR_GAP : BAR_GOLD_W;
+      const a = Math.max(0, from - i), b = Math.min(1, to - i);
+      ctx.fillRect(barX(i) + a * w, BAR_PAD - grow, (b - a) * w, BAR_H - 2 * BAR_PAD + 2 * grow);
+    }
+  };
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = BAR_BACK;
+  roundRect(ctx, 0, 0, BAR_W, BAR_H, 3);
+  ctx.fill();
+  segments(0, BAR_SEGS, BAR_DIM);
+  const charged = state === "out" && gold > 0;
+  if (charged) drawGlow(ctx, barX(BAR_SEGS) + BAR_GOLD_W / 2, BAR_H / 2, 15, BAR_GOLD, heavy ? 0.6 + 0.2 * pulse(time, 1 / HEAVY_PULSE_HZ) : 0.9);
+  segments(BAR_SEGS, BAR_SEGS + 1, BAR_GOLD_DIM); // over the glow, which would hide how far the charge is
+  segments(0, base, BAR_LIT);
+  segments(BAR_SEGS, BAR_SEGS + gold, BAR_GOLD, charged ? 1 : 0);
+  for (const f of flashes) {
+    ctx.globalAlpha = f.alpha;
+    segments(f.from, f.to, BAR_FLASH, 1);
+    if (state === "charging") drawGlow(ctx, barX(f.to), BAR_H / 2, 10, BAR_FLASH, 0.8);
   }
   ctx.globalAlpha = 1;
 }
 
-/** Crate pieces in flight. */
-function drawShards(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  const size = SHARD_PX + 2 * SHARD_EDGE;
-  drawFlights(ctx, fx, shards, SHARD_SECS, SHARD_GLOW_SECS, SHARD_LIGHT, 0, (s, t) => {
-    ctx.rotate(s.turn * t);
-    ctx.fillStyle = "#1a0d06";
-    ctx.fillRect(-size / 2, -size / 2, size, size);
-    ctx.fillStyle = CRATE_COLOR;
-    ctx.fillRect(-SHARD_PX / 2, -SHARD_PX / 2, SHARD_PX, SHARD_PX);
-    ctx.fillStyle = SHARD_LIGHT;
-    ctx.fillRect(-SHARD_PX / 2, -SHARD_PX / 2, SHARD_PX, 2);
-  });
+/** The bars of this frame. Where two overlap the left one lies on top, so that its gold end shows; the local player's always does. */
+function drawBars(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const z = fx.camera.zoom;
+  const order = [...barSpots].sort(([a, p], [b, q]) => Number(a === fx.me) - Number(b === fx.me) || q.x - p.x);
+  for (const [, at] of order) {
+    const s = fx.camera.worldToScreen(at.x - BAR_W / 2, at.y - BAR_H / 2);
+    ctx.save();
+    ctx.translate(Math.round(s.x), Math.round(s.y)); // whole px: the fine gaps do not shimmer while the player walks
+    ctx.scale(z, z);
+    drawBar(ctx, at.e, fx.time);
+    ctx.restore();
+  }
 }
 
 /** One shoe print around (0, 0), pointing to +x: 16 px long, a sole and a heel. Lit: white with an edge in `color`. */
@@ -977,16 +939,32 @@ function drawPrints(ctx: CanvasRenderingContext2D, time: number): void {
   }
 }
 
-/** Prints of paid tiles in the air: light, with a wide edge in the player's colour, turning towards the icon and shrinking into it. */
+/** Prints of paid tiles in the air, over bricks, fire and players: light, with a wide edge in the player's colour, turning towards
+ *  the end of the bar's lit part and shrinking into it. The bar itself flashes as they land. */
 function drawFootFlights(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  drawFlights(ctx, fx, footFlights, FOOT_FLY_SECS, FOOT_GLOW_SECS, FOOT_LIGHT, FOOT_PULSE, (s, t, heading) => {
-    if (fx.time < s.t0) return; // still on the floor: drawPrints
+  const z = fx.camera.zoom;
+  for (let i = footFlights.length - 1; i >= 0; i--) {
+    const s = footFlights[i];
+    const age = fx.time - s.t0;
+    const e = latest[s.owner];
+    if (!e || age >= FOOT_FLY_SECS) { footFlights.splice(i, 1); continue; }
+    if (age < 0) continue; // still on the floor: drawPrints
+    const to = barEdge(e, fx.time);
+    const t = age / FOOT_FLY_SECS;
+    const k = t * t * (3 - 2 * t);
+    const dx = to.x - s.x, dy = to.y - s.y, out = s.bend * Math.sin(k * Math.PI);
+    const at = fx.camera.worldToScreen(s.x + dx * k - dy * out, s.y + dy * k + dx * out);
+    const heading = Math.atan2(dy, dx);
     const by = Math.atan2(Math.sin(heading - s.turn), Math.cos(heading - s.turn)); // the short way round
-    const scale = FOOT_FLY_SCALE + (FOOT_LAND_SCALE - FOOT_FLY_SCALE) * t;
+    const scale = z * (FOOT_FLY_SCALE + (FOOT_LAND_SCALE - FOOT_FLY_SCALE) * t);
+    ctx.save();
+    ctx.translate(at.x, at.y);
     ctx.rotate(s.turn + by * Math.min(1, t * 3));
     ctx.scale(scale, scale);
     drawFoot(ctx, playerColor(s.owner), true);
-  });
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
 }
 
 /** Where a player who walked from `q` to `p` was `back` px before `p`, and the direction they walked in there. */
@@ -1023,8 +1001,7 @@ function tilesUntilFull(q: Entity, p: Entity, ticks: number): { paid: number; re
   // One tick: the move is known. More: the way between the two places, as far as legs carry.
   const moved = ticks <= 1 ? Math.abs(p.vx) + Math.abs(p.vy) : Math.min(ticks * speed, Math.abs(p.x - q.x) + Math.abs(p.y - q.y));
   const steps = num(a.steps, 0);
-  // Crates count before the walk of a tick, and so does the recharge itself.
-  let left = num(a.extraIn, 0) - Math.max(0, num(b.crates, 0) - num(a.crates, 0)) * config.crateCutTicks;
+  let left = num(a.extraIn, 0); // the recharge itself counts before the walk of a tick
   let walked = num(a.walked, 0), paid = 0;
   for (let t = 1; t <= ticks; t++) {
     if (--left <= 0) return { paid, rest: walked + (moved * (ticks - t + 1)) / ticks };
@@ -1035,7 +1012,7 @@ function tilesUntilFull(q: Entity, p: Entity, ticks: number): { paid: number; re
     left -= walkCutOf(steps + paid) - walkCutOf(steps + paid - 1);
     if (left <= 0) return { paid, rest: walked + (moved * (ticks - t)) / ticks };
   }
-  return { paid: 0, rest: 0 }; // time was left: a knockout or the 5th crate filled it
+  return { paid: 0, rest: 0 }; // time was left: crates or a knockout filled it
 }
 
 /** Leaves the pair of prints of one tile, whose middle the player passed `back` px before `p`. */
@@ -1048,7 +1025,7 @@ function leavePair(q: Entity, p: Entity, back: number, time: number): void {
   }
 }
 
-/** The tile under way of this player paid: its pair lights up now and takes off for the bomb icon at `lift`. */
+/** The tile under way of this player paid: its pair lights up now and takes off for the bomb bar at `lift`. */
 function launchPair(id: string, lift: number): void {
   let n = 0;
   for (const p of prints) {
@@ -1059,12 +1036,23 @@ function launchPair(id: string, lift: number): void {
   }
 }
 
-/** Footprints of everyone who walks while their slot recharges, from the change between two snapshots: a pair in the middle of
- *  each tile, which flies to the bomb icon when the tile pays. */
+/** Whether a bomb came out of its owner's slot: revenge and spilled bombs did not, and the reactor has no owner. */
+function isSlotBomb(e: Entity): boolean {
+  const type = dataOf(e).type;
+  return e.kind === "bomb" && type !== REVENGE_BOMB && type !== REACTOR_BOMB && type !== SPILL_BOMB;
+}
+
+/** What shortens the recharges, from the change between two snapshots. Footprints of everyone who walks meanwhile: a pair in the
+ *  middle of each tile, which flies to the bomb bar when the tile pays. Crates: the bar jumps at once. */
 function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound: boolean, fx: Fx): void {
   const time = fx.time;
   const fade = (id: string) => { for (const p of prints) if (p.owner === id && p.lift === Infinity) p.out = Math.min(p.out, time); };
   const ticks = Math.max(1, num(dataOf(prev?.["round"]).ticksLeft, 0) - num(dataOf(next["round"]).ticksLeft, 0));
+  const samePhase = dataOf(prev?.["round"]).phase === dataOf(next["round"]).phase; // else ticksLeft starts anew
+  const blasted = new Set<string>(); // whose own bomb went off, and was not lost to water or a crater
+  for (const e of Object.values(prev ?? {})) {
+    if (isSlotBomb(e) && !next[e.id] && Object.values(next).some((o) => o.kind === "blast" && o.x === e.x && o.y === e.y)) blasted.add(str(dataOf(e).owner, ""));
+  }
   for (const p of Object.values(next)) {
     if (p.kind !== "player") continue;
     const q = prev?.[p.id];
@@ -1073,11 +1061,13 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       // Prints that wait for their flight stay down: onSnapshot dropped the flight.
       for (const s of prints) if (s.owner === p.id && time < s.lift) s.lift = Infinity;
       fade(p.id);
-      cutJumps.delete(p.id);
+      barJumps.delete(p.id);
+      barFulls.delete(p.id);
       continue;
     }
     const was = num(a.extraIn, 0), left = num(b.extraIn, 0);
     const full = left <= 0;
+    if (full && (was > 0 || blasted.has(p.id))) barFulls.set(p.id, time); // the latter: the crates of the blast itself filled it
     if (full && was <= 0) { // nothing to walk for
       fade(p.id);
       continue;
@@ -1085,11 +1075,11 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
     const fresh = !full && (was <= 0 || left > was || num(b.steps, 0) < num(a.steps, 0)); // a new recharge
     if (fresh) {
       fade(p.id);
-      cutJumps.delete(p.id);
+      barJumps.delete(p.id);
     }
     const from = fresh ? 0 : num(a.walked, 0), first = fresh ? 0 : num(a.steps, 0);
     const { paid, rest } = full ? tilesUntilFull(q, p, ticks) : { paid: num(b.steps, 0) - first, rest: num(b.walked, 0) };
-    const jumps = (cutJumps.get(p.id) ?? []).filter((j) => time < j.t0 + CUT_FLASH_SECS);
+    const jumps = (barJumps.get(p.id) ?? []).filter((j) => time < j.t0 + CUT_FLASH_SECS);
     for (let i = 0; i <= paid; i++) {
       const mark = (i + 0.5) * C, end = paid * C + rest;
       if (mark > from && mark <= end && (i < paid || !full)) leavePair(q, p, end - mark, time);
@@ -1098,12 +1088,16 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       launchPair(p.id, lift);
       jumps.push({ t0: lift + FOOT_FLY_SECS, ticks: walkCutOf(first + i + 1) - walkCutOf(first + i) });
     }
-    if (paid > 0 && p.id === fx.me) fx.sfx.play("blip", { volume: 0.18 }); // soft: it comes with every tile
+    // What neither time nor tiles explain, crates did. How long a new recharge has run is unknown: less than one crate's worth.
+    const extra = (fresh ? config.extraBombTicks : was - ticks) - left - walkCutOf(first + paid) + walkCutOf(first);
+    if (!full && samePhase && extra >= config.crateCutTicks) jumps.push({ t0: time, ticks: fresh ? extra - (extra % config.crateCutTicks) : extra });
+    // Soft: it comes with every tile. When the slot is full, the louder one of the refill plays instead (onSnapshot).
+    if (paid > 0 && !full && p.id === fx.me) fx.sfx.play("blip", { volume: 0.18 });
     if (full) {
       fade(p.id);
-      cutJumps.delete(p.id);
-    } else if (jumps.length) cutJumps.set(p.id, jumps);
-    else cutJumps.delete(p.id);
+      barJumps.delete(p.id);
+    } else if (jumps.length) barJumps.set(p.id, jumps);
+    else barJumps.delete(p.id);
   }
   // Gone: faded prints, those of players who left, and whatever lay on a tile that is no floor any more.
   const tiles = tilesOf(next["round"]);
@@ -1113,67 +1107,6 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
     if (prev === null || !next[s.owner] || time - s.out >= FOOT_OUT_SECS || time - s.lift >= FOOT_GHOST_SECS || !onFloor(s)) prints.splice(i, 1);
   }
   for (let i = footFlights.length - 1; i >= 0; i--) if (time < footFlights[i].t0 && !onFloor(footFlights[i])) footFlights.splice(i, 1);
-}
-
-/** The one bomb icon above a living player's head, at the same place in every state of the bomb, with the crate segments around it. */
-function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, time: number): void {
-  // From the last snapshot, like bombsOut: the drawn entity lags behind it and would show a ready bomb right after the blast.
-  const now = latest[e.id] ? dataOf(latest[e.id]) : d;
-  const slot = bombSlot(num(now.bombs, config.bombsPerPlayer), bombsOut.has(e.id), num(now.extraIn, 0));
-  const { x, y } = bombIconAt(e);
-  iconSpots.set(e.id, { x, y });
-  const disc = (px: number, py: number, r: number, color: string) => {
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(px, py, r, 0, Math.PI * 2);
-    ctx.fill();
-  };
-  const ring = (color: string, width: number, share = 1, from = 0) => {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.arc(x, y, ICON_R, -Math.PI / 2 + from * Math.PI * 2, -Math.PI / 2 + share * Math.PI * 2);
-    ctx.stroke();
-  };
-  const lit = crateSegments(e);
-  ctx.save();
-  ctx.globalAlpha = 1;
-  drawCrateSegments(ctx, { x, y }, lit);
-  if (slot.state === "ready") {
-    disc(x, y, ICON_R, "#0b0e14");
-    ring("#f4f7ff", 2);
-    const k = lit > 0 ? 0.8 : 1; // the spark stays inside the segments
-    disc(x + ICON_SPARK.dx * k, y - ICON_SPARK.dy * k, ICON_SPARK.r, "#ff9a1f");
-    disc(x + ICON_SPARK.dx * k, y - ICON_SPARK.dy * k, ICON_SPARK.r * 0.45, "#fff3b0");
-  } else if (slot.state === "out") {
-    ctx.globalAlpha = 0.5;
-    ring("#f4f7ff", 2);
-  } else {
-    // Coming back: a dim bomb without a spark, and an orange arc that fills the ring clockwise from the top.
-    ctx.globalAlpha = 0.8;
-    disc(x, y, ICON_REACH, "#0b0e14");
-    ctx.globalAlpha = 0.3;
-    ring("#f4f7ff", ICON_RING_W);
-    ctx.globalAlpha = 0.6;
-    disc(x, y, ICON_R * 0.5, "#8b94a8");
-    ctx.globalAlpha = 1;
-    // What a tile took off is added when its footprints land, at once and bright.
-    const jumps = cutJumps.get(e.id) ?? [];
-    const part = (ticks: number) => ticks / config.extraBombTicks;
-    const share = Math.max(0, slot.share - part(jumps.reduce((n, j) => n + (time < j.t0 ? j.ticks : 0), 0)));
-    if (share > 0) ring("#ff9a1f", ICON_RING_W, share);
-    const landed = jumps.filter((j) => time >= j.t0 && time < j.t0 + CUT_FLASH_SECS).pop();
-    if (landed && share > 0) {
-      ctx.globalAlpha = 1 - ((time - landed.t0) / CUT_FLASH_SECS) ** 2;
-      ring(FOOT_LIGHT, ICON_RING_W + 2, share, Math.max(0, share - part(landed.ticks)));
-      const tip = (share - 0.25) * Math.PI * 2;
-      disc(x + Math.cos(tip) * ICON_R, y + Math.sin(tip) * ICON_R, 3, FOOT_LIGHT);
-    }
-  }
-  ctx.globalAlpha = 1;
-  const t = (time - (refundPops.get(e.id) ?? -Infinity)) / REFUND_POP_SECS;
-  if (t >= 0 && t < 1) popMarks.push({ x, y, t });
-  ctx.restore();
 }
 
 /** Distance from the body's edge to the streak pips: clear of the body's outline and the leader's ring. */
@@ -1538,7 +1471,7 @@ function drawBubble(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, 
 }
 
 /** The bubble's rim, over the leader's red glow so it stays mint, with a small shield on its upper right: clear of the
- *  bomb icon above, the streak pips below and the x2 on the left. */
+ *  bomb bar above, the streak pips below and the x2 on the left. */
 function drawBubbleRim(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>): void {
   const r = e.r + shieldGap(d);
   ctx.save();
@@ -1707,11 +1640,8 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     ctx.fill();
   }
   if (d.shield === true) drawBubbleRim(ctx, e, d);
-  ctx.globalAlpha = 1; // the icon stays solid while the body blinks
-  drawBombIcon(ctx, e, d, fx.time);
+  barSpots.set(e.id, { ...barAt(e), e });
   markStreak(e, d);
-  const share = chargeShare(d);
-  if (share > 0) chargeMarks.push({ x: e.x, y: e.y, share });
   ctx.restore();
 }
 
@@ -1828,20 +1758,6 @@ function drawHeavyBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.arc(tipX, tipY, 2.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
-}
-
-/** The Heavy bomb's ring, filling clockwise from the top over a dark track around (0, 0). */
-function drawChargeRing(ctx: CanvasRenderingContext2D, share: number): void {
-  const arc = (color: string, width: number, alpha: number, part: number) => {
-    ctx.globalAlpha = alpha;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.arc(0, 0, HEAVY_RING_R, -Math.PI / 2, -Math.PI / 2 + part * Math.PI * 2);
-    ctx.stroke();
-  };
-  arc(HEAVY_DARK, HEAVY_RING_W + 2 * HEAVY_EDGE, 0.6, 1);
-  arc(HEAVY_COLOR, HEAVY_RING_W, 1, share);
 }
 
 /** How far the reactor is on its way to the next +1 (0..1); a full ring once it has its maximum range. */
@@ -2357,7 +2273,7 @@ const NAME_ASCENT = 0.95; // of its size, over and under the baseline, with the 
 const NAME_DESCENT = 0.35;
 const NAME_DY_MIN = -60; // the renderer's limits
 const NAME_ALPHA_MIN = 0; // a name without room; a player still sees it at the renderer's 0.3, the stream does not
-const NAME_AIR = 2; // px between the bomb icon and a name at its usual place
+const NAME_AIR = 2; // px between the bomb bar and a name at its usual place
 const NAME_STEP = 2; // px between two candidate places
 const NAME_SETTLE_SECS = 0.3; // a better place must have been free this long before a name goes there
 const NAME_FADE_SECS = 0.15;
@@ -2369,10 +2285,10 @@ const namePx = () => Math.max(NAME_WORLD_MIN_PX, NAME_PX / closeUp);
 interface NameState { up: number; blocked: boolean; dim: number; since: number | null; t: number }
 const nameStates = new Map<string, NameState>(); // by player id
 
-/** Top of everything drawn over a player's middle: rings, bomb icon with its crate segments, or the bomb an armed ghost holds. */
+/** Top of everything drawn over a player's middle: rings, bomb bar, or the bomb an armed ghost holds. */
 function headTop(e: Entity): number {
   const d = dataOf(e), r = e.r;
-  if (d.dead !== true) return r + headroom(d) + 2 * iconReach(e);
+  if (d.dead !== true) return r + headroom(d) + BAR_H;
   if (num(d.revenge, 0) > 0) return r + (d.lead === true ? REVENGE_RING_GAP_LEAD : REVENGE_RING_GAP) + 2 * REVENGE_ICON_R + REVENGE_FUSE_H + 8;
   return d.lead === true ? r + 17 : r + 9;
 }
@@ -2395,11 +2311,11 @@ function placeName(e: Entity, name: string, fx: Fx): { dy: number; dim: number }
   const base = e.y - e.r - 6; // the renderer's baseline without dy
   const boxAt = (dy: number): Box => ({ x: e.x - w / 2, y: base + dy - px * NAME_ASCENT, w, h: px * (NAME_ASCENT + NAME_DESCENT) });
   const top = worldOnScreen().y;
-  // Under the arena's top edge there may be too little room for icon and name: the name then stays inside, over the icon's top.
+  // Under the arena's top edge there may be too little room for bar and name: the name then stays inside, under the bar's top.
   // Never over the face: whoever is that far up is leaving the picture.
   const edge = top + px * NAME_ASCENT - base;
   const inside = edge <= 6 - px * NAME_DESCENT ? edge : -Infinity;
-  // Resting on the own bomb icon; no candidate is lower, so elsewhere a name never covers its own player.
+  // Resting on the own bomb bar; no candidate is lower, so elsewhere a name never covers its own player.
   const lowest = Math.max(NAME_DY_MIN, inside, e.r + 6 - headTop(e) - px * NAME_DESCENT);
   const usual = Math.max(NAME_DY_MIN, inside, lowest - NAME_AIR);
   const near: Box[] = [];
@@ -2480,7 +2396,7 @@ const GRID_COST = 40; // px a place off the event's axes counts as further away
 const UNSTABLE_COST = 120; // the same for a place that something is about to walk into
 
 /** Importance of the events. The local player's own beat others of the same rank, never those above. */
-const RANK = { winner: 8, bounty: 7, blastGrow: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2, bomb: 1 } as const;
+const RANK = { winner: 8, bounty: 7, blastGrow: 6, spill: 5, knockout: 4, revenge: 3, pickup: 2 } as const;
 
 interface Point { x: number; y: number }
 export interface Box { x: number; y: number; w: number; h: number }
@@ -2505,9 +2421,7 @@ function offerText(fx: Fx, rank: number, text: string, color: string, x: number,
 function forgetFrame(): void {
   bodies.length = 0;
   discs.length = 0;
-  chargeMarks.length = 0;
-  popMarks.length = 0;
-  iconSpots.clear();
+  barSpots.clear();
   nameTags.clear();
   nameWidths.clear();
   self = null;
@@ -2546,10 +2460,10 @@ function recordBody(e: Entity, fx: Fx): void {
     add(side, armed ? headTop(e) : side, side, side);
     return;
   }
-  const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0, chargeShare(d) > 0 ? HEAVY_ROOM : 0);
+  const side = Math.max(r + 8, lead, d.shield === true ? r + shieldGap(d) + 6 : 0);
   add(side, side, side, side);
   const top = headTop(e);
-  add(iconReach(e), top, iconReach(e), 0); // the bomb icon: narrower than the rings
+  add(BAR_W / 2, top, BAR_W / 2, BAR_H - top); // the bomb bar
   const streak = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
   if (streak > 0) {
     const half = ((streak - 1) * STREAK_PIP_GAP) / 2 + STREAK_PIP_R + 2, y = r + streakDrop(d);
@@ -2674,37 +2588,20 @@ function knockoutsScored(a: Record<string, unknown>, b: Record<string, unknown>)
   return num(b.pend, 0) + num(b.ko, 0) - num(a.ko, 0) - kept;
 }
 
-/** Whether a crate filled this player's empty slot between two snapshots of a round: every cratesPerRefund-th does. The blast
- *  that emptied the slot may fall into the same step, so `bombs` need not rise. A bomb still on the field was not refunded. */
-function crateRefund(id: string, prev: Readonly<Ents>, next: Readonly<Ents>): boolean {
-  const a = dataOf(prev[id]), b = dataOf(next[id]);
-  const refunds = (d: Record<string, unknown>) => Math.floor(num(d.crates, 0) / config.cratesPerRefund);
-  if (refunds(b) <= refunds(a) || num(b.bombs, 0) <= 0) return false;
-  return num(a.bombs, config.bombsPerPlayer) <= 0 || Object.values(prev).some((e) => {
-    const { type, owner } = dataOf(e);
-    return e.kind === "bomb" && owner === id && type !== REVENGE_BOMB && type !== SPILL_BOMB && !next[e.id]; // it went off
-  });
-}
-
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart, shatters, refundPops, cutJumps]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart, shatters, barJumps, barFulls]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
-  for (const list of [shards, footFlights]) {
-    for (let i = list.length - 1; i >= 0; i--) {
-      const p = next[list[i].owner];
-      if (!sameRound || !p || dataOf(p).dead === true) list.splice(i, 1);
-    }
+  for (let i = footFlights.length - 1; i >= 0; i--) {
+    const p = next[footFlights[i].owner];
+    if (!sameRound || !p || dataOf(p).dead === true) footFlights.splice(i, 1);
   }
   trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
   for (const e of Object.values(next)) {
-    // Revenge and spilled bombs are not out of the owner's slot, and the reactor has no owner.
-    const type = dataOf(e).type;
-    if (e.kind !== "bomb" || type === REVENGE_BOMB || type === REACTOR_BOMB || type === SPILL_BOMB) continue;
-    bombsOut.add(str(dataOf(e).owner, ""));
+    if (isSlotBomb(e)) bombsOut.set(str(dataOf(e).owner, ""), dataOf(e).type === HEAVY_BOMB);
   }
   if (!prev) return;
   const pr = dataOf(prev["round"]), nr = dataOf(next["round"]);
@@ -2722,7 +2619,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); refundPops.clear(); flashStart = -Infinity; koHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); flashStart = -Infinity; koHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) {
     offerText(fx, RANK.blastGrow, `BLAST +${num(nr.level, 0) * config.blastGrowCells}`, BLAST_GROW_COLOR, scene.width / 2, C);
   }
@@ -2742,7 +2639,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       }
       if (t1[i] !== ".") continue;
       fx.particles.emit({ x, y, count: 14, color: CRATE_COLOR, speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
-      throwShards(i % COLS, Math.floor(i / COLS), x, y, prev, next, fx);
     }
   }
 
@@ -2863,21 +2759,14 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
       }
     }
     const scored = pr.round === nr.round && knockoutsScored(a, b) > 0;
-    const refunded = pr.round === nr.round && crateRefund(p.id, prev, next);
-    if (refunded && b.dead !== true) { // a ghost has no bomb icon
-      refundPops.set(p.id, fx.time);
-      fx.particles.emit({ ...bombIconAt(p), count: 14, color: CRATE_COLOR, speed: 130, life: 0.45, size: 3.5, drag: 3, additive: false });
-    }
-    // Recharged, by crates or by time. A knockout fills the slot too, but has its own text.
-    if (mine && !scored && pr.round === nr.round && (refunded || num(b.bombs, 0) > num(a.bombs, Infinity))) {
-      offerText(fx, RANK.bomb, refunded ? `${config.cratesPerRefund} CRATES: BOMB!` : "BOMB READY", refunded ? CRATE_COLOR : "#ffb02e", p.x, p.y, true);
-    }
+    // Recharged. A knockout fills the slot too, but has its own sound.
+    if (mine && !scored && pr.round === nr.round && num(b.bombs, 0) > num(a.bombs, Infinity)) fx.sfx.play("blip", { volume: 0.5 });
     // Every viewer sees who scored. A round reset drops scores to 0, so its gain is negative.
     const gain = num(b.score, 0) - num(a.score, 0);
     if (gain > 0) scoreFountain(p, gain, fx);
     if (scored && mine) fx.sfx.play("coin");
-    // Their pot is banked, or crates gave their bomb back. At the end of a round its own sound plays instead.
-    if (mine && nr.phase !== "results" && (refunded || num(b.ko, 0) > num(a.ko, 0))) fx.sfx.play("powerup");
+    // Their pot is banked. At the end of a round its own sound plays instead.
+    if (mine && nr.phase !== "results" && num(b.ko, 0) > num(a.ko, 0)) fx.sfx.play("powerup");
     if (a.dead === true && b.dead !== true && mine) fx.sfx.play("powerup", { volume: 0.5 });
     if (num(b.bountySeq, 0) > num(a.bountySeq, 0)) {
       // The points paid at once; the knockout itself waits in the pot.
@@ -3094,26 +2983,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   ghostMarks.length = 0;
-  for (const m of chargeMarks) {
-    const s = fx.camera.worldToScreen(m.x, m.y);
-    ctx.save();
-    ctx.translate(s.x, s.y);
-    ctx.scale(fx.camera.zoom, fx.camera.zoom);
-    drawChargeRing(ctx, m.share);
-    ctx.restore();
-  }
-  chargeMarks.length = 0;
-  drawShards(ctx, fx);
+  drawBars(ctx, fx);
   drawFootFlights(ctx, fx);
-  for (const m of popMarks) {
-    const s = fx.camera.worldToScreen(m.x, m.y);
-    ctx.save();
-    ctx.translate(s.x, s.y);
-    ctx.scale(fx.camera.zoom, fx.camera.zoom);
-    drawRefundPop(ctx, m.t);
-    ctx.restore();
-  }
-  popMarks.length = 0;
+  barSpots.clear();
   drawSpills(ctx, fx);
   const layout = hudLayout(W, H);
   drawEventText(ctx, fx, layout.arena);

@@ -801,22 +801,20 @@ describe("bomb slot", () => {
   });
 
   describe("crates", () => {
-    const crates = (w: World, id = "a") => pl(w, id).data.crates;
     const brick = (w: World, ...cells: [number, number][]) => { for (const [x, y] of cells) setTile(w, x, y, "b"); };
 
     it("a blast without crates leaves the full recharge", () => {
       const w = arena({ a: [1, 1] });
-      expect(crates(w)).toBe(0);
       blastOnce(w);
-      expect([crates(w), slot(w)]).toEqual([0, [0, 60]]);
-      expect([config.crateCutTicks, config.cratesPerRefund]).toEqual([30, 5]);
+      expect(slot(w)).toEqual([0, 60]);
+      expect(config.crateCutTicks).toBe(30);
     });
 
     it("one crate takes 30 ticks (2 s) off the recharge that its own blast started", () => {
       const w = arena({ a: [1, 1] });
       brick(w, [2, 1]);
       blastOnce(w);
-      expect([tileAt(rd(w), 2, 1), crates(w), slot(w)]).toEqual([".", 1, [0, 30]]);
+      expect([tileAt(rd(w), 2, 1), slot(w)]).toEqual([".", [0, 30]]);
       tick(w, {}, 29);
       expect(slot(w)).toEqual([0, 1]);
       tick(w);
@@ -827,27 +825,23 @@ describe("bomb slot", () => {
       const w = arena({ a: [1, 1] });
       brick(w, [2, 1], [1, 2]);
       blastOnce(w);
-      expect([crates(w), slot(w)]).toEqual([2, [1, 0]]);
+      expect(slot(w)).toEqual([1, 0]);
       tick(w, { a: bomb });
       expect(bombs(w).map((b) => b.data.owner)).toEqual(["a"]);
     });
 
-    it("every 5th crate fills the slot at once, the others only cut", () => {
-      for (const [before, left] of [[3, 30], [4, 0], [5, 30], [8, 30], [9, 0]]) {
-        const w = arena({ a: [1, 1] });
-        pl(w, "a").data.crates = before;
+    it("each crate takes exactly 30 ticks off, however many the player broke before: none fills the slot beyond that", () => {
+      const w = arena({ a: [1, 1] });
+      noSink(w);
+      noCraters(w);
+      for (let nth = 1; nth <= 12; nth++) { // one crate per recharge
+        put(w, "a", 1, 1);
         brick(w, [2, 1]);
         blastOnce(w);
-        expect({ before, crates: crates(w), slot: slot(w) }).toEqual({ before, crates: before + 1, slot: [left ? 0 : 1, left] });
+        expect({ nth, tile: tileAt(rd(w), 2, 1), slot: slot(w) }).toEqual({ nth, tile: ".", slot: [0, config.extraBombTicks - config.crateCutTicks] });
+        tick(w, {}, config.extraBombTicks - config.crateCutTicks);
+        expect({ nth, slot: slot(w) }).toEqual({ nth, slot: [1, 0] });
       }
-    });
-
-    it("passing the 5th within one blast is enough", () => {
-      const w = arena({ a: [1, 1] });
-      pl(w, "a").data.crates = 4;
-      brick(w, [2, 1], [1, 2]);
-      blastOnce(w);
-      expect([crates(w), slot(w)]).toEqual([6, [1, 0]]);
     });
 
     it("crates broken by someone else's bomb count for whoever set it off", () => {
@@ -859,8 +853,8 @@ describe("bomb slot", () => {
       bombOf(w, "a").data.fuse = 1;
       tick(w);
       expect([tileAt(rd(w), 4, 1), blasts(w).length]).toEqual([".", 2]);
-      expect([crates(w, "a"), slot(w, "a")]).toEqual([1, [0, 30]]);
-      expect([crates(w, "b"), slot(w, "b")]).toEqual([0, [0, 60]]);
+      expect(slot(w, "a")).toEqual([0, 30]);
+      expect(slot(w, "b")).toEqual([0, 60]);
     });
 
     it("a crate whose chain nobody started counts for nobody", () => {
@@ -871,41 +865,35 @@ describe("bomb slot", () => {
         put(w, "a", 5, 5);
         Object.assign(bombOf(w, "a").data, { fuse: 1, rootOwner: root });
         tick(w);
-        expect([tileAt(rd(w), 2, 1), crates(w), slot(w)]).toEqual([".", 0, [0, 60]]);
+        expect([tileAt(rd(w), 2, 1), slot(w)]).toEqual([".", [0, 60]]);
       }
     });
 
-    it("broken while the own bomb still lies on the field, they only count: no second bomb", () => {
+    it("broken while the own bomb still lies on the field, they gain nothing: no second bomb", () => {
       const w = arena({ a: [9, 9], b: [1, 1] });
-      pl(w, "a").data.crates = 4; // even the 5th
       brick(w, [2, 1]);
       tick(w, { a: bomb, b: bomb });
       put(w, "a", 5, 5);
       put(w, "b", 7, 7);
       Object.assign(bombOf(w, "b").data, { fuse: 1, rootOwner: "a" });
       tick(w);
-      expect([crates(w), slot(w), bombs(w).length]).toEqual([5, [1, 0], 1]);
+      expect([tileAt(rd(w), 2, 1), slot(w), bombs(w).length]).toEqual([".", [1, 0], 1]);
       tick(w, { a: bomb });
       expect(bombs(w).map((b) => [b.data.cx, b.data.cy])).toEqual([[9, 9]]);
     });
 
-    it("a ghost's bomb earns them too, and the count survives the own knockout until a new round", () => {
+    it("a ghost's bomb earns the cut too, and the recharge runs on from there", () => {
       const w = arena({ a: [1, 1], b: [13, 11] });
       brick(w, [2, 1]);
       tick(w, { a: bomb });
-      pl(w, "a").data.crates = 2;
       hit(w, "a", "b");
-      expect(crates(w)).toBe(2);
       bombOf(w, "a").data.fuse = 1;
       tick(w);
-      expect([pl(w, "a").data.dead, crates(w), slot(w)]).toEqual([true, 3, [0, 30]]);
-      tick(w, {}, config.respawnTicks);
-      expect([pl(w, "a").data.dead, crates(w)]).toEqual([false, 3]);
-      rd(w).ticksLeft = 1;
-      tick(w, {}, config.resultsSeconds * config.tickHz);
-      expect([rd(w).round, crates(w)]).toEqual([1, 3]);
+      expect([pl(w, "a").data.dead, tileAt(rd(w), 2, 1), slot(w)]).toEqual([true, ".", [0, 30]]);
+      tick(w, {}, 29);
+      expect(slot(w)).toEqual([0, 1]);
       tick(w);
-      expect([rd(w).round, crates(w)]).toEqual([2, 0]);
+      expect([pl(w, "a").data.dead, slot(w)]).toEqual([true, [1, 0]]);
     });
   });
 
@@ -1049,7 +1037,7 @@ describe("bomb slot", () => {
       const ways: Record<string, (w: World) => void> = {
         time: (w) => { pl(w, "a").data.extraIn = 1; tick(w); },
         crates: (w) => {
-          pl(w, "a").data.crates = config.cratesPerRefund - 1;
+          pl(w, "a").data.extraIn = config.crateCutTicks;
           setTile(w, 9, 1, "b");
           spawn<BombData>(w, { kind: "bomb", x: centre(8), y: centre(1), r: 1, data: { owner: "b", rootOwner: "a", fuse: 1, fuseMax: 1, range: 1, type: "normal", cx: 8, cy: 1 } });
           tick(w);
