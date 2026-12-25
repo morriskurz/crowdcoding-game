@@ -1,7 +1,8 @@
 // Idle bots (owner decisions): an old week's game feels alive when someone drops in, and the current
 // game is never an empty arena on stream, at ~zero cost. Bots are server-side players, never fake WebSocket clients: they join through
 // the game's own rules.join, get one input per tick like every player, and rules.step moves them.
-// They exist only while at least one real player or spectator is connected (the room does not tick otherwise).
+// They play only while at least one real player or spectator is connected: an empty room does not tick, its bots
+// stand still and go on with their scores when somebody comes back.
 // The AI is deterministic: a pure function of the world and the bot's number, no clocks, no RNG.
 import { joinPlayer, leavePlayer, type GameRules, type Input, type World } from "@tcg/shared";
 
@@ -118,6 +119,12 @@ export class Bots {
       this.ids.push(id);
       joinPlayer(w, rules, id, botLabel(this.names[n - 1], n));
     }
+  }
+
+  /** Take over the bots a saved world still holds (bot:1..bot:k), so a restarted room keeps their scores. */
+  adopt(w: World): void {
+    this.ids = [];
+    while (`${BOT_PREFIX}${this.ids.length + 1}` in w.names) this.ids.push(`${BOT_PREFIX}${this.ids.length + 1}`);
   }
 
   /** New top names: bots already in the world are renamed in place (clients draw names from w.names). */

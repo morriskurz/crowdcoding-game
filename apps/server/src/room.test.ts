@@ -92,7 +92,7 @@ describe("Room tick lifecycle", () => {
 });
 
 describe("archived room bots", () => {
-  it("appear only while a real player is connected, fill to BOT_FILL, leave with the last player", async () => {
+  it("appear only while a real player is connected, fill to BOT_FILL, freeze when the last player leaves", async () => {
     const r = await room("oldgame");
     expect(r.archived).toBe(true);
     expect(Object.keys(r.world.names)).toEqual([]);
@@ -121,8 +121,7 @@ describe("archived room bots", () => {
     r.onClose(a);
     expect(r.bots.ids.length).toBe(BOT_FILL - 1);
     r.onClose(b);
-    expect(r.bots.ids).toEqual([]);
-    expect(Object.keys(r.world.names)).toEqual([]);
+    expect(Object.keys(r.world.names)).toEqual(r.bots.ids); // only the frozen bots are left
     expect(vi.getTimerCount()).toBe(0);
     expect(await health(r)).toMatchObject({ bots: 0, players: 0, ticking: false });
   });
@@ -139,8 +138,22 @@ describe("archived room bots", () => {
     expect(Object.keys(r.world.names)).toContain("a");
     expect(JSON.parse((r as any).sent.at(-1)).archived).toBeUndefined();
     r.onClose(a);
+    expect(r.bots.ids.length).toBe(CURRENT_FILL);
+  });
+
+  it("keep their scores while the room is empty for a moment (the stream shows a prototype for a minute)", async () => {
+    const r = await room("main");
+    const s = conn("s");
+    r.onConnect(s, watch());
+    sec(1);
+    r.world.entities["bot:3"].data = { ...(r.world.entities["bot:3"].data as object), score: 7 };
+    const before = JSON.stringify(r.world);
     r.onClose(s);
-    expect(r.bots.ids).toEqual([]);
+    sec(60);
+    expect(JSON.stringify(r.world)).toBe(before);
+    r.onConnect(conn("s2"), watch());
+    expect(JSON.stringify(r.world)).toBe(before);
+    expect(r.bots.ids.length).toBe(CURRENT_FILL);
   });
 
   it("bots carry the chat's top suggester names and pick up new ones every BOT_NAMES_MS", async () => {
@@ -211,12 +224,12 @@ describe("spectators", () => {
     r.onConnect(s, watch());
     expect(r.bots.ids.length).toBe(BOT_FILL);
     r.onClose(s);
-    expect(r.bots.ids).toEqual([]);
+    expect(await health(r)).toMatchObject({ bots: 0, players: 0, ticking: false });
   });
 });
 
 describe("world persistence", () => {
-  it("a restarted room of the same build continues the saved world, without the old connections", async () => {
+  it("a restarted room of the same build continues the saved world with its bots, without the old connections", async () => {
     const store = storage();
     const r = await room("main", store);
     r.onConnect(conn("a"), req("alice"));
@@ -224,10 +237,27 @@ describe("world persistence", () => {
     await Promise.resolve();
     const r2 = await room("main", store);
     expect(r2.world.tick).toBeGreaterThanOrEqual(SAVE_EVERY_TICKS);
-    expect(Object.keys(r2.world.names)).toEqual([]);
+    expect(r2.bots.ids.length).toBe(CURRENT_FILL - 1);
+    expect(Object.keys(r2.world.names)).toEqual(r2.bots.ids);
     expect(r2.world.entities.a).toBeUndefined();
     expect(r2.world.tick % SAVE_EVERY_TICKS).toBe(0);
     expect(Object.values(r2.world.entities).some((e) => e.kind !== "player")).toBe(true); // the level came back
+  });
+
+  it("an empty room saves at once, and its bots go on with their scores after an eviction", async () => {
+    const store = storage();
+    const r = await room("main", store);
+    const s = conn("s");
+    r.onConnect(s, watch());
+    sec(1);
+    r.world.entities["bot:3"].data = { ...(r.world.entities["bot:3"].data as object), score: 7 };
+    const before = JSON.stringify(r.world);
+    r.onClose(s);
+    await Promise.resolve();
+    const r2 = await room("main", store);
+    r2.onConnect(conn("s2"), watch());
+    expect(JSON.stringify(r2.world)).toBe(before);
+    expect(r2.bots.ids).toEqual(r.bots.ids);
   });
 
   it("a new build starts a fresh world", async () => {
