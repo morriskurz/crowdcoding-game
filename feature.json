@@ -1,9 +1,9 @@
 {
-  "id": "71",
-  "spec": "At 60s, the arena edge crumbles one tile inward every 4s; anyone caught is knocked out and credited to the last player who hit them.",
+  "id": "73",
+  "spec": "Replace the separate crater and pillar overlays with one 32px dark-gray cracked-tile marker; pillars add a 4px white rim. Both rules stay and the second overlay is removed.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/71-bomber-20261101",
+  "branch": "f/73-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-25T06:10:22.843Z"
+  "updatedAt": "2026-12-25T07:13:36.482Z"
 }

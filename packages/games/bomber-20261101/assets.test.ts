@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
+import type * as Assets from "./assets.js";
 import { barAlphas, barFill, barLabel, bombSlot, chargeShare, closeUpFor, crumbleGlow, crumbleStage, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, WATER } from "./rules.js";
@@ -3650,21 +3651,30 @@ describe("craters", () => {
   const HOT = "#ff2414", CRACK = "#0a0406", STONE = "#a89f92", SPLASH = "#c9ecff", BUBBLE = "#d8f2ff";
   const AT = 5 * cols + 7, X = 7.5 * cell, Y = 5.5 * cell;
 
-  /** Records rects, fills, strokes, images, scales and the length of each stroked path. */
+  type Path = { style: string; pts: number[][]; box: number[] };
+  type Line = Path & { len: number; width: number; dash: number[] };
+  /** Records rects, fills, strokes, images, scales and the points and length of each path. */
   function recCtx() {
     const rects: { style: string; alpha: number; x: number; y: number }[] = [];
-    const fills: string[] = [], strokes: { style: string; len: number }[] = [], scales: number[] = [], texts: string[] = [];
+    const fills: string[] = [], shapes: Path[] = [], strokes: Line[] = [], scales: number[] = [], texts: string[] = [];
     const images: { img: unknown; x: number; y: number }[] = [];
-    let len = 0, px = 0, py = 0;
+    let len = 0, px = 0, py = 0, pts: number[][] = [], dash: number[] = [];
+    const path = (style: unknown): Path => {
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      return { style: String(style), pts, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
+    };
     const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
       get(t, prop) {
         if (prop === "globalAlpha") return t.globalAlpha;
-        if (prop === "beginPath") return () => { len = 0; };
-        if (prop === "moveTo") return (x: number, y: number) => { px = x; py = y; };
-        if (prop === "lineTo") return (x: number, y: number) => { len += Math.hypot(x - px, y - py); px = x; py = y; };
+        if (prop === "beginPath") return () => { len = 0; pts = []; };
+        if (prop === "moveTo") return (x: number, y: number) => { px = x; py = y; pts.push([x, y]); };
+        if (prop === "lineTo") return (x: number, y: number) => { len += Math.hypot(x - px, y - py); px = x; py = y; pts.push([x, y]); };
+        if (prop === "arcTo") return (...a: number[]) => { pts.push(a.slice(0, 2), a.slice(2, 4)); };
+        if (prop === "roundRect") return (x: number, y: number, w: number, h: number) => { pts.push([x, y], [x + w, y + h]); };
+        if (prop === "setLineDash") return (d: number[]) => { dash = d; };
         if (prop === "fillRect") return (x: number, y: number) => { rects.push({ style: String(t.fillStyle), alpha: Number(t.globalAlpha), x, y }); };
-        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); };
-        if (prop === "stroke") return () => { strokes.push({ style: String(t.strokeStyle), len }); };
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); shapes.push(path(t.fillStyle)); };
+        if (prop === "stroke") return () => { strokes.push({ ...path(t.strokeStyle), len, width: Number(t.lineWidth), dash }); };
         if (prop === "scale") return (k: number) => { scales.push(k); };
         if (prop === "drawImage") return (img: unknown, x: number, y: number) => { images.push({ img, x, y }); };
         if (prop === "fillText" || prop === "strokeText") return (s: string) => { texts.push(s); };
@@ -3673,7 +3683,7 @@ describe("craters", () => {
         return () => undefined;
       },
     });
-    return { ctx, rects, fills, strokes, scales, texts, images };
+    return { ctx, rects, fills, shapes, strokes, scales, texts, images };
   }
   beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) }); });
   afterEach(() => { vi.unstubAllGlobals(); });
@@ -3690,13 +3700,46 @@ describe("craters", () => {
     return c;
   }
 
-  it("draws a crater as a picture of its own: no brick, floor, pillar or sea", () => {
-    const pillar = AT + 1, brick = AT + 2, floor = AT + 3, floor2 = AT + 4;
-    const c = background(round({ tiles: tiles({ [AT]: CRATER, [pillar]: "#", [brick]: "b" }) }));
-    const at = (i: number) => c.images.find((m) => m.x === (i % cols) * cell && m.y === Math.floor(i / cols) * cell)?.img;
-    expect(at(AT)).toBeDefined();
-    for (const other of [pillar, brick, floor, floor2]) expect(at(AT)).not.toBe(at(other));
-    expect(c.rects.some((q) => q.style === "#123f78" || q.style === "#f1dfa9")).toBe(false);
+  const MARK = "#606168", RIM = "#ffffff";
+  const imagesAt = (c: ReturnType<typeof recCtx>, i: number) =>
+    c.images.filter((m) => Math.abs(m.x - (i % cols) * cell) < 15 && Math.abs(m.y - Math.floor(i / cols) * cell) < 15).map((m) => m.img);
+
+  it("marks a crater with a cracked gray square on the floor, and a sealed one with the same square in a white rim", async () => {
+    // A fresh copy of the art, to see what is drawn into its pictures.
+    const made = new Map<unknown, ReturnType<typeof recCtx>>();
+    vi.stubGlobal("document", { createElement: () => { const c = recCtx(), el = { width: 0, height: 0, getContext: () => c.ctx }; made.set(el, c); return el; } });
+    vi.resetModules();
+    const fresh = await vi.importActual<typeof Assets>("./assets.js");
+    const side = config.craterMarkPx, edge = (cell - side) / 2;
+    const square = [edge, edge, edge + side, edge + side];
+    for (const i of [AT, AT + 1, AT + 2]) {
+      const look = (tile: string) => {
+        fresh.onSnapshot(null, { round: round({ tiles: tiles({ [i]: tile }) }) }, mockFx(79000));
+        const c = recCtx();
+        fresh.drawBackground(c.ctx, mockFx(79000));
+        const [under, mark, ...more] = imagesAt(c, i);
+        expect(more).toEqual([]);
+        expect(under).toBe(imagesAt(c, i + (i % cols < cols - 3 ? 2 : -2))[0]); // the floor's own picture
+        return made.get(mark)!;
+      };
+      const open = look(CRATER), sealed = look(PILLAR);
+      for (const c of [open, sealed]) {
+        expect(c.shapes.map(({ style, box }) => ({ style, box }))).toEqual([{ style: MARK, box: square }]);
+        expect([c.rects, c.images]).toEqual([[], []]);
+      }
+      const cracks = (c: typeof open) => c.strokes.filter((q) => q.style === CRACK);
+      expect(cracks(open)).toHaveLength(1);
+      expect(cracks(sealed)).toEqual(cracks(open));
+      const [x0, y0, x1, y1] = cracks(open)[0].box;
+      for (const v of [x0 - edge, y0 - edge, x1 - edge - side, y1 - edge - side]) expect(Math.abs(v)).toBeLessThan(1); // to its edges
+      expect(open.strokes).toHaveLength(1);
+      expect(sealed.strokes).toHaveLength(2);
+      // The rim lies around the square and fills the cell.
+      const rim = sealed.strokes.find((q) => q.style === RIM)!, half = config.pillarRimPx / 2;
+      expect(rim.width).toBe(config.pillarRimPx);
+      expect(rim.dash).toEqual([]);
+      expect(rim.box).toEqual([edge - half, edge - half, edge + side + half, edge + side + half]);
+    }
   });
 
   it("warns on the marked tile only, while it is marked, with cracks that grow to its edges", () => {
@@ -3785,12 +3828,11 @@ describe("craters", () => {
     expect(fall("j", PILLAR).map((s) => s.wet)).toEqual([false, false, false, false, false]); // sealed while they are a ghost
   });
 
-  const RIM = "#ffc14d";
   const sealer = (seal: number, over: Record<string, unknown> = {}, id = "s", x = X) => ent(id, "player", { seal, dead: false, ...over }, x, Y);
   const pit = (over: Record<string, unknown> = {}) => round({ tiles: tiles({ [AT]: CRATER }), ...over });
   const pillar = (left: number, over: Record<string, unknown> = {}) => round({ tiles: tiles({ [AT]: PILLAR }), pillars: [{ i: AT, left }], ...over });
 
-  it("fills a crater with stone and closes an arc while a living player stays in it, smoothly", () => {
+  it("builds the white rim around a crater while a living player stays in it, smoothly", () => {
     const share = (ents: Ents, since = 0) => {
       onSnapshot(null, ents, mockFx(80500));
       return sealing(80500 + since).get(AT);
@@ -3807,50 +3849,52 @@ describe("craters", () => {
       const p = sealer(seal), c = recCtx();
       onSnapshot(null, { round: pit(), s: p }, mockFx(80600));
       drawBackground(c.ctx, mockFx(80600));
-      const under = c.fills.length;
+      const under = c.fills.length + c.strokes.length + c.images.length;
       drawEntity(c.ctx, p, mockFx(80600));
-      return { under, arc: c.strokes.find((q) => q.style === RIM)?.len ?? 0, texts: c.texts };
+      return { under, rims: c.strokes.filter((q) => q.style === RIM), texts: c.texts };
     };
-    const steps = [0, 3, 6, 9, 12, 15].map(look);
-    for (let i = 1; i < steps.length; i++) {
-      if (i < 5) expect(steps[i].under).toBeGreaterThan(steps[i - 1].under); // more stones, all there a little before the end
-      expect(steps[i].arc).toBeGreaterThan(steps[i - 1].arc);
+    const [none, ...steps] = [0, 3, 6, 9, 12, 15].map(look);
+    expect(none.rims).toEqual([]);
+    const half = (config.craterMarkPx + config.pillarRimPx) / 2;
+    for (const { under, rims, texts } of steps) {
+      expect(under).toBe(none.under); // nothing fills the crater
+      expect(rims).toHaveLength(1);
+      // Where the finished pillar has its rim, and as wide: no jump.
+      expect(rims[0].box).toEqual([X - half, Y - half, X + half, Y + half]);
+      expect(rims[0].width).toBe(config.pillarRimPx);
+      expect(texts).toEqual([]);
     }
-    expect(steps[5].arc).toBeGreaterThan(4 * cell); // all around the tile
-    expect(steps.flatMap((s) => s.texts)).toEqual([]);
+    const built = steps.map((s) => s.rims[0].dash);
+    expect(built.pop()).toEqual([]); // whole
+    for (let i = 0; i < built.length; i++) expect(built[i][0]).toBeGreaterThan(i ? built[i - 1][0] : 0);
+    expect(built[3][0] / built[3][1]).toBeCloseTo(11 / 14);
   });
 
-  it("draws a sealed crater as a block of its own that pops up, cracks and trembles at the end", () => {
-    const wall = AT + 1, brick = AT + 2, floor = AT + 3;
-    const look = (left: number, time = 80700, since = 0) => {
-      const c = background(pillar(left, { tiles: tiles({ [AT]: PILLAR, [wall]: "#", [brick]: "b" }) }), time, since);
-      const near = c.images.filter((m) => Math.abs(m.x - (X - cell / 2)) < 15 && Math.abs(m.y - (Y - cell / 2)) < 15);
-      return { ...c, top: near[near.length - 1], crack: c.strokes.find((q) => q.style === CRACK)?.len ?? 0 };
+  it("swells a pillar up when it is sealed and trembles it at the end, with no cracks growing over it", () => {
+    const look = (left: number) => {
+      const c = background(pillar(left), 80700);
+      return { ...c, top: c.images[c.images.length - 1] };
     };
-    const fresh = look(config.sealedTicks);
-    for (const i of [wall, brick, floor]) {
-      const other = fresh.images.find((m) => m.x === (i % cols) * cell && m.y === Math.floor(i / cols) * cell)!;
-      expect(other.img).not.toBe(fresh.top.img);
-    }
-    expect(background(pit()).images.some((m) => m.img === fresh.top.img)).toBe(false);
-    const cracks = [150, 130, 100, 60, 30].map((left) => look(left).crack);
-    expect(cracks.slice(0, 2)).toEqual([0, 0]);
-    for (let i = 2; i < cracks.length; i++) expect(cracks[i]).toBeGreaterThan(cracks[i - 1]);
+    const lefts = [150, 130, 100, 60, 30, 10, 1], looks = lefts.map(look);
+    expect(looks.flatMap((c) => c.strokes.filter((q) => q.style === CRACK))).toEqual([]);
+    expect(new Set(looks.map((c) => c.top.img)).size).toBe(1); // one picture all along
+    expect(background(pit()).images.some((m) => m.img === looks[0].top.img)).toBe(false);
+    expect(looks.flatMap((c) => c.texts)).toEqual([]);
     const off = (left: number) => Math.hypot(look(left).top.x - (X - cell / 2), look(left).top.y - (Y - cell / 2));
     expect(Math.max(...[150, 90, 40, 25].map(off))).toBe(0);
     const shakes = [18, 14, 10, 6, 2].map(off);
     expect(Math.min(...shakes)).toBeGreaterThan(0);
     expect(Math.max(...shakes)).toBeLessThan(2.5);
-    expect(look(10).texts).toEqual([]);
 
-    // The pop: only for one that was just sealed.
+    // The pop: only for one that was just sealed. It starts at full size, where the arc closed.
     onSnapshot({ round: pit() }, { round: pillar(150) }, mockFx(80800));
     const x = (since: number) => {
       const c = recCtx();
       drawBackground(c.ctx, mockFx(80800 + since));
       return c.images[c.images.length - 1].x;
     };
-    expect(x(0)).toBeGreaterThan(X - cell / 2 + 5);
+    expect(x(0)).toBe(X - cell / 2);
+    expect(x(0.075)).toBeLessThan(X - cell / 2 - 5);
     expect(x(0.2)).toBe(X - cell / 2);
   });
 

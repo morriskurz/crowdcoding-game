@@ -1,51 +1,53 @@
 {
-  "intent": "60 s into a round the arena's edge breaks away one tile ring every 4 s until only a small core is left, so everybody has to run inward at once; whoever is caught on a ring is knocked out, and the rival whose blast last hit them this round gets the knockout.",
+  "intent": "Craters and the pillars they become now share one simple look: a small dark-gray cracked tile. A thick white rim around that tile means it is a pillar that blocks walkers and blasts; no rim means it is an open crater. The old pit picture and the stone block with its own cracks are gone, so a player reads the state from one sign.",
   "accept": [
-    "No ring falls before 60 s of play; then one ring falls at 60 s, 64 s and 68 s, and the core stays for the rest of the round (rules test)",
-    "A player caught on a falling ring is knocked out and the last rival whose blast knocked them out, broke their shield or shoved them this round is credited like for any knockout; without such a rival nobody is credited (rules test)",
-    "The outer ring looks cracked during the countdown, breaks up more and more in the last seconds, and falls away in pieces when its time is up",
-    "The one status line under the clock counts down to the crumbling edge; no new text on the field",
-    "Bots run inward and most survive the collapse, and nobody respawns on a ring that is about to fall"
+    "An open crater is drawn as one 32 px dark-gray tile with dark cracks, centred in its cell and clearly different from floor, brick and wall in a late-round screenshot",
+    "A sealed crater is drawn as the same cracked tile plus a 4 px white rim, readable at phone size as 'blocked' (screenshot)",
+    "The old pit art, the raised stone block, the cracks growing over it and the stones filling the pit are deleted from assets.ts, and nothing new is drawn in their place",
+    "The rules are unchanged: rules.ts has no diff, craters still open and swallow players, and standing in one for 1 s still makes a blocking pillar for 10 s (existing rules tests)",
+    "No new text on the field"
   ],
   "rounds": [
     {
       "verdict": "pass",
-      "score": 4,
+      "score": 3,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "No ring falls before 60 s of play; then one ring falls at 60 s, 64 s and 68 s, and the core stays for the rest of the round (rules test)",
+          "text": "An open crater is drawn as one 32 px dark-gray tile with dark cracks, centred in its cell and clearly different from floor, brick and wall in a late-round screenshot",
           "met": true,
-          "evidence": "rules.test.ts 'the edge collapses in one go: rings fall at exactly 60, 64 and 68 s, and nothing more after' runs a whole round (craters off) and passes; collapse/video.mp4 shows the falls at clock 2:00, 1:56 and 1:52. The later craters inside the core are an older mechanic that is unchanged."
+          "evidence": ".orchestrator/played/after-phone-seal.png and after-wide-seal.png (real rules, 8 bots, 0:05 left, 5 open craters): gray cracked squares, distinct from navy floor and violet walls; bricks compared in craters/close-half.png. assets.test.ts checks the 32 px centred square."
         },
         {
-          "text": "A player caught on a falling ring is knocked out and the last rival whose blast knocked them out, broke their shield or shoved them this round is credited like for any knockout; without such a rival nobody is credited (rules test)",
+          "text": "A sealed crater is drawn as the same cracked tile plus a 4 px white rim, readable at phone size as 'blocked' (screenshot)",
           "met": true,
-          "evidence": "rules.test.ts 'credit the last rival who hit the fallen' passes: shove, protected shove, broken shield, earlier knockout, last of two rivals, own/ownerless blasts, rival left, new round. rules.ts tickSink passes hitBy to knockOut. Proven by tests only: no credited fall was seen in the recorded frame"
+          "evidence": "played/after-phone-seal.png: the one pillar is the only tile with a thick white frame and stands out among 5 open craters at 390x844. assets.test.ts checks same square, same cracks, rim width 4."
         },
         {
-          "text": "The outer ring looks cracked during the countdown, breaks up more and more in the last seconds, and falls away in pieces when its time is up",
+          "text": "The old pit art, the raised stone block, the cracks growing over it and the stones filling the pit are deleted from assets.ts, and nothing new is drawn in their place",
           "met": true,
-          "evidence": "after/shot-1..3: outer ring and border are dusty and cracked behind a jagged break line. collapse/at-58.5: tiles split over an orange glow. Video frames right after 2:00 and 1:56: the ring breaks into stones that drift apart and sink with foam."
+          "evidence": "Diff removes drawCrater, drawSealed, FILL_STONES, FRONT_STONES, drawStones, drawSealing and SEAL_CRACK_TICKS; grep finds none left. The amber sealing arc became the white rim building up. Base render of the same state (.orchestrator/craters-before/close-half.png) shows the old art, craters/close-hal"
         },
         {
-          "text": "The one status line under the clock counts down to the crumbling edge; no new text on the field",
+          "text": "The rules are unchanged: rules.ts has no diff, craters still open and swallow players, and standing in one for 1 s still makes a blocking pillar for 10 s (existing rules tests)",
           "met": true,
-          "evidence": "after/shot-1..3: 'Edge crumbles in 58s / 54s / 50s' under the clock; collapse/at-58.5: red 'EDGE CRUMBLES 1'. It replaces 'Ring sinks'; the assets.ts diff adds no text on the field."
+          "evidence": "rules.ts and rules.test.ts have no diff against origin/main; sealTicks 15 and sealedTicks 150 unchanged in config.ts; I ran the game's tests: 503 of 503 pass."
         },
         {
-          "text": "Bots run inward and most survive the collapse, and nobody respawns on a ring that is about to fall",
+          "text": "No new text on the field",
           "met": true,
-          "evidence": "collapse/at-62.5 and at-64.4: the living bots are all on the core and respawned bots stand there too. rules.test.ts passes: 12 bots over 6 seeds, under 15 % of the living drown; joins and respawns land on the core from the first warning on (further out only when the core has no free floor)."
+          "evidence": "played/before-phone-seal.png and after-phone-seal.png of the same played round show the same texts; the diff adds no text drawing and assets.test.ts expects none while sealing and on pillars."
         }
       ],
       "findings": [
-        "older: with 12 players on the 7x5 core, name tags and charge bars stack on each other and on players (collapse/at-64.4, at-70); main reaches the same core at 75 s, now it is 68 s. Fix in assets.ts: hide or fade names of non-leaders when players crowd together.",
-        "older: 'SPILL!', 'REVENGE!' and '+5 LEADER KO!' (offerText calls in assets.ts) still land on blasts, pillars and bombs in busy moments (collapse/at-60.6, at-66.5, at-68.4)."
+        "note: the standard before/after clip does not show this feature (it ends at 2:50 on the clock, craters open 90 s into a round). visible=true rests on a played late round rendered with both versions (.orchestrator/played/{before,after}-phone-seal.png), not on the clip that voters see. No game-file fix without changing the rules.",
+        "minor: while your own player seals a crater, the white rim merges with their white outline (craters/close-own-player.png), so progress is harder to read than the old amber arc: drawSealRim in assets.ts. It lasts 1 s; not blocking.",
+        "older: the recharge seconds ('3s') are drawn over the charge bar above a player, and in crowds several charge bars stack over each other and over players (played/before-phone-seal.png): the charge bar drawing in assets.ts.",
+        "older: the 'bot3 +1 KO' popup lies over tiles at the edge of the island, covering a crater (played/before-phone-seal.png): the KO event text in assets.ts."
       ],
-      "packagesTree": "46a213afab5e7cac2eff7c1ac504825211f38f1e+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-25T06:09:20.849Z"
+      "packagesTree": "b5600a691bb39d50d9ea85ebc2db816db0408296+dadbb75bc15f232b309c4ef2c22aefa3b39fe26f",
+      "at": "2026-12-25T07:12:30.971Z"
     }
   ]
 }
