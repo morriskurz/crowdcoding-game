@@ -41,6 +41,40 @@
       ],
       "packagesTree": "c61f95e4394c6d47b111dcc440a79e2a91ef9b95+7866e83ec389d53937ab89128d78839bb5b733ca",
       "at": "2026-12-25T04:30:20.197Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A knockout takes exactly 75 ticks (5 s) off the scorer's recharge, or 120 ticks (8 s) when they already had a knockout in the pot; several victims in one tick count 5 s for the first and 8 s for each further one (tests)",
+          "met": true,
+          "evidence": "rules.ts refundKnockouts; rules.test.ts 'a knockout pays 75, one on top of a waiting pot 120', 'two victims in one tick: the second counts as chained' (own run: 473 tests passed)"
+        },
+        {
+          "text": "What the running recharge does not need is saved, up to one whole recharge (60 ticks), and shortens the next recharge from its first tick: after a single knockout by a bomb the next recharge is 1 s shorter, after a chained one there is none (tests)",
+          "met": true,
+          "evidence": "rules.ts startRecharge; tests 'one knockout by the own bomb ... makes the next recharge 45 ticks' and 'a chained one saves 60, and the next blast by fuse starts no recharge at all'. In the after clip bot11's countdown after its next blast starts at 2s, before at 4s, and it drops its next bomb earlie"
+        },
+        {
+          "text": "Nobody ever has more than one bomb; crates, walking and sealed craters still save nothing; a new round starts with nothing saved (tests)",
+          "met": true,
+          "evidence": "Tests 'over a whole bot round nobody has more than one bomb', 'crates and walking save nothing', 'a new round starts with nothing saved', and the sealed crater test expecting saved: 0"
+        },
+        {
+          "text": "The bomb bar shows the saved time as a green part whose length matches it, also while the bomb is out, with no new text on the field; it is visible after a knockout in play",
+          "met": true,
+          "evidence": "after/shot-2: bot11's bar has a green part over two of four cells while its bomb is out, where before/shot-2 shows only the red price. assets.test.ts checks that its length matches the saved ticks in both states. The diff adds no field text; the payout is a green ring and bar glow (after clip, about"
+        }
+      ],
+      "findings": [
+        "older: name labels stack and lie over bricks (bot3/bot0, bot7/bot8 in before and after shot-2; bot10/bot4 in shot-3)",
+        "older: the 'SPILL!' popup covers the range pickup after the knockout, and the skull pickup covers the scorer's body for a moment; same in the before clip"
+      ],
+      "packagesTree": "00716779fc81dc047f5ff0109c0522f8dc03668b+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-25T04:38:21.553Z"
     }
   ]
 }
