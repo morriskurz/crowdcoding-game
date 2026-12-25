@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, leavePlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
-  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, POTATO_BOMB, SHOVE_TICKS, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, warpTwin, blastGrowthAt,
+  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, POTATO_BOMB, SHOVE_TICKS, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, CRATER, PILLAR, WATER, NEIGHBOURS, crossCells, dangerCells, ringOf, warnedRing, warpTwin, blastGrowthAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -124,6 +124,36 @@ describe("arena", () => {
     expect(BLOCK_TYPES.map((b) => b.name)).toEqual(["brick"]);
     expect(BOMB_TYPES.map((b) => b.name)).toEqual(["normal"]);
     expect(PICKUP_TYPES.map((p) => p.name)).toEqual(["blast+1"]);
+  });
+});
+
+describe("lookups", () => {
+  it("NEIGHBOURS has the up to four cells beside each cell and never wraps round the edge: up, down, left, right", () => {
+    const cells = config.cols * config.rows;
+    expect(NEIGHBOURS).toHaveLength(cells);
+    expect(NEIGHBOURS[idx(5, 5)]).toEqual([idx(5, 4), idx(5, 6), idx(4, 5), idx(6, 5)]);
+    for (let i = 0; i < cells; i++) {
+      const beside = (j: number) => Math.abs((i % config.cols) - (j % config.cols)) + Math.abs(Math.floor(i / config.cols) - Math.floor(j / config.cols)) === 1;
+      expect([...NEIGHBOURS[i]].sort((a, b) => a - b)).toEqual(Array.from({ length: cells }, (_, j) => j).filter(beside));
+    }
+  });
+
+  it("a bot asked again after the world changed within the tick sees the change", () => {
+    const w = arena({ a: [5, 1] });
+    noPotato(w);
+    pl(w, "a").data.bombs = 0; // nothing to drop: it could stay
+    const calm = rules.bot!(w, "a", 1);
+    const lit = spawn<BombData>(w, { kind: "bomb", x: centre(5), y: centre(1), data: { owner: "x", rootOwner: "x", fuse: 30, fuseMax: 45, range: 2, type: BOMB_TYPES[0].name, cx: 5, cy: 1 } });
+    const flees = rules.bot!(w, "a", 1);
+    expect(Math.abs(flees.dx) + Math.abs(flees.dy)).toBe(1);
+    // The same bomb moved (as a shoved potato is) and gone again: each answer is that of a fresh copy of the world.
+    const fresh = () => rules.bot!(structuredClone(w), "a", 1);
+    expect(flees).toEqual(fresh());
+    lit.data.cx = 7;
+    lit.x = centre(7);
+    expect(rules.bot!(w, "a", 1)).toEqual(fresh());
+    delete w.entities[lit.id];
+    expect(rules.bot!(w, "a", 1)).toEqual(calm);
   });
 });
 

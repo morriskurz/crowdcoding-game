@@ -142,7 +142,7 @@
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, 'o' crater, 'P' sealed crater, any other char a block from BLOCK_TYPES.
-import { bodies, despawn, get, random, randomInt, spawn, type Entity, type GameRules, type Input, type World } from "@tcg/shared";
+import { bodies as scan, despawn, get, random, randomInt, spawn, type Entity, type GameRules, type Input, type World } from "@tcg/shared";
 import { config } from "./config.js";
 
 // --- extensible lists --------------------------------------------------------------------------------
@@ -398,7 +398,13 @@ export function warnedRing(r: RoundData): number {
   return r.sunk < config.sinkMaxRings && r.sinkIn > 0 && r.sinkIn <= config.sinkWarnTicks ? r.sunk + 1 : -1;
 }
 
-const ringAt = (i: number) => ringOf(i % COLS, Math.floor(i / COLS));
+/** ringOf by cell index. */
+const RINGS: readonly number[] = Array.from({ length: COLS * ROWS }, (_, i) => ringOf(i % COLS, Math.floor(i / COLS)));
+const ringAt = (i: number) => RINGS[i];
+
+/** The cells next to each cell, by cell index and in the order of DIRS. */
+export const NEIGHBOURS: ReadonlyArray<readonly number[]> = Array.from({ length: COLS * ROWS }, (_, i) =>
+  DIRS.map(([dx, dy]) => [(i % COLS) + dx, Math.floor(i / COLS) + dy]).filter(([x, y]) => inside(x, y)).map(([x, y]) => idx(x, y)));
 
 /** The collapse of the edge is running, or its first ring falls within `lead` ticks. */
 const collapsing = (r: RoundData, lead: number) => r.sunk < config.sinkMaxRings && (r.sunk > 0 || r.sinkIn <= lead);
@@ -448,7 +454,38 @@ export function buildTiles(w: World): string {
   return out;
 }
 
-function bombMap(w: World): Map<number, Entity<BombData>> {
+/**
+ * The world as a bot looks at it: with its entities sorted by kind, once for all the looks of one bot in one tick. It is a
+ * snapshot, only good while nobody adds, removes or changes kinds of entities: bots never do, and step never gets one.
+ * For a changed copy of the world (botPotato) take a new one.
+ */
+interface View extends World {
+  byKind: Map<string, Entity[]>;
+  bombs?: Map<number, Entity<BombData>>; // bombMap, once somebody has asked for it
+  fires?: number[][]; // firesOf, likewise
+}
+
+function viewOf(w: World): View {
+  const byKind = new Map<string, Entity[]>();
+  for (const e of scan(w)) {
+    const same = byKind.get(e.kind);
+    if (same) same.push(e);
+    else byKind.set(e.kind, [e]);
+  }
+  return { tick: w.tick, version: w.version, rng: w.rng, nextId: w.nextId, entities: w.entities, names: w.names, byKind };
+}
+
+/** The entities of a kind, oldest first, as `bodies` of the engine gives them; in a View without another search. */
+function bodies<D extends object>(w: World | View, kind: string): readonly Entity<D>[] {
+  return "byKind" in w ? ((w.byKind.get(kind) ?? []) as Entity<D>[]) : scan<D>(w, kind);
+}
+
+function bombMap(w: World | View): Map<number, Entity<BombData>> {
+  if ("byKind" in w) return (w.bombs ??= mapBombs(w));
+  return mapBombs(w);
+}
+
+function mapBombs(w: World): Map<number, Entity<BombData>> {
   const m = new Map<number, Entity<BombData>>();
   for (const b of bodies<BombData>(w, "bomb")) m.set(idx(b.data.cx, b.data.cy), b);
   return m;
@@ -460,8 +497,11 @@ export function blastCovers(b: BlastData, cx: number, cy: number): boolean {
 }
 
 /** A blast burning on this cell, rather one that counts for somebody. */
-function blastAt(w: World, cx: number, cy: number): Entity<BlastData> | undefined {
-  const all = bodies<BlastData>(w, "blast").filter((b) => blastCovers(b.data, cx, cy));
+const blastAt = (w: World, cx: number, cy: number) => blastOn(bodies<BlastData>(w, "blast"), cx, cy);
+
+/** blastAt among these blasts, for a look at many cells. */
+function blastOn(blasts: readonly Entity<BlastData>[], cx: number, cy: number): Entity<BlastData> | undefined {
+  const all = blasts.filter((b) => blastCovers(b.data, cx, cy));
   return all.find((b) => b.data.owner !== "") ?? all[0];
 }
 
@@ -510,6 +550,7 @@ function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Fl
   const slid: Array<[number, number]> = []; // cells pillars slide over, and when: kept out of `times` until all bombs are through
   let ends: PillarArm[] = [], now = 0; // the arms that end at a pillar in tick `now`
   const slideAll = () => {
+    if (!ends.length) return;
     for (const i of slides(r, ends, lying, cracked, gone).keys()) {
       slid.push([i, now]);
       fires?.[i].push(now);
@@ -522,17 +563,19 @@ function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Fl
     return Math.min(b.fuse, times[idx(b.cx, b.cy)]);
   };
   while (left.length) {
-    let k = 0;
-    for (let i = 1; i < left.length; i++) if (due(left[i]) < due(left[k])) k = i;
+    let k = 0, at = due(left[0]);
+    for (let i = 1; i < left.length; i++) {
+      const t = due(left[i]);
+      if (t < at) { at = t; k = i; }
+    }
     const [b] = left.splice(k, 1);
-    const at = due(b);
     if (at === Infinity) break; // only an untouched reactor is left
     if (at > now) slideAll(); // as in explodeBombs: once all bombs of a tick have gone off
     now = at;
     const counts = b.rootOwner !== "" || credited[idx(b.cx, b.cy)] <= at; // by itself, or for whoever sets it off
     for (const i of crossCells(r, b.cx, b.cy, b.range, ends, lying)) {
-      times[i] = Math.min(times[i], at);
-      if (counts) credited[i] = Math.min(credited[i], at);
+      if (at < times[i]) times[i] = at;
+      if (counts && at < credited[i]) credited[i] = at;
       fires?.[i].push(at);
     }
     lying.delete(idx(b.cx, b.cy));
@@ -540,19 +583,20 @@ function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Fl
   slideAll();
   for (const [i, at] of slid) times[i] = Math.min(times[i], at);
   const ring = warnedRing(r); // last: the sea takes bombs without setting them off
-  if (ring >= 0) for (let i = 0; i < times.length; i++) if (ringOf(i % COLS, Math.floor(i / COLS)) === ring) times[i] = Math.min(times[i], r.sinkIn);
+  if (ring >= 0) for (let i = 0; i < times.length; i++) if (ringAt(i) === ring) times[i] = Math.min(times[i], r.sinkIn);
   if (r.crater >= 0) times[r.crater] = Math.min(times[r.crater], r.craterIn);
   return times;
 }
 
-const dangerOf = (times: Float64Array): Set<number> => {
-  const out = new Set<number>();
-  times.forEach((t, i) => { if (t < Infinity) out.add(i); });
-  return out;
-};
+/** The cells that are not safe by these burnTimes. */
+const dangerOf = (times: Float64Array): Cells => ({ has: (i) => times[i] < Infinity });
 
 /** Every cell that burns now, will burn or have a pillar slide over it when a live bomb goes off, or is about to sink or fall in. */
-export const dangerCells = (w: World, r: RoundData): Set<number> => dangerOf(burnTimes(w, r));
+export function dangerCells(w: World, r: RoundData): Set<number> {
+  const out = new Set<number>();
+  burnTimes(w, r).forEach((t, i) => { if (t < Infinity) out.add(i); });
+  return out;
+}
 
 /** Cells a blast burns. */
 export function blastCells(d: BlastData): number[] {
@@ -1369,6 +1413,7 @@ function explodeBombs(w: World, r: RoundData): void {
   const bombs = bombMap(w);
   const queue: Entity<BombData>[] = [];
   const going = new Set<string>();
+  const burning = bodies<BlastData>(w, "blast"); // the new ones come later
   for (const b of bodies<BombData>(w, "bomb")) {
     const reactor = b.data.type === REACTOR_BOMB;
     if (!reactor) b.data.fuse--;
@@ -1378,11 +1423,11 @@ function explodeBombs(w: World, r: RoundData): void {
       going.add(b.id);
       continue;
     }
-    const lit = bodies<BlastData>(w, "blast").filter((e) => blastCovers(e.data, b.data.cx, b.data.cy));
+    const lit = burning.filter((e) => blastCovers(e.data, b.data.cx, b.data.cy));
     const chain = lit.find((e) => !e.data.revenge && e.data.owner !== "");
-    const burning = reactor ? chain !== undefined : lit.length > 0;
+    const caught = reactor ? chain !== undefined : lit.length > 0;
     if (chain) b.data.rootOwner = setOffFor(b.data, chain.data.owner);
-    if (b.data.fuse <= 0 || burning) { queue.push(b); going.add(b.id); }
+    if (b.data.fuse <= 0 || caught) { queue.push(b); going.add(b.id); }
   }
   const broken = new Set<number>(); // blocks broken this tick still stop later arms
   const crates = new Map<string, number>(); // blocks broken this tick per root owner
@@ -1905,11 +1950,7 @@ function bfs(start: number, open: (i: number, dist: number) => boolean): { dist:
   const q = [start];
   for (let h = 0; h < q.length; h++) {
     const c = q[h];
-    const cx = c % COLS, cy = Math.floor(c / COLS);
-    for (const [dx, dy] of DIRS) {
-      const nx = cx + dx, ny = cy + dy;
-      if (!inside(nx, ny)) continue;
-      const n = idx(nx, ny);
+    for (const n of NEIGHBOURS[c]) {
       if (dist[n] >= 0 || !open(n, dist[c] + 1)) continue;
       dist[n] = dist[c] + 1;
       prev[n] = c;
@@ -1986,6 +2027,12 @@ function ghostBotInput(w: World, r: RoundData, me: Entity<PlayerData>): Input {
   return go;
 }
 
+/** Per cell the tick every single blast or sliding pillar there comes at, as burnTimes gives them in `fires`. */
+function firesOf(w: View, r: RoundData): number[][] {
+  if (!w.fires) burnTimes(w, r, "", w.fires = Array.from({ length: COLS * ROWS }, () => []));
+  return w.fires;
+}
+
 /** burnTimes as bots see them: from BOT_CORE_LEAD ticks before the collapse on, all land that is going to fall counts, not only the warned ring. */
 function botTimes(w: World, r: RoundData, without = ""): Float64Array {
   const times = burnTimes(w, r, without);
@@ -1994,7 +2041,7 @@ function botTimes(w: World, r: RoundData, without = ""): Float64Array {
 }
 
 /** The ways a bot may walk, given when each cell burns (burnTimes). */
-function botWays(w: World, r: RoundData, me: Entity<PlayerData>, times: Float64Array) {
+function botWays(w: View, r: RoundData, me: Entity<PlayerData>, times: Float64Array) {
   const bombs = bombMap(w);
   // For 3 s after a spawn a bot does not go back to its spawn cell: it spreads out from the crowd.
   const away = w.tick - me.data.born < BOT_AWAY_TICKS && me.data.home !== idx(cellOf(me.x), cellOf(me.y)) ? me.data.home : -1;
@@ -2034,14 +2081,13 @@ function botWays(w: World, r: RoundData, me: Entity<PlayerData>, times: Float64A
     }
     return way;
   }
-  let fires: number[][] | undefined;
   /** A bot in danger that comes out on `twin` at tick `out` can step off to c: c is out of the fire for good before the grace is over, and so is the twin if the bot has to wait there for that. */
   const landing = (c: number, out: number, twin: number): boolean => {
     if (r.tiles[c] !== "." || bombs.has(c) || c === r.crater || (collapsing(r, BOT_CORE_LEAD) && fallsIn(r, c) < Infinity)) return false;
     if (inPocket(r, c)) return false; // it would have to warp back
     if (times[c] === Infinity) return true;
-    if (!fires) burnTimes(w, r, "", fires = Array.from({ length: COLS * ROWS }, () => []));
-    const burnt = (i: number, by: number) => fires![i].every((t) => t + config.blastTicks < by);
+    const fires = firesOf(w, r);
+    const burnt = (i: number, by: number) => fires[i].every((t) => t + config.blastTicks < by);
     return burnt(c, out) || (burnt(c, out + config.warpGraceTicks) && burnt(twin, out + config.warpGraceTicks));
   };
   return { walkable, passable, escape, warpWay, landing };
@@ -2071,7 +2117,7 @@ const botWarpsFrom = (d: PlayerData, n: number): number => {
  * Heavy bomb, by its cell: the answer stays the same from tick to tick unless something else is going to burn, sink or
  * drop that cell, or the way out from under the heavier bomb closes. Then it lets go and flees from a normal one.
  */
-function botHolds(w: World, r: RoundData, me: Entity<PlayerData>, n: number): boolean {
+function botHolds(w: View, r: RoundData, me: Entity<PlayerData>, n: number): boolean {
   const start = idx(cellOf(me.x), cellOf(me.y));
   const own = bombMap(w).get(start);
   if (!own || hash(n, start, r.round) % 100 >= BOT_HEAVY_SHARE * 100) return false;
@@ -2305,10 +2351,9 @@ function sealStep(r: RoundData, start: number, dist: Int16Array, prev: Int16Arra
  * wait for a blast to pass; -1 without such a way within BOT_CORE_STEPS steps. Unlike the search over cells alone it may
  * stop, and it walks through fire that is out by then.
  */
-function gapStep(w: World, r: RoundData, me: Entity<PlayerData>): number {
+function gapStep(w: View, r: RoundData, me: Entity<PlayerData>): number {
   const start = cellUnder(me);
-  const fires: number[][] = Array.from({ length: COLS * ROWS }, () => []);
-  burnTimes(w, r, "", fires);
+  const fires = firesOf(w, r);
   const bombs = bombMap(w);
   const perStep = C / speedOf(me.data);
   const leaving = collapsing(r, BOT_CORE_LEAD);
@@ -2368,7 +2413,7 @@ function stepsToCore(r: RoundData, bombs: Map<number, unknown>, start: number): 
  * brick on the shortest way in, from where it can get away, and wait close to it while its bomb is out or its slot empty.
  * null: nothing of that is left to do. `times`: botTimes.
  */
-function digIn(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times: Float64Array): Input | null {
+function digIn(w: View, r: RoundData, me: Entity<PlayerData>, n: number, times: Float64Array): Input | null {
   const start = cellUnder(me);
   const bombs = bombMap(w);
   const fire = burnTimes(w, r); // the warned ring included
@@ -2429,7 +2474,7 @@ function digIn(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times:
 }
 
 /** What a bot does on a cell that will burn, sink or fall in. `times`: botTimes. */
-function botFlees(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times: Float64Array): Input {
+function botFlees(w: View, r: RoundData, me: Entity<PlayerData>, n: number, times: Float64Array): Input {
   const start = cellUnder(me);
   const danger = dangerOf(times);
   const { walkable, passable, warpWay, landing } = botWays(w, r, me, times);
@@ -2469,7 +2514,7 @@ function botFlees(w: World, r: RoundData, me: Entity<PlayerData>, n: number, tim
  * What a bot does about the hot potatoes near it, or null: shove the one beside it, or walk to a cell beside one to do that. Call it before
  * the bot flees, for whoever stands beside a potato stands in its cross. `times`: botTimes.
  */
-function botPotato(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times: Float64Array, rivals: Entity<PlayerData>[]): Input | null {
+function botPotato(w: View, r: RoundData, me: Entity<PlayerData>, n: number, times: Float64Array, rivals: Entity<PlayerData>[]): Input | null {
   const start = cellUnder(me);
   const steps = (b: BombData, i: number) => Math.abs(b.cx - (i % COLS)) + Math.abs(b.cy - Math.floor(i / COLS));
   /** The bot is one of those who walk to it. By the tick it appeared on, which tells the potatoes of a round apart and never changes. */
@@ -2491,7 +2536,7 @@ function botPotato(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
     const cx = b.data.cx + dx * cells, cy = b.data.cy + dy * cells;
     // The world after it, for the same look at danger as ever: shoved, the potato also sets off the reactor.
     const moved: Entity<BombData> = { ...b, data: { ...b.data, cx, cy, rootOwner: me.id } };
-    const after: World = { ...w, entities: { ...w.entities, [b.id]: moved as unknown as Entity } };
+    const after = viewOf({ ...w, entities: { ...w.entities, [b.id]: moved as unknown as Entity } });
     const then = botTimes(after, r);
     const clear = then[from] === Infinity;
     if (!clear) {
@@ -2549,8 +2594,9 @@ function botPotato(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
 }
 
 /** Bot: shove a hot potato, flee danger, shove a rival, seal the crater it is in, blow its bomb on a rival, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
-function botInput(w: World, id: string, n: number): Input {
+function botInput(world: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
+  const w = viewOf(world);
   const me = get<PlayerData>(w, id);
   const re = get<RoundData>(w, ROUND_ID);
   if (!me || !re || re.data.phase !== "play") return idle;
@@ -2731,6 +2777,7 @@ export const rules: GameRules = {
     const bombs = bombMap(w);
     shoulderShoves(w, r, bombs, inputs); // after the blasts went off, so nobody is shoved past a new one, and before anybody moves or uses their press
     potatoShoves(w, r, bombs, inputs); // likewise, with the presses that shoved nobody
+    const pickups = bodies<PickupData>(w, "pickup"); // nothing in the loop drops one
     for (const p of players) {
       const d = p.data;
       const inp = inputs[p.id];
@@ -2774,8 +2821,8 @@ export const rules: GameRules = {
       }
       d.held = action;
       const cx = cellOf(p.x), cy = cellOf(p.y);
-      for (const k of bodies<PickupData>(w, "pickup")) {
-        if (k.data.cx !== cx || k.data.cy !== cy || k.data.type === SWAP_PICKUP) continue; // that one: tickSwap
+      for (const k of pickups) {
+        if (k.data.cx !== cx || k.data.cy !== cy || k.data.type === SWAP_PICKUP || !get(w, k.id)) continue; // that one: tickSwap; or somebody has just taken it
         if (k.data.type === SHIELD_PICKUP) {
           if (d.shield) continue; // one at a time: it stays for others
           d.shield = true;
@@ -2788,9 +2835,10 @@ export const rules: GameRules = {
     moveWarps(w, r); // before tickSink: the pair never goes down
     tickSink(w, r); // after the moves: a player who reached the next ring this tick is safe
     tickCraters(w, r); // likewise: so is one who just left the tile
+    const blasts = bodies<BlastData>(w, "blast"); // no more of them this tick
     for (const p of players) {
       if (p.data.dead || p.data.warp > 0 || p.data.protect > 0) continue;
-      const b = blastAt(w, cellOf(p.x), cellOf(p.y));
+      const b = blastOn(blasts, cellOf(p.x), cellOf(p.y));
       if (!b) continue;
       const owner = creditOf(w, p, b.data.owner);
       noteHit(p, owner);
