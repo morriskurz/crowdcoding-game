@@ -7,5 +7,45 @@
     "The one status line under the clock counts down to the crumbling edge; no new text on the field",
     "Bots run inward and most survive the collapse, and nobody respawns on a ring that is about to fall"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "No ring falls before 60 s of play; then one ring falls at 60 s, 64 s and 68 s, and the core stays for the rest of the round (rules test)",
+          "met": true,
+          "evidence": "rules.test.ts 'the edge collapses in one go: rings fall at exactly 60, 64 and 68 s, and nothing more after' runs a whole round (craters off) and passes; collapse/video.mp4 shows the falls at clock 2:00, 1:56 and 1:52. The later craters inside the core are an older mechanic that is unchanged."
+        },
+        {
+          "text": "A player caught on a falling ring is knocked out and the last rival whose blast knocked them out, broke their shield or shoved them this round is credited like for any knockout; without such a rival nobody is credited (rules test)",
+          "met": true,
+          "evidence": "rules.test.ts 'credit the last rival who hit the fallen' passes: shove, protected shove, broken shield, earlier knockout, last of two rivals, own/ownerless blasts, rival left, new round. rules.ts tickSink passes hitBy to knockOut. Proven by tests only: no credited fall was seen in the recorded frame"
+        },
+        {
+          "text": "The outer ring looks cracked during the countdown, breaks up more and more in the last seconds, and falls away in pieces when its time is up",
+          "met": true,
+          "evidence": "after/shot-1..3: outer ring and border are dusty and cracked behind a jagged break line. collapse/at-58.5: tiles split over an orange glow. Video frames right after 2:00 and 1:56: the ring breaks into stones that drift apart and sink with foam."
+        },
+        {
+          "text": "The one status line under the clock counts down to the crumbling edge; no new text on the field",
+          "met": true,
+          "evidence": "after/shot-1..3: 'Edge crumbles in 58s / 54s / 50s' under the clock; collapse/at-58.5: red 'EDGE CRUMBLES 1'. It replaces 'Ring sinks'; the assets.ts diff adds no text on the field."
+        },
+        {
+          "text": "Bots run inward and most survive the collapse, and nobody respawns on a ring that is about to fall",
+          "met": true,
+          "evidence": "collapse/at-62.5 and at-64.4: the living bots are all on the core and respawned bots stand there too. rules.test.ts passes: 12 bots over 6 seeds, under 15 % of the living drown; joins and respawns land on the core from the first warning on (further out only when the core has no free floor)."
+        }
+      ],
+      "findings": [
+        "older: with 12 players on the 7x5 core, name tags and charge bars stack on each other and on players (collapse/at-64.4, at-70); main reaches the same core at 75 s, now it is 68 s. Fix in assets.ts: hide or fade names of non-leaders when players crowd together.",
+        "older: 'SPILL!', 'REVENGE!' and '+5 LEADER KO!' (offerText calls in assets.ts) still land on blasts, pillars and bombs in busy moments (collapse/at-60.6, at-66.5, at-68.4)."
+      ],
+      "packagesTree": "46a213afab5e7cac2eff7c1ac504825211f38f1e+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-25T06:09:20.849Z"
+    }
+  ]
 }
