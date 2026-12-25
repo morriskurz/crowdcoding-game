@@ -6,5 +6,40 @@
     "No knockout puts a text on the field for anybody: no '<name> +N KO', 'KO!', 'SPILL!' or '+5 LEADER KO!'; their code is deleted and nothing new takes its place",
     "The rules of pending knockouts (8 s, half to the rival who knocks the carrier out, 5 points for the leader) are unchanged, and losing the pot makes the badge's number drop"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "The badge shows a single whole number, banked plus pending knockouts, that rises the moment a knockout is scored; there is no separate '+N pending' text any more",
+          "met": true,
+          "evidence": "after/shot-2: badge reads 1 with label \"bot10 KO chain\" where before/shot-2 reads 0 with \"+1 pending\"; after/shot-3: 2 instead of 0 \"+2 pending\". The after video shows the number in the first sampled frame of the knockout. Test: counts banked and pending knockouts in one number."
+        },
+        {
+          "text": "While knockouts are pending, a gold ring in the 32px badge fills from empty to full over 8 s, and starts again at a new knockout; when full, the number stays the same and the ring goes back to its normal colour",
+          "met": true,
+          "evidence": "After video sampled every 0.5 s: ring empty at the knockout (2:55), fills clockwise to over half by 2:51, nearly empty for bot4 with 2 at 2:50. The clip ends before a pot is banked, so the full ring, the unchanged number (7 before and after banking) and the normal ring are shown by drawChainBadge (a"
+        },
+        {
+          "text": "No knockout puts a text on the field for anybody: no '<name> +N KO', 'KO!', 'SPILL!' or '+5 LEADER KO!'; their code is deleted and nothing new takes its place",
+          "met": true,
+          "evidence": "before/shot-2 has SPILL! on the field, after/shot-2 has no text there; no knockout text in any sampled frame of the after video. The three offerText calls, their ranks and myHunter are deleted. Test: writes nothing on the field for a knockout, whoever looks. The remaining REVENGE! is raised when a g"
+        },
+        {
+          "text": "The rules of pending knockouts (8 s, half to the rival who knocks the carrier out, 5 points for the leader) are unchanged, and losing the pot makes the badge's number drop",
+          "met": true,
+          "evidence": "rules.ts and config.ts have no diff (bankTicks 120, inheritShare 0.5, leaderBountyPoints 5) and their pot, inheritance and bounty tests pass. The badge test goes 9 to 7 when a pot of 2 is lost. The drop itself does not occur in the clip."
+        }
+      ],
+      "findings": [
+        "older: names of players standing close together stack up away from their owners (bot9/bot3/bot1 and bot8/bot0 in shot-3, before and after), so it is hard to tell who is who; the name placement in assets.ts draws them",
+        "older: the recharge seconds (4s in shot-2, 3s and 2s in shot-3, before and after) are written on the bar over a player and touch neighbouring players in a crowd; the recharge bar drawing in assets.ts"
+      ],
+      "packagesTree": "19783fd26b0c21d471e9ab8e224f040d6e610347+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
+      "at": "2026-12-25T14:04:15.061Z"
+    }
+  ]
 }
