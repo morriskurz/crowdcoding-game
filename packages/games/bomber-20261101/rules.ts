@@ -9,6 +9,7 @@
 // as the normal bomb it was. Bots charge some of theirs, where they can get out of the longer reach.
 // Remote trigger: while their bomb lies on the field, a living player's fresh press blows it on the next tick, Heavy or not,
 // from anywhere but the bomb's own cell (there a press does nothing). The price: the recharge after it takes 1.2 s longer.
+// Bots do it with many of their bombs, after 1 s at the earliest: when it hits a rival and they are out of the fire themselves.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in one is
 // credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part.
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
@@ -1172,6 +1173,9 @@ const BOT_ESCAPE_CELLS = 4; // bots bomb only with a safe cell this many steps a
 const BOT_HEAVY_ESCAPE_CELLS = 6; // ... and charge one only with such a cell this close: 48 ticks, well within the heavy fuse
 const BOT_ROOM_DETOUR = 2; // a fleeing bot without a bomb to drop goes this many steps further for a safe cell with room to walk
 const BOT_HEAVY_SHARE = 0.6; // share of cells on which a bot charges its bomb, if it can get away from it
+const BOT_TRIGGER_SHARE = 0.75; // share of its bombs a bot is ready to blow early, by their cell: the others always burn down
+const BOT_TRIGGER_TURN = 4; // ... and it looks for the moment on one tick in this many only
+const BOT_TRIGGER_MIN_FUSE = 10; // ... and only with this many ticks left: later, the longer recharge buys next to nothing
 
 function hash(...n: number[]): number {
   let h = 2166136261;
@@ -1298,6 +1302,49 @@ function botHolds(w: World, r: RoundData, me: Entity<PlayerData>, n: number): bo
 }
 
 /**
+ * Whether a bot blows its own bomb now, standing still: a rival who can be hurt is in the fire, the bot is not. The blast
+ * comes next tick, from this bomb and all it sets off, and a moment later from the bombs its victims spill. The cheap checks come first, for this runs for every bot.
+ */
+function botTriggers(w: World, r: RoundData, me: Entity<PlayerData>, n: number, rivals: Entity<PlayerData>[]): boolean {
+  if ((w.tick + n * 5) % BOT_TRIGGER_TURN !== 0 || me.data.held) return false;
+  const own = slotBombs(w, me.id)[0]?.data;
+  if (!own || own.fuse < BOT_TRIGGER_MIN_FUSE || own.fuseMax - own.fuse < config.botTriggerWaitTicks) return false;
+  if (hash(n, idx(own.cx, own.cy), r.round, 1) % 100 >= BOT_TRIGGER_SHARE * 100) return false; // the 1: not the same cells as in botHolds
+  const prey = rivals.filter((p) => p.data.protect <= 0 && !p.data.shield);
+  if (!prey.length) return false;
+
+  const start = cellUnder(me);
+  const fire = new Set<number>();
+  const going: Array<{ cx: number; cy: number; range: number }> = [own]; // grows while the chain reaction runs
+  const waiting = bodies<BombData>(w, "bomb").map((b) => b.data).filter((b) => b !== own && b.type !== SPILL_BOMB);
+  let hits = 0;
+  for (const b of going) {
+    for (const i of crossCells(r, b.cx, b.cy, b.range)) fire.add(i);
+    if (fire.has(start)) return false;
+    for (let k = waiting.length - 1; k >= 0; k--) if (fire.has(idx(waiting[k].cx, waiting[k].cy))) going.push(...waiting.splice(k, 1));
+    for (let k = prey.length - 1; k >= 0; k--) {
+      if (!fire.has(cellUnder(prey[k]))) continue;
+      const [p] = prey.splice(k, 1);
+      hits++;
+      // The bomb in their hand spills and blasts too, too soon to get away from it.
+      const cx = cellOf(p.x), cy = cellOf(p.y);
+      if (tileAt(r, cx, cy) === "." && liveBombs(w, p.id) < p.data.bombs) going.push({ cx, cy, range: bombRange(r, p.data) });
+    }
+  }
+  if (!hits) return false;
+  // One cell past the tip of an arm the shockwave shoves the bot: not into the sea (or a ring about to sink), nor into the fire.
+  const x = start % COLS, y = Math.floor(start / COLS);
+  const sinking = warnedRing(r);
+  return !going.some((b) => b.range > 0 && DIRS.some(([dx, dy]) => {
+    if (b.cx + dx * (b.range + 1) !== x || b.cy + dy * (b.range + 1) !== y) return false;
+    const tip = idx(x - dx, y - dy);
+    if (!fire.has(tip) || !flat(r.tiles[tip])) return false; // the arm is cut short
+    const to = idx(x + dx, y + dy);
+    return r.tiles[to] === WATER || ringOf(x + dx, y + dy) === sinking || fire.has(to);
+  }));
+}
+
+/**
  * A walk that never rests, for a bot whose recharge runs: every tile shortens it. Which way it faces is all it
  * has to remember, so this needs no target: straight on until the middle of the next cell, there any way but back, and back
  * only where nothing else is open (in a dead end, or to and fro in a pocket of two cells). `open`: safe to step on now.
@@ -1337,7 +1384,7 @@ function sealStep(r: RoundData, start: number, dist: Int16Array, prev: Int16Arra
   return step;
 }
 
-/** Bot: flee danger, seal the crater it is in, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
+/** Bot: flee danger, seal the crater it is in, blow its bomb on a rival, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
   const me = get<PlayerData>(w, id);
@@ -1379,6 +1426,9 @@ function botInput(w: World, id: string, n: number): Input {
 
   // In a crater, by choice or shoved: stay in its middle until it is sealed. No button, for no bomb drops in here.
   if (r.tiles[start] === CRATER) return steer(me, start, false);
+
+  // Out of every bomb's cross, its own included. It stands still for the press: the next cell may lie in the fire.
+  if (botTriggers(w, r, me, n, rivals)) return { dx: 0, dy: 0, action: true };
 
   const range = bombRange(r, me.data); // reach of a bomb dropped now
   const reactor = get<BombData>(w, REACTOR_ID)?.data;

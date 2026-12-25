@@ -1097,7 +1097,7 @@ describe("bomb slot", () => {
       for (const id of ids) {
         const [held, left] = slot(w, id);
         const live = bombs(w).filter((b) => b.data.owner === id && (b.data.type === "normal" || b.data.type === HEAVY_BOMB)).length;
-        if (!(held === 1 && left === 0 && live <= 1) && !(held === 0 && left > 0 && left <= config.extraBombTicks && live === 0)) wrong.push([w.tick, id, held, left, live]);
+        if (!(held === 1 && left === 0 && live <= 1) && !(held === 0 && left > 0 && left <= config.extraBombTicks + TRIGGER_COST_TICKS && live === 0)) wrong.push([w.tick, id, held, left, live]);
         if (!held) empty++;
       }
     }
@@ -1261,6 +1261,113 @@ describe("remote trigger", () => {
     expect([bombs(w).length, slot(w, "a")]).toEqual([0, [1, 0]]);
     tick(w);
     expect([blasts(w).length, slot(w, "a")]).toEqual([0, [1, 0]]);
+  });
+
+  describe("bots", () => {
+    /** bot's bomb lies at (3,1), `age` ticks old, its arms reaching (1,1), (5,1) and (3,3); v has no bomb in hand to spill. */
+    function lain(bot: [number, number], v: [number, number], age = 20): World {
+      const w = arena({ bot: [3, 1], v: [13, 11] });
+      noSink(w);
+      noCraters(w);
+      rd(w).speedIn = 1e9;
+      tick(w, { bot: bomb });
+      put(w, "bot", ...bot);
+      put(w, "v", ...v);
+      tick(w); // lets go of the button
+      Object.assign(pl(w, "v").data, { bombs: 0, extraIn: 1e9 });
+      bombOf(w, "bot").data.fuse = config.fuseTicks - age;
+      w.tick = 700; // the turn of every n below
+      return w;
+    }
+    const NS = Array.from({ length: 40 }, (_, i) => 4 * i);
+    /** The bot numbers that would press now: only a share of them, by the bomb's cell. */
+    const pressing = (w: World) => NS.filter((n) => rules.bot!(w, "bot", n).action);
+
+    it("blow it on a rival in its cross from round the corner, standing still, and survive; not every bot does", () => {
+      const w = lain([5, 3], [1, 1]);
+      const ns = pressing(w);
+      expect(ns.length).toBeGreaterThan(NS.length / 2);
+      expect(ns.length).toBeLessThan(NS.length);
+      const press = rules.bot!(w, "bot", ns[0]);
+      expect(press).toEqual(bomb);
+      tick(w, { bot: press });
+      tick(w, { bot: rules.bot!(w, "bot", ns[0]) });
+      expect(fired(w)).toEqual([[3, 1, "bot", "bot"]]);
+      expect([pl(w, "v").data.dead, pl(w, "v").data.killer, pl(w, "bot").data.dead]).toEqual([true, "bot", false]);
+    });
+
+    it("not while they stand in its cross or on it, nor with the button still down", () => {
+      for (const at of [[3, 1], [3, 3], [5, 1]] as const) expect(pressing(lain([...at], [1, 1]))).toEqual([]);
+      const held = lain([5, 3], [1, 1]);
+      pl(held, "bot").data.held = true;
+      expect(pressing(held)).toEqual([]);
+    });
+
+    it("not for a rival outside it, a protected, a shielded or a dead one", () => {
+      expect(pressing(lain([5, 3], [1, 5]))).toEqual([]);
+      for (const spared of [{ protect: 20 }, { shield: true }, { dead: true, respawn: 20 }]) {
+        const w = lain([5, 3], [1, 1]);
+        Object.assign(pl(w, "v").data, spared);
+        expect(pressing(w)).toEqual([]);
+      }
+    });
+
+    it("only once it has lain for 1 s, and not in its last ticks", () => {
+      expect(config.botTriggerWaitTicks).toBe(15);
+      const at = (age: number) => pressing(lain([5, 3], [1, 1], age)).length > 0;
+      expect([14, 15, 35, 36].map(at)).toEqual([false, true, true, false]);
+    });
+
+    it("count what it sets off: a rival in the chain's reach, themselves in the reach of a bomb the rival spills", () => {
+      const chain = lain([5, 5], [7, 1]);
+      expect(pressing(chain)).toEqual([]);
+      spawn<BombData>(chain, { kind: "bomb", x: centre(5), y: centre(1), r: 1, data: { owner: "v", rootOwner: "v", fuse: 40, fuseMax: 45, range: 2, type: "normal", cx: 5, cy: 1 } });
+      expect(pressing(chain).length).toBeGreaterThan(0);
+      const spill = lain([5, 2], [5, 1]);
+      expect(pressing(spill).length).toBeGreaterThan(0);
+      Object.assign(pl(spill, "v").data, { bombs: 1, extraIn: 0 });
+      expect(pressing(spill)).toEqual([]);
+    });
+
+    it("not when its shockwave would shove them into the sea", () => {
+      const w = lain([6, 1], [1, 1]);
+      expect(pressing(w).length).toBeGreaterThan(0);
+      setTile(w, 7, 1, WATER);
+      expect(pressing(w)).toEqual([]);
+    });
+
+    it("in ordinary play one goes off every 10 s or so, mostly on a rival and hardly ever on themselves", () => {
+      const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
+      const seeds = [1, 2, 3, 4, 5, 6];
+      let blown = 0, hit = 0, self = 0;
+      for (const seed of seeds) {
+        const w = createWorld(seed);
+        rules.init!(w);
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        const seen = new Set<string>(), hits = new Set<string>();
+        const dead = new Set<string>();
+        for (let t = 0; t < config.roundSeconds * config.tickHz; t++) {
+          runTick(w, rules, Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)])));
+          const remote = blasts(w).filter((b) => b.data.remote);
+          for (const b of remote) seen.add(b.id);
+          for (const p of bodies<PlayerData>(w, "player")) {
+            if (!p.data.dead) { dead.delete(p.id); continue; }
+            if (dead.has(p.id)) continue;
+            dead.add(p.id);
+            for (const b of remote) {
+              if (p.data.killer === b.data.remote) hits.add(b.id);
+              else if (p.data.killer === "" && p.id === b.data.remote) self++; // by whatever, while it burns
+            }
+          }
+        }
+        blown += seen.size;
+        hit += hits.size;
+      }
+      // Measured over 20 rounds: 7.5 a minute, 2% of them with the bot itself knocked out (by a spilled bomb or a shove).
+      expect(blown / (seeds.length * config.roundSeconds / 60)).toBeGreaterThan(6);
+      expect(hit).toBeGreaterThan(0.6 * blown);
+      expect(self).toBeLessThan(0.06 * blown);
+    }, 20000);
   });
 });
 
