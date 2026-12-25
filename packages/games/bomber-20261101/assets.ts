@@ -34,6 +34,8 @@ const REFUND_RING_R = [C * 0.6, C] as const; // px the ring grows to: the first 
 const REFUND_RING_W = 12; // px of its line at the start, by the same share
 const REFUND_SHARE_MAX = 1.1; // several knockouts at once grow it by no more than this
 const REFUND_DARK = "#04240b"; // the ring's edge, to read on bricks and fire
+const BAR_WHOLE_LEFT = 0.75; // a bar under others is at full strength while this share of it is free ...
+const BAR_GONE_LEFT = 0.5; // ... and gone at this one: its label sits in the middle
 const BAR_FULL_SECS = 0.35; // the whole bar flashes this long when the recharge is over
 const SPARK_SECS = 0.35; // the spark of a remote trigger, from the player who pressed to their bomb
 const SPARK_WAIT = 0.2; // s after its snapshot it starts even if its blast is not drawn (off screen)
@@ -1360,7 +1362,7 @@ function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging";
 const barX = (share: number): number => BAR_PAD + share * BAR_IN;
 
 /** The bomb bar of a living player, the only sign of their bomb, with its upper left corner at (0, 0) and the canvas scaled by `zoom`. */
-function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number, zoom: number): void {
+function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number, zoom: number, alpha = 1): void {
   const { state, lit, gold, green, heavy, price, debt, label, flashes, flashColor, save, refund } = barNow(e, time);
   const part = (from: number, to: number, color: string, top = BAR_PAD) => {
     if (to <= from) return;
@@ -1373,7 +1375,7 @@ function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number, zoom: n
     part(from, Math.min(to, shared), color, BAR_H - BAR_PAD - BAR_SAVED_SHARE * (BAR_H - 2 * BAR_PAD));
     part(Math.max(from, shared), to, color);
   };
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = alpha;
   if (heavy) for (const at of [0.15, 0.5, 0.85]) drawGlow(ctx, barX(at), BAR_H / 2, 15, BAR_GOLD, 0.6 + 0.2 * pulse(time, 1 / HEAVY_PULSE_HZ));
   else if (gold > 0) drawGlow(ctx, barX(gold), BAR_H / 2, 15, BAR_GOLD, 0.9);
   if (refund) for (const at of [0.15, 0.5, 0.85]) drawGlow(ctx, barX(at), BAR_H / 2, 20 + 14 * refund.share, BAR_SAVED, refund.alpha);
@@ -1387,16 +1389,16 @@ function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number, zoom: n
   part(0, debt, BAR_DEBT);
   greenPart(0, green, BAR_SAVED);
   for (const f of flashes) {
-    ctx.globalAlpha = f.alpha;
+    ctx.globalAlpha = f.alpha * alpha;
     part(f.from, f.to, flashColor);
     if (state === "charging") drawGlow(ctx, barX(f.to), BAR_H / 2, 10, BAR_FLASH, 0.8);
   }
   if (save) {
-    ctx.globalAlpha = save.alpha;
+    ctx.globalAlpha = save.alpha * alpha;
     greenPart(save.from, save.to, REFUND_FLASH);
     drawGlow(ctx, barX(save.to), BAR_H / 2, 10, REFUND_FLASH, 0.8);
   }
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = alpha;
   // Counted from the right end, like the time left: the label changes as the fill passes a mark.
   ctx.fillStyle = BAR_BACK;
   for (let left = config.tickHz; left < config.extraBombTicks; left += config.tickHz) {
@@ -1444,16 +1446,33 @@ function drawRefunds(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.globalAlpha = 1;
 }
 
+/** How strong each bar shows, given from the topmost down: a bar fades as bars above cover it and is gone once half of it is hidden,
+ *  so that a crowd is no pile of half labels. A faded bar hides others less. Without a clock: it only follows where the players stand. */
+export function barAlphas(spots: Point[]): number[] {
+  const out: number[] = [];
+  for (const p of spots) {
+    let left = 1;
+    out.forEach((a, k) => {
+      const w = Math.max(0, BAR_W - Math.abs(p.x - spots[k].x)), h = Math.max(0, BAR_H - Math.abs(p.y - spots[k].y));
+      left -= (a * w * h) / (BAR_W * BAR_H);
+    });
+    out.push(clamp((left - BAR_GONE_LEFT) / (BAR_WHOLE_LEFT - BAR_GONE_LEFT), 0, 1));
+  }
+  return out;
+}
+
 /** The bars of this frame. Where two overlap the left one lies on top, so that its end shows whether it is full; the local player's always does. */
 function drawBars(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const z = fx.camera.zoom;
   const order = [...barSpots].sort(([a, p], [b, q]) => Number(a === fx.me) - Number(b === fx.me) || q.x - p.x);
-  for (const [, at] of order) {
+  const alphas = barAlphas(order.map(([, at]) => at).reverse()).reverse();
+  for (const [i, [, at]] of order.entries()) {
+    if (alphas[i] <= 0) continue;
     const s = fx.camera.worldToScreen(at.x - BAR_W / 2, at.y - BAR_H / 2);
     ctx.save();
     ctx.translate(Math.round(s.x), Math.round(s.y)); // whole px: marks and label do not shimmer while the player walks
     ctx.scale(z, z);
-    drawBar(ctx, at.e, fx.time, z);
+    drawBar(ctx, at.e, fx.time, z, alphas[i]);
     ctx.restore();
   }
 }
