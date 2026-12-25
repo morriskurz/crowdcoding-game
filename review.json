@@ -6,5 +6,41 @@
     "The old pit art, stone block and filling stones are deleted from assets.ts, and no new text appears on the field",
     "Both rules are unchanged: craters open and are sealed into blocking pillars exactly as before (rules.ts has no diff, its tests pass)"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": false,
+      "criteria": [
+        {
+          "text": "An open crater is drawn as one 32 px dark-gray cracked tile centred on its cell, clearly different from floor, bricks and walls (late-round shot, assets test)",
+          "met": true,
+          "evidence": "late/after/both + crater: open craters are flat gray cracked tiles, distinct from navy floor and violet walls (no bricks left in the late shots). assets.test 'marks a crater with a cracked gray tile...' checks 32x32, centred, neutral gray, not the brick/wall image."
+        },
+        {
+          "text": "A sealed pillar is the very same marker plus a 4 px white rim, and nothing else is laid over it: no stone block, no second set of growing cracks (late-round shot, assets test)",
+          "met": true,
+          "evidence": "late/after/pillar-fresh, pillar-ending, both: same gray cracked tile with a thick white rim, no stone block or extra cracks even at the end. Tests check a 4 px rim, identical strokes, and only floor + marker drawn at every time left."
+        },
+        {
+          "text": "The old pit art, stone block and filling stones are deleted from assets.ts, and no new text appears on the field",
+          "met": true,
+          "evidence": "Diff deletes drawCrater, drawSealed, drawStones, FILL_STONES, FRONT_STONES, drawSealing, SEAL_CRACK_TICKS; grep finds none left. late/after shots show no text that the before shots lack a source for; tests expect no texts while sealing or on a pillar."
+        },
+        {
+          "text": "Both rules are unchanged: craters open and are sealed into blocking pillars exactly as before (rules.ts has no diff, its tests pass)",
+          "met": true,
+          "evidence": "git diff origin/main has no rules.ts change; config.ts only adds craterMarkerPx and pillarRimPx. Ran the game's tests: 502 of 502 pass, including the sealed craters suite."
+        }
+      ],
+      "findings": [
+        "The clip viewers vote on does not show the feature: preview/before and after shot-1..3 (first 12 s, clock 2:58 to 2:50) look the same, because craters first open at craterStartSeconds: 90 in config.ts. Only the extra late-round shots show the change, where it is clear.",
+        "No drawing defect to fix in assets.ts. Showing it in the clip needs an earlier craterStartSeconds (config.ts), which changes the round and breaks criterion 4, or a clip that starts late (scripts/, off limits to f/* branches). Do not change the rule just to pass; if the clip stays as is, tell viewers the change appears from 90 s on.",
+        "older: late in a round names, charge bars and countdowns pile up when players crowd together (late/before and after pillar-ending, both: bot1/bot3/bot5/bot8/bot9 names, '3s' over stacked bars); drawn by the name and bar placement in assets.ts (placeText, barAt)."
+      ],
+      "packagesTree": "7f6a37878df3aeb56069a5a69970d28a1c3f9f71+dadbb75bc15f232b309c4ef2c22aefa3b39fe26f",
+      "at": "2026-12-25T06:41:34.511Z"
+    }
+  ]
 }
