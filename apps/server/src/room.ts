@@ -15,8 +15,8 @@ import { gameplay } from "./gameplay.js";
 // The room's name picks its game (@tcg/games gameForRoom): "main" and test rooms run the current
 // game; a room named after an older game's slug runs that game as an archive (still playable,
 // flagged `archived` in hello, snapshots and /health). A room with anyone connected is filled up with
-// server-side bots (bots.ts: many for an archive, a few for the current game), removed again when the
-// last connection leaves. Bots carry the names of the chat's top suggesters (CHAT_BOT service binding).
+// server-side bots (bots.ts: many for an archive, a few for the current game). When the last connection
+// leaves, the room freezes as it is, bots included, and goes on when somebody comes back. Bots carry the names of the chat's top suggesters (CHAT_BOT service binding).
 // The world is saved to DO storage every SAVE_EVERY_TICKS and restored on start when the build is the
 // same, so an evicted or restarted object does not wipe the game (a deploy still starts fresh).
 const MAX_PLAYERS = 100;
@@ -59,12 +59,15 @@ export class Room extends Server {
     // No tick yet: the first connect starts it (a /health probe must not keep an empty room busy).
   }
 
-  /** The saved world of this build and game, without the players and bots of the old connections. */
+  /** The saved world of this build and game, without the players of the old connections. Its bots play on with their scores. */
   async restore(): Promise<boolean> {
     const saved = (await this.ctx.storage.get(SAVE_KEY).catch(() => undefined)) as { version: string; slug: string; world: World } | undefined;
     if (!saved || saved.version !== this.buildVersion || saved.slug !== this.game.slug || !saved.world?.entities) return false;
     this.world = saved.world;
-    for (const id of Object.keys(this.world.names)) leavePlayer(this.world, this.game.rules, id);
+    this.bots.adopt(this.world);
+    for (const id of Object.keys(this.world.names)) {
+      if (!this.bots.ids.includes(id)) leavePlayer(this.world, this.game.rules, id);
+    }
     return true;
   }
 
@@ -90,14 +93,19 @@ export class Room extends Server {
   syncRoom() {
     const humans = this.humans();
     const connected = humans + this.spectators.size;
-    this.bots.sync(this.world, this.game.rules, botTarget(this.archived, humans, this.spectators.size, this.prototype));
-    if (connected > 0) void this.refreshBotNames();
+    // An empty room is frozen, bots included: the stream leaves for a minute every ten minutes (game vote
+    // showcase) and the round has to go on with the same scores when it comes back.
+    if (connected > 0) {
+      this.bots.sync(this.world, this.game.rules, botTarget(this.archived, humans, this.spectators.size, this.prototype));
+      void this.refreshBotNames();
+    }
     if (connected > 0 && !this.tickTimer) {
       this.tickTimer = setInterval(() => this.tickGuard.run(() => this.onTick()), TICK_MS);
     } else if (connected === 0 && this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
       this.tickGuard.pause();
+      this.save(); // an empty room can be evicted from memory
     }
   }
 
@@ -214,16 +222,17 @@ export class Room extends Server {
       return Response.json({ ok: true, draining: this.draining });
     }
     if (url.pathname === "/__health") {
+      const bots = this.tickTimer ? this.bots.ids.length : 0; // the frozen bots of an empty room play for nobody
       return Response.json({
         version: this.buildVersion,
-        players: Object.keys(this.world.names).length,
+        players: this.humans() + bots,
         humans: this.humans(),
         tick: this.world.tick,
         draining: this.draining,
         game: this.game.slug,
         archived: this.archived,
         prototype: this.prototype,
-        bots: this.bots.ids.length,
+        bots,
         spectators: this.spectators.size,
         ticking: this.tickTimer !== null,
         ticks: await this.tickGuard.stats(),
