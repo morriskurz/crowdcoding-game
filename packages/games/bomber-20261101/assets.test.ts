@@ -562,8 +562,12 @@ describe("bomb bar", () => {
     expect(barAlphas([at(0), at(60), at(120)])).toEqual([1, 1, 1]);
     expect(barAlphas([at(0), at(40)])).toEqual([1, 1]); // neighbours on the grid keep both
     expect(barAlphas([at(0), at(0), at(2)])).toEqual([1, 0, 0]); // on one tile: one bar
-    expect(barAlphas([at(0), at(30)])[1]).toBeCloseTo(0.5); // 30 of its 48 px are free
+    expect(barAlphas([at(0), at(30)])[1]).toBeCloseTo(0.4); // 30 of its 48 px are free, but the edge of the label is hidden
     expect(barAlphas([at(0), at(4), at(44)])[2]).toBe(1); // a bar that is not drawn hides nobody
+    // One above the other, 13 px high: edge to edge both stay, but no digit shows only its upper or lower half.
+    expect(barAlphas([at(0), at(0, 13)])).toEqual([1, 1]);
+    expect(barAlphas([at(0), at(0, 11)])).toEqual([1, 1]);
+    for (const y of [-8, -5, 5, 8]) expect(barAlphas([at(0), at(0, y)]), `${y}`).toEqual([1, 0]);
     const crowd = (list: Entity[], me = "") => barsOf(list, now + 1, me);
     const three = ["p", "q", "r"].map((id, i) => ent(id, "player", READY, 100 + 3 * i));
     expect(crowd(three)).toHaveLength(1);

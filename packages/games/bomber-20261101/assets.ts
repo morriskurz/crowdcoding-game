@@ -34,8 +34,7 @@ const REFUND_RING_R = [C * 0.6, C] as const; // px the ring grows to: the first 
 const REFUND_RING_W = 12; // px of its line at the start, by the same share
 const REFUND_SHARE_MAX = 1.1; // several knockouts at once grow it by no more than this
 const REFUND_DARK = "#04240b"; // the ring's edge, to read on bricks and fire
-const BAR_WHOLE_LEFT = 0.75; // a bar under others is at full strength while this share of it is free ...
-const BAR_GONE_LEFT = 0.5; // ... and gone at this one: its label sits in the middle
+const BAR_LABEL_W = 20, BAR_LABEL_H = 10; // px the label takes in the middle of the bar
 const BAR_FULL_SECS = 0.35; // the whole bar flashes this long when the recharge is over
 const SPARK_SECS = 0.35; // the spark of a remote trigger, from the player who pressed to their bomb
 const SPARK_WAIT = 0.2; // s after its snapshot it starts even if its blast is not drawn (off screen)
@@ -1544,17 +1543,21 @@ function drawRefunds(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.globalAlpha = 1;
 }
 
-/** How strong each bar shows, given from the topmost down: a bar fades as bars above cover it and is gone once half of it is hidden,
- *  so that a crowd is no pile of half labels. A faded bar hides others less. Without a clock: it only follows where the players stand. */
+/** How strong each bar shows, given from the topmost down: a bar fades as bars above cover it and is gone once half of it or 30 % of
+ *  its label is hidden, so that a crowd is no pile of half labels. A faded bar hides others less. Without a clock: it only follows where
+ *  the players stand. */
 export function barAlphas(spots: Point[]): number[] {
   const out: number[] = [];
   for (const p of spots) {
-    let left = 1;
+    let bar = 0, label = 0; // the hidden share of each
     out.forEach((a, k) => {
-      const w = Math.max(0, BAR_W - Math.abs(p.x - spots[k].x)), h = Math.max(0, BAR_H - Math.abs(p.y - spots[k].y));
-      left -= (a * w * h) / (BAR_W * BAR_H);
+      const dx = Math.abs(p.x - spots[k].x), dy = Math.abs(p.y - spots[k].y);
+      const under = (w: number, h: number) => (a * clamp((w + BAR_W) / 2 - dx, 0, w) * clamp((h + BAR_H) / 2 - dy, 0, h)) / (w * h);
+      bar += under(BAR_W, BAR_H);
+      label += under(BAR_LABEL_W, BAR_LABEL_H);
     });
-    out.push(clamp((left - BAR_GONE_LEFT) / (BAR_WHOLE_LEFT - BAR_GONE_LEFT), 0, 1));
+    const strength = (hidden: number, whole: number, gone: number) => clamp((gone - hidden) / (gone - whole), 0, 1);
+    out.push(Math.min(strength(bar, 0.25, 0.5), strength(label, 0.05, 0.3)));
   }
   return out;
 }
