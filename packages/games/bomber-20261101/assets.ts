@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, ease, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, type RoundData } from "./rules.js";
+import { blastCovers, CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, type BlastData, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -184,6 +184,31 @@ const SWAP_SPARKS = 24; // at each end
 const SWAP_LAND_SECS = 0.25; // both players grow to their full size this fast where they land
 const SWAP_LAG = 0.4; // s after the snapshot the arcs start even if neither player was drawn landing
 
+// Shoulder shove: the shover's lunge, the bump where they meet, the rival's slide and, for the local player only, the chevrons.
+const LUNGE_SECS = 0.2;
+const LUNGE_SECS_MINE = 0.26; // the others are drawn about 0.13 s late: so the own body is all the way out when the bump shows
+const LUNGE_PX = C * 0.35;
+const SLIDE_SECS = 0.24; // the rival slides this long; the snapshots alone would move them 2 tiles in one tick
+const SPLASH_LATE = 0.1; // s after the start of a slide into the sea the splash begins; drawDrowned takes no more than 0.25 s off the rules' clock
+const SLIDE_WAIT = 0.25; // s after its snapshot a shove starts even if its rival is not drawn (off screen)
+const SLIDE_LINES_SECS = 0.5; // the speed lines, from the start of the slide
+const SLIDE_LINE_PX = 74; // the longest one
+const SLIDE_KEEP_SECS = 1; // past every part of the effect, also the rules' own push ticks
+const BUMP_SECS = 0.32;
+const BUMP_R = C * 0.58; // px from its middle to the tip of its longest spikes
+const BUMP_SPIKES = 9;
+const BUMP_AHEAD = 9; // px from halfway between the two towards the rival: the lunging shover stays in sight
+const SHOVE_DARK = "#0b0e14";
+const CHEVRON_W = 6.5; // px from the back to the tip of one
+const CHEVRON_H = 7; // px from its tip to its arms' ends, sideways
+const CHEVRON_STEP = 7.5; // px between the two
+const CHEVRON_LINE = 4;
+const CHEVRON_BESIDE = 16; // px from the end of the bomb bar: facing up, the bar and the name are over the head
+const CHEVRON_READY = "#ffffff";
+const CHEVRON_FILL = "#a3b1cc"; // the part that is recharged
+const CHEVRON_EMPTY = "#4b5874";
+const CHEVRON_READY_SECS = 0.45; // it pops when the wait is over
+
 export const scene: Scene = {
   width: COLS * C,
   height: ROWS * C,
@@ -211,6 +236,13 @@ let flashStart = -Infinity;
 const koHits: Array<{ killer: string; t: number }> = []; // recent knockouts: 5 by one player within a second flash the screen
 let latestAt = 0; // fx.time of the last snapshot
 const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit direction of each player's last push
+/** The last shoulder shove a player got. from, land: where the rules moved them. x, y: the point of contact. data: theirs in that snapshot.
+ *  t0: when (fx.time) it was first drawn, -1 until then. as: how they looked, if it knocked them out at once. */
+interface Slide { from: Point; land: Point; x: number; y: number; dx: number; dy: number; color: string; data: unknown; at: number; t0: number; as: Record<string, unknown> | null }
+const slides = new Map<string, Slide>(); // by the id of whoever was shoved
+const lunges = new Map<string, { dx: number; dy: number; data: unknown; at: number; t0: number }>(); // by the id of the shover
+let chevronMark: Entity | null = null; // the local player as drawn this frame, if they are on the field; the overlay draws their chevrons under the bars
+let shoveReadyAt = -Infinity; // when (fx.time) the local player's wait for the next shove was over
 const sealHops = new Map<string, number>(); // who was put beside the crater they stood in, and when (fx.time) the hop was first drawn (-1: not yet)
 const pillarPops = new Map<number, number>(); // when (fx.time) each sealed crater became a pillar, by cell
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
@@ -2116,6 +2148,264 @@ function drawShove(ctx: CanvasRenderingContext2D, e: Entity, shoved: number): vo
   ctx.restore();
 }
 
+// --- shoulder shove ---------------------------------------------------------------------------------------
+
+/** Notes every shoulder shove since the last snapshot: a rise of a player's shoveCd. One thud for all of them, the loudest. */
+function trackShoves(prev: Readonly<Ents>, next: Readonly<Ents>, fx: Fx): void {
+  let loud = 0;
+  const hit = new Set<string>();
+  for (const by of Object.values(next)) {
+    const was = prev[by.id];
+    if (by.kind !== "player" || !was || num(dataOf(by).shoveCd, 0) <= num(dataOf(was).shoveCd, 0)) continue;
+    let { dx, dy } = facing(dataOf(by));
+    const to = shovedBy(by, was, dx, dy, prev, next);
+    if (to) {
+      const q = prev[to.id], mx = to.x - q.x, my = to.y - q.y;
+      if (Math.abs(mx) >= C / 2 || Math.abs(my) >= C / 2) {
+        dx = Math.abs(mx) >= Math.abs(my) ? Math.sign(mx) : 0;
+        dy = dx ? 0 : Math.sign(my);
+      }
+      hit.add(to.id);
+      const dies = dataOf(to).dead === true;
+      slides.set(to.id, {
+        from: { x: q.x, y: q.y }, land: { x: to.x, y: to.y }, x: (was.x + q.x) / 2 + dx * BUMP_AHEAD, y: (was.y + q.y) / 2 + dy * BUMP_AHEAD, dx, dy,
+        color: playerColor(by.id), data: to.data, at: fx.time, t0: -1, as: dies ? { ...dataOf(q), shoved: 0, seal: 0, charge: 0, protect: 0 } : null,
+      });
+    }
+    lunges.set(by.id, { dx, dy, data: by.data, at: fx.time, t0: -1 });
+    loud = Math.max(loud, by.id === fx.me || to?.id === fx.me ? 1 : 0.5 * nearMe(next, by.x, by.y, fx));
+  }
+  for (const id of slides.keys()) {
+    // A shockwave or a sealed crater has pushed them since: that one has its own look.
+    const push = num(dataOf(next[id]).shoved, 0);
+    if (!hit.has(id) && push > 0 && push >= num(dataOf(prev[id]).shoved, 0)) slides.delete(id);
+  }
+  if (loud > 0) fx.sfx.play("hit", { volume: loud, pitch: 0.32 });
+}
+
+/** Whom `by` has just shoved along (dx, dy). Whoever was knocked out by it no longer says so: then the nearest one they knocked out that way. */
+function shovedBy(by: Entity, was: Entity, dx: number, dy: number, prev: Readonly<Ents>, next: Readonly<Ents>): Entity | undefined {
+  let best: Entity | undefined, dist = 2 * C;
+  for (const p of Object.values(next)) {
+    const q = prev[p.id];
+    if (p.kind !== "player" || !q || p.id === by.id) continue;
+    const a = dataOf(q), b = dataOf(p);
+    if (b.shovedBy === by.id && (a.shovedBy !== by.id || num(b.shovedIn, 0) > num(a.shovedIn, 0))) return p;
+    if (b.killer !== by.id || num(b.deaths, 0) <= num(a.deaths, 0) || (p.x - q.x) * dx + (p.y - q.y) * dy < C / 2) continue;
+    const d = Math.hypot(q.x - was.x, q.y - was.y);
+    if (d < dist) { best = p; dist = d; }
+  }
+  return best;
+}
+
+/** Seconds since a shove or lunge was first drawn, below 0 before that: entities lag behind the snapshots, but the local player does not. */
+function shoveAge(s: { data: unknown; at: number; t0: number }, e: Entity | null, fx: Fx): number {
+  if (s.t0 < 0) {
+    if (e && e.id === fx.me) s.t0 = s.at;
+    else if ((e && e.data === s.data) || fx.time - s.at >= SLIDE_WAIT) s.t0 = fx.time;
+    else return -1;
+  }
+  return fx.time - s.t0;
+}
+
+/** px a player is drawn off their place, back towards where they were shoved from. */
+function slideLeft(s: Slide, age: number): Point {
+  const k = age < 0 || age >= SLIDE_SECS ? 0 : (1 - age / SLIDE_SECS) ** 2;
+  return { x: (s.from.x - s.land.x) * k, y: (s.from.y - s.land.y) * k };
+}
+
+/** A player as they are drawn during a shove. The renderer already smooths a jump of the local player, unless it knocked them out. */
+function shoveBody(e: Entity, fx: Fx): Entity {
+  const mine = e.id === fx.me;
+  const s = slides.get(e.id);
+  if (s) {
+    const age = shoveAge(s, e, fx), dead = dataOf(e).dead === true;
+    if (fx.time < s.at || age >= SLIDE_KEEP_SECS) slides.delete(e.id);
+    else if (age >= 0 && age < SLIDE_SECS && dead === (s.as !== null) && (!mine || dead) && num(dataOf(e).warp, 0) <= 0) {
+      const off = slideLeft(s, age);
+      const at = mine || e.data === s.data ? s.land : e; // in its first tick the renderer slides them, too
+      e = { ...e, x: at.x + off.x, y: at.y + off.y, data: s.as ?? e.data } as Entity;
+    }
+  }
+  const l = lunges.get(e.id);
+  if (l) {
+    const age = shoveAge(l, e, fx), t = age / (mine ? LUNGE_SECS_MINE : LUNGE_SECS);
+    if (fx.time < l.at || t >= 1) lunges.delete(e.id);
+    else if (age >= 0 && dataOf(e).dead !== true) {
+      const out = LUNGE_PX * Math.sin(t * Math.PI);
+      e = { ...e, x: e.x + l.dx * out, y: e.y + l.dy * out };
+    }
+  }
+  return e;
+}
+
+/** Shoved by a rival's shoulder: long speed lines in that rival's colour back to where it began, and a puff of dust there. */
+function drawSlide(ctx: CanvasRenderingContext2D, e: Entity, s: Slide, age: number): void {
+  if (age < 0 || age >= SLIDE_LINES_SECS) return;
+  const life = 1 - age / SLIDE_LINES_SECS;
+  const gone = Math.max(0, (e.x - s.from.x) * s.dx + (e.y - s.from.y) * s.dy);
+  const long = Math.min(SLIDE_LINE_PX, gone + 8) * Math.min(1, life * 1.7);
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let i = -2; i <= 2; i++) {
+    const side = i * 7, from = e.r + 1 - Math.abs(i) * 2;
+    const to = from + long * (1 - Math.abs(i) * 0.17);
+    ctx.moveTo(e.x - s.dx * from - s.dy * side, e.y - s.dy * from + s.dx * side);
+    ctx.lineTo(e.x - s.dx * to - s.dy * side, e.y - s.dy * to + s.dx * side);
+  }
+  ctx.globalAlpha = Math.min(1, life * 2);
+  ctx.strokeStyle = SHOVE_DARK; // keeps the colour apart from grass and bricks
+  ctx.lineWidth = 7.5;
+  ctx.stroke();
+  ctx.strokeStyle = s.color;
+  ctx.lineWidth = 4.5;
+  ctx.stroke();
+  ctx.globalAlpha = 0.5 * life;
+  ctx.fillStyle = s.color;
+  for (let i = -1; i <= 1; i++) {
+    const side = i * (8 + 12 * (1 - life));
+    ctx.beginPath();
+    ctx.arc(s.from.x - s.dy * side, s.from.y + s.dx * side, 6 + 6 * (1 - life), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Outline of a comic star around (0, 0): spikes of uneven length. */
+function starPath(ctx: CanvasRenderingContext2D, r: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < BUMP_SPIKES * 2; i++) {
+    const a = (i * Math.PI) / BUMP_SPIKES - Math.PI / 2;
+    const d = r * (i % 2 ? 0.52 : i % 4 ? 0.8 : 1);
+    if (i) ctx.lineTo(Math.cos(a) * d, Math.sin(a) * d);
+    else ctx.moveTo(Math.cos(a) * d, Math.sin(a) * d);
+  }
+  ctx.closePath();
+}
+
+/** The bumps, in arena coordinates over the players: a star in the shover's colour with a white core, and two arcs that run ahead of it. */
+function drawBumps(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  if (!slides.size) return;
+  const origin = fx.camera.worldToScreen(0, 0), z = fx.camera.zoom;
+  for (const s of slides.values()) {
+    const age = shoveAge(s, null, fx), t = age / BUMP_SECS;
+    if (age < 0 || t >= 1) continue;
+    const size = t < 0.25 ? 0.6 + 0.4 * ease.outBack(t / 0.25) : 1 + 0.1 * t;
+    ctx.save();
+    ctx.translate(origin.x, origin.y);
+    ctx.scale(z, z);
+    ctx.translate(s.x, s.y);
+    ctx.rotate(Math.atan2(s.dy, s.dx));
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.globalAlpha = Math.min(1, (1 - t) * 2.5);
+    for (const [style, w] of [[SHOVE_DARK, 7], [s.color, 4]] as const) {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = w;
+      for (const side of [-1, 1]) { // to both sides of the push, where neither player is
+        ctx.beginPath();
+        ctx.arc(0, 0, BUMP_R * (1.1 + 0.35 * t), side * Math.PI / 2 - 0.42, side * Math.PI / 2 + 0.42);
+        ctx.stroke();
+      }
+    }
+    starPath(ctx, BUMP_R * size);
+    ctx.strokeStyle = SHOVE_DARK;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.fillStyle = s.color;
+    ctx.fill();
+    starPath(ctx, BUMP_R * size * 0.6);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+/** Is there a rival right in front of the local player whom a press would shove? As in the rules, from what the client knows. */
+function rivalAhead(e: Entity): boolean {
+  const tiles = tilesOf(latest["round"]);
+  const { dx, dy } = facing(dataOf(e));
+  const x = Math.floor(e.x / C), y = Math.floor(e.y / C);
+  const all = Object.values(latest);
+  for (const p of all) {
+    if (p.kind !== "player" || p.id === e.id) continue;
+    const d = dataOf(p), px = Math.floor(p.x / C), py = Math.floor(p.y / C);
+    if (d.dead === true || num(d.protect, 0) > 0 || num(d.warp, 0) > 0) continue;
+    if (!(px === x && py === y) && !(px === x + dx && py === y + dy)) continue;
+    const nx = px + dx, ny = py + dy;
+    if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
+    const t = tiles[ny * COLS + nx];
+    if (t !== "." && t !== CRATER && t !== WATER) continue;
+    if (all.some((o) => (o.kind === "bomb" && cellAt(o) === ny * COLS + nx) || (o.kind === "blast" && blastCovers(o.data as unknown as BlastData, px, py)))) continue;
+    return true;
+  }
+  return false;
+}
+
+/** The middle of the local player's chevrons: outside everything a player can wear on the side they face. Facing up, beside the bomb bar. */
+function chevronAt(e: Entity, d: Record<string, unknown>, dx: number, dy: number): Point {
+  if (dy < 0) return { x: e.x + BAR_W / 2 + CHEVRON_BESIDE, y: barAt(e).y };
+  const half = (CHEVRON_W + CHEVRON_STEP) / 2;
+  const worn = d.shield === true ? shieldGap(d) + 9 : d.lead === true ? 13 : num(d.boost, 0) > 0 || num(d.protect, 0) > 0 ? 10 : 6;
+  const out = e.r + half + (dy > 0 && num(d.koRange, 0) >= 1 ? streakDrop(d) + STREAK_PIP_R + 5 : worn);
+  return { x: e.x + dx * out, y: e.y + dy * out };
+}
+
+/** The local player's shove: two chevrons that fill up while it recharges, white when it is ready, larger while it would hit somebody. */
+function drawChevrons(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const e = chevronMark;
+  chevronMark = null;
+  if (!e || !playing()) return;
+  const d = dataOf(e);
+  const { dx, dy } = facing(d);
+  const left = num(dataOf(latest[e.id] ?? e).shoveCd, 0);
+  const share = left > 0 ? clamp(1 - (left - clamp(fx.time - latestAt, 0, 0.2) * config.tickHz) / config.shoulderCooldownTicks, 0, 1) : 1;
+  const ready = left <= 0;
+  const since = (fx.time - shoveReadyAt) / CHEVRON_READY_SECS;
+  const pop = ready && since >= 0 && since < 1 ? 1 - since : 0;
+  const size = (ready && rivalAhead(e) ? 1.4 + 0.12 * Math.sin(fx.time * Math.PI * 3) : 1) + 0.6 * pop;
+  const { x, y } = chevronAt(e, d, dx, dy);
+  const origin = fx.camera.worldToScreen(0, 0);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(fx.camera.zoom, fx.camera.zoom);
+  if (pop > 0) drawGlow(ctx, x, y, 26, "#ffffff", 0.7 * pop);
+  const half = (CHEVRON_W + CHEVRON_STEP) / 2;
+  const lines = () => {
+    ctx.beginPath();
+    for (const back of [-half, -half + CHEVRON_STEP]) {
+      ctx.moveTo(back, -CHEVRON_H);
+      ctx.lineTo(back + CHEVRON_W, 0);
+      ctx.lineTo(back, CHEVRON_H);
+    }
+  };
+  ctx.translate(x, y);
+  ctx.rotate(Math.atan2(dy, dx));
+  ctx.translate(-half * (1 - size), 0); // it grows forward only, away from what the player wears
+  ctx.scale(size, size);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.globalAlpha = ready ? 1 : 0.8;
+  lines();
+  ctx.strokeStyle = SHOVE_DARK;
+  ctx.lineWidth = CHEVRON_LINE + 3.5;
+  ctx.stroke();
+  ctx.strokeStyle = ready ? CHEVRON_READY : CHEVRON_EMPTY;
+  ctx.lineWidth = CHEVRON_LINE;
+  ctx.stroke();
+  if (!ready && share > 0) {
+    const from = -half - CHEVRON_LINE / 2;
+    ctx.beginPath();
+    ctx.rect(from, -CHEVRON_H - CHEVRON_LINE, (2 * half + CHEVRON_LINE) * share, 2 * (CHEVRON_H + CHEVRON_LINE));
+    ctx.clip();
+    lines();
+    ctx.strokeStyle = CHEVRON_FILL;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 const shieldGap = (d: Record<string, unknown>): number => (d.lead === true ? SHIELD_GAP_LEAD : SHIELD_GAP);
 
 /** Outline of a heater shield `h` px tall, centred on (x, y): flat top with a small peak, sides running into a point. */
@@ -2270,7 +2560,9 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx, look: { si
   drawPotGlow(ctx, e, d, fx, look.size);
   const boost = num(d.boost, 0);
   if (boost > 0) drawBoost(ctx, e, boost, fx);
-  if (shoved > 0 && hop === undefined) drawShove(ctx, e, shoved);
+  const slide = slides.get(e.id);
+  if (slide) drawSlide(ctx, e, slide, shoveAge(slide, null, fx));
+  else if (shoved > 0 && hop === undefined) drawShove(ctx, e, shoved);
   if (d.shield === true) drawBubble(ctx, e, d, fx);
   // Safe because they came out of a warp tile: a steady shell, not the blinking of a respawn.
   const warped = protect > 0 && protect <= num(d.warpCd, 0) - (config.warpCooldownTicks - config.warpGraceTicks);
@@ -2338,6 +2630,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx, look: { si
   const bar = barAt(e);
   barSpots.set(e.id, { x: bar.x, y: e.y + (bar.y - e.y) * look.size, e, size: look.size });
   markStreak(e, d, look.size);
+  if (e.id === fx.me && look.size === 1 && num(d.warp, 0) <= 0) chevronMark = e;
   ctx.restore();
 }
 
@@ -3203,9 +3496,16 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   let look = e.kind === "player" ? trackWarp(e, fx) : WHOLE;
   if (land && land.size !== 1 && look === WHOLE) look = { size: land.size, turn: 0 };
   if (look.size <= 0) return; // in a warp tile: nothing of them is left on the field
+  const drowns = e.kind === "player" && dataOf(e).drowned === true;
+  if (e.kind === "player" && (slides.size || lunges.size)) e = shoveBody(e, fx);
   if (e.kind === "player" || e.kind === "bomb") recordBody(e, fx, look.size);
   if (e.kind === "player") measureName(ctx, e, fx);
-  if (e.kind === "player") drawPlayer(ctx, e, fx, look);
+  if (e.kind === "player") {
+    drawPlayer(ctx, e, fx, look);
+    // Still sliding into the sea: the splash comes where they land.
+    const s = drowns && dataOf(e).dead !== true ? slides.get(e.id) : undefined;
+    if (s) splashStart.set(e.id, { t: s.t0 + SPLASH_LATE, ...s.land });
+  }
   else if (e.kind === "bomb") {
     if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
     else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
@@ -3340,6 +3640,8 @@ export function nameStyle(e: Entity, name: string, fx: Fx): NameStyle {
   const look = e.kind === "player" ? warpLook(e, fx) : WHOLE;
   const land = swapLands.get(e.id);
   const sliding = land !== undefined && e.data === land.data && Math.hypot(e.x - land.x, e.y - land.y) > 1; // to where a swap put them: their body is there already
+  const s = slides.get(e.id);
+  const off = s && s.t0 >= 0 && e.id !== fx.me ? slideLeft(s, fx.time - s.t0) : null;
   if (look.size <= 0 || sliding) return { color: "#ffffff", alpha: 0, dy: NAME_WARP_DY, size: NAME_WORLD_MIN_PX }; // the renderer keeps a player's at 0.3
   // The local player's name chooses first, whatever the order.
   const myName = self && fx.names?.[self.id];
@@ -3348,7 +3650,8 @@ export function nameStyle(e: Entity, name: string, fx: Fx): NameStyle {
   const d = dataOf(e);
   const alpha = d.dead !== true ? 1 : num(d.revenge, 0) > 0 ? 0.9 : 0.4;
   const k = Math.min(1, look.size); // into the tile and out of it with its player
-  return { color: "#ffffff", alpha: (alpha * (1 - dim) + NAME_ALPHA_MIN * dim) * k, dy: NAME_WARP_DY + (dy - NAME_WARP_DY) * k, size: namePx() * k };
+  const there = off ? 1 - Math.min(1, Math.hypot(off.x, off.y) / C) : 1; // the renderer writes it where a shoved player lands: it fades in as they get there
+  return { color: "#ffffff", alpha: (alpha * (1 - dim) + NAME_ALPHA_MIN * dim) * k * there, dy: NAME_WARP_DY + (dy - NAME_WARP_DY) * k, size: namePx() * k };
 }
 
 // --- event text ------------------------------------------------------------------------------------------
@@ -3393,6 +3696,7 @@ function offerText(fx: Fx, rank: number, text: string, color: string, x: number,
 function forgetFrame(): void {
   bodies.length = 0;
   discs.length = 0;
+  chevronMark = null;
   barSpots.clear();
   nameTags.clear();
   nameWidths.clear();
@@ -3600,11 +3904,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds, warpSteps, warpBursts, swapLands]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, slides, lunges, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds, warpSteps, warpBursts, swapLands]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
   for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
   if (!sameRound || dataOf(next["round"]).phase !== "play") breaking = null;
-  if (!sameRound) { warpSteps.clear(); warpBursts.clear(); warpShift = null; warpTransitAt = -Infinity; warpFlareAt = -1; swapFresh = false; swapArcs = null; swapLands.clear(); }
+  if (!sameRound) { slides.clear(); lunges.clear(); shoveReadyAt = -Infinity; warpSteps.clear(); warpBursts.clear(); warpShift = null; warpTransitAt = -Infinity; warpFlareAt = -1; swapFresh = false; swapArcs = null; swapLands.clear(); }
   if (swapArcs && (!next[swapArcs.by] || !next[swapArcs.leader])) swapArcs = null;
   trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
@@ -3753,6 +4057,10 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
   }
 
+  if (sameRound && nr.phase === "play") {
+    trackShoves(prev, next, fx);
+    if (num(meWas.shoveCd, 0) > 0 && num(meIs.shoveCd, 0) <= 0) shoveReadyAt = fx.time;
+  }
   for (const p of Object.values(next)) {
     if (p.kind !== "player") continue;
     const q = prev[p.id];
@@ -4075,6 +4383,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.restore();
   }
   ghostMarks.length = 0;
+  drawChevrons(ctx, fx);
+  drawBumps(ctx, fx);
   drawBars(ctx, fx);
   drawSpills(ctx, fx);
   drawRefunds(ctx, fx);
