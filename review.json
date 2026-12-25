@@ -1,90 +1,11 @@
 {
-  "intent": "Pillars are no longer safe, fixed cover: the first blast that hits one only cracks it, the next one hurls it two tiles away from the bomb, crushing every player in its way for the bomber's credit, and leaves a crater where it stood.",
+  "intent": "Eight of the pillars inside the arena are now flat steel grates: players walk over them, blasts and shoved hot potatoes run straight over them without losing reach, and no crater or knocked pillar ever lands there. Lanes that used to be closed are open, so a bomb hits rivals and sets off other bombs further away.",
   "accept": [
-    "The first blast that hits a standing pillar is blocked and leaves the pillar in place but visibly cracked; the border wall never cracks or moves",
-    "The next blast on a cracked pillar knocks it 2 tiles in the direction of the blast (fewer only when the border wall, a bomb, a warp tile, the centre cell or a protected player stops it), and it stands there as a pillar again",
-    "Players on the tiles the pillar travels over are knocked out, and the knockout counts for whoever the blast counts for (nobody scores for crushing themselves)",
-    "The tile the pillar stood on becomes an ordinary 32 px crater that players can walk through",
-    "On screen the pillar is seen sliding to its new place with dust, and cracked pillars are easy to tell from whole ones on a phone"
+    "Every round starts with exactly 8 grate tiles, 32 px wide, spread over both halves of the arena on cells where a pillar stood; they look like flat metal grates and cannot be mistaken for pillars, craters or warp tiles",
+    "A living player walks over a grate like over floor",
+    "A blast arm runs over a grate and a grate costs it no reach: with range 2 it burns the grate plus 2 more open cells, and it sets off a bomb lying behind the grate",
+    "A hot potato shoved at a grate passes over it, never stops on it, and the grate does not count as one of its cells; no other bomb comes to lie on a grate",
+    "No crater opens on a grate and no knocked pillar comes to stand on one"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "The first blast that hits a standing pillar is blocked and leaves the pillar in place but visibly cracked; the border wall never cracks or moves",
-          "met": true,
-          "evidence": "after/shot-2: the three pillars beside the left-hand blasts stand in place with orange-edged cracks, whole in before/shot-2; the border is unchanged. rules.test.ts 'the first blast is blocked and cracks it...' and 'the border wall neither cracks nor moves...' pass."
-        },
-        {
-          "text": "The next blast on a cracked pillar knocks it 2 tiles in the direction of the blast (fewer only when the border wall, a bomb, a warp tile, the centre cell or a protected player stops it), and it stands there as a pillar again",
-          "met": true,
-          "evidence": "after/video at about 9.5-10 s: a pillar left of centre slides 2 tiles up and another at the bottom left slides 2 tiles right through a brick; both stand whole afterwards. rules.test.ts 'goes the way the arm goes, in all four directions' and 'stops before a bomb, a warp tile, the centre cell and a pr"
-        },
-        {
-          "text": "Players on the tiles the pillar travels over are knocked out, and the knockout counts for whoever the blast counts for (nobody scores for crushing themselves)",
-          "met": true,
-          "evidence": "Not identified in the clip; proven by tests. rules.ts knockPillar calls knockOut(w, r, p, owner); rules.test.ts 'knocked pillars > crushes' (shielded victims, chain-reaction credit, the bomber's own crush scores nobody) passes. In 4 simulated 12-bot rounds 11 players were crushed, 10 of them credite"
-        },
-        {
-          "text": "The tile the pillar stood on becomes an ordinary 32 px crater that players can walk through",
-          "met": true,
-          "evidence": "after/shot-3: three dark cracked crater tiles where pillars stood in before/shot-3. rules.ts sets CRATER on the start cell, the same walkable tile as existing craters, drawn by drawCraters with craterMarkPx 32; the tests assert CRATER there."
-        },
-        {
-          "text": "On screen the pillar is seen sliding to its new place with dust, and cracked pillars are easy to tell from whole ones on a phone",
-          "met": true,
-          "evidence": "after/video at about 9.5-10 s, frame by frame: the enlarged pillar moves over several frames with a beige dust streak and chips, then a landing puff. The orange-and-black cracks stay clear in frames scaled down to about 480 px wide."
-        }
-      ],
-      "findings": [
-        "Not blocking: crushes are rare among bots, 0 to 7 per simulated 3-minute round against 50 to 63 knocks, because bots avoid the lanes; the clip may show slides without a crush.",
-        "older: names of players standing close together stack up over pillars and players (bot9/bot3/bot1 at the left in before/shot-3), and the recharge seconds sit on top of a neighbouring player (4s, 3s, 2s); equally bad before this feature (names styled by nameStyle in assets.ts)."
-      ],
-      "packagesTree": "b9e7df9bb99efd6de7ded460c02dd1bd4103dad3+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
-      "at": "2026-12-25T16:50:56.295Z"
-    },
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "The first blast that hits a standing pillar is blocked and leaves the pillar in place but visibly cracked; the border wall never cracks or moves",
-          "met": true,
-          "evidence": "New after/shot-2: three pillars beside the left-hand blasts stand in place with orange-edged cracks, whole in before/shot-2; border unchanged. rules.test.ts 'the first blast is blocked and cracks it...' and 'the border wall neither cracks nor moves...' pass on e3dc330."
-        },
-        {
-          "text": "The next blast on a cracked pillar knocks it 2 tiles in the direction of the blast (fewer only when the border wall, a bomb, a warp tile, the centre cell or a protected player stops it), and it stands there as a pillar again",
-          "met": true,
-          "evidence": "New after/video at about 9.5-10 s: one pillar slides 2 tiles up and another 2 tiles right through a brick; both stand whole afterwards. rules.test.ts 'goes the way the arm goes, in all four directions' and 'stops before a bomb, a warp tile, the centre cell and a protected player' pass."
-        },
-        {
-          "text": "Players on the tiles the pillar travels over are knocked out, and the knockout counts for whoever the blast counts for (nobody scores for crushing themselves)",
-          "met": true,
-          "evidence": "Not identified in the clip; proven by rules.test.ts 'knocked pillars > crushes' (shielded victims, chain-reaction credit, own crush scores nobody), passing on e3dc330. 40 players were crushed by 811 knocks in 36000 simulated ticks."
-        },
-        {
-          "text": "The tile the pillar stood on becomes an ordinary 32 px crater that players can walk through",
-          "met": true,
-          "evidence": "New after/shot-3: three dark cracked crater tiles where pillars stood in before/shot-3. rules.ts knockPillar sets CRATER on the start cell, the existing walkable crater tile drawn with craterMarkPx 32; tests assert it."
-        },
-        {
-          "text": "On screen the pillar is seen sliding to its new place with dust, and cracked pillars are easy to tell from whole ones on a phone",
-          "met": true,
-          "evidence": "New after/video at about 9.5-10 s, frame by frame: the enlarged pillar moves over several frames with a beige dust streak and chips, then a landing puff. Orange-and-black cracks stand out against whole pillars in frames scaled well below phone width."
-        }
-      ],
-      "findings": [
-        "Not blocking: crushes are rare in bot games, about 1 per 20 knocks, because bots avoid the lanes; the clip may show slides without a crush.",
-        "older: names of players standing close together stack up (bot9/bot3/bot1 at the left in before/shot-3; nameStyle in assets.ts) and recharge seconds sit on neighbouring players (drawBar in assets.ts); equally bad before this feature."
-      ],
-      "packagesTree": "ff8b8738e644a185f722f0fdd5602ab3073e10ed+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
-      "at": "2026-12-25T17:08:40.112Z"
-    }
-  ]
+  "rounds": []
 }

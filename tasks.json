@@ -1,96 +1,34 @@
 [
   {
     "id": "t1",
-    "title": "config: numbers for cracking and knocking pillars",
+    "title": "config: grate tile numbers",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 3.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 3.2
-      }
-    ]
+    "done": false
   },
   {
     "id": "t2",
-    "title": "rules: a second blast knocks a cracked pillar 2 tiles, crushes players and leaves a crater + tests",
+    "title": "rules: 8 pillars become grates that blasts, potatoes and players cross + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 9,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 9
-      }
-    ]
+    "done": false
   },
   {
     "id": "t3",
-    "title": "rules: bots and spawns keep clear of a pillar about to be knocked + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 12,
-    "actualMin": 11.8,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 11.8
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: cracked pillars, the sliding pillar with dust, crush effect and sound",
+    "title": "assets: draw the grates, reactor reach over them",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 18,
-    "actualMin": 9.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 9.5
-      }
-    ]
-  },
-  {
-    "id": "t5",
-    "title": "rules: cheaper bot danger forecast, same behaviour",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 12,
-    "actualMin": 12.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 12.4
-      }
-    ]
+    "estMin": 15,
+    "done": false
   }
 ]
