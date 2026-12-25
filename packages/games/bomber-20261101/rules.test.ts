@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, leavePlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
-  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, SHOVE_TICKS, SPILL_BOMB, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, blastGrowthAt,
+  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, SHOVE_TICKS, SPILL_BOMB, TRIGGER_COST_TICKS, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, blastGrowthAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -404,8 +404,7 @@ describe("heavy bombs", () => {
     put(w, "a", 9, 9);
     tick(w);
     tick(w, { a: bomb }, N);
-    expect([charge(w), bombs(w).length]).toEqual([0, 1]);
-    plain(bombs(w)[0], N + 1);
+    expect([charge(w), bombs(w).length]).toEqual([0, 0]); // the press blew the bomb instead
 
     const taken = arena({ a: [9, 9], b: [5, 5] });
     tick(taken, { b: bomb });
@@ -482,8 +481,6 @@ describe("heavy bombs", () => {
     put(w, "a", 9, 9);
     tick(w, {}, 5);
     expect([rd(w).level, bombs(w)[0].data.range, pl(w, "a").data.range]).toEqual([1, config.maxBlastRange + 3, config.maxBlastRange]);
-    tick(w, { a: bomb });
-    expect(bombs(w).length).toBe(1);
     put(w, "b", 5, 3);
     tick(w, { b: bomb });
     put(w, "b", 1, 11);
@@ -491,6 +488,7 @@ describe("heavy bombs", () => {
     tick(w);
     expect(bombs(w).length).toBe(0);
     expect(blasts(w).map((b) => b.data.owner)).toEqual(["b", "b"]);
+    expect(pl(w, "a").data.bombs).toBe(0);
   });
 
   describe("bots", () => {
@@ -768,9 +766,8 @@ describe("bomb slot", () => {
     put(w, "a", 5, 5);
     tick(w, { a: bomb });
     expect(bombs(w).map((b) => [b.data.cx, b.data.cy])).toEqual([[1, 1]]);
-    bombOf(w, "a").data.fuse = 1; // and it empties the slot like any other
-    tick(w);
-    expect(slot(w)).toEqual([0, config.extraBombTicks]);
+    tick(w); // that press blew the bomb, and it empties the slot like any other
+    expect([bombs(w).length, slot(w)]).toEqual([0, [0, config.extraBombTicks + TRIGGER_COST_TICKS]]);
   });
 
   it("a bomb lost to the sea or a crater leaves it full: the player can drop again at once", () => {
@@ -1100,7 +1097,7 @@ describe("bomb slot", () => {
       for (const id of ids) {
         const [held, left] = slot(w, id);
         const live = bombs(w).filter((b) => b.data.owner === id && (b.data.type === "normal" || b.data.type === HEAVY_BOMB)).length;
-        if (!(held === 1 && left === 0 && live <= 1) && !(held === 0 && left > 0 && left <= config.extraBombTicks && live === 0)) wrong.push([w.tick, id, held, left, live]);
+        if (!(held === 1 && left === 0 && live <= 1) && !(held === 0 && left > 0 && left <= config.extraBombTicks + TRIGGER_COST_TICKS && live === 0)) wrong.push([w.tick, id, held, left, live]);
         if (!held) empty++;
       }
     }
@@ -1123,6 +1120,254 @@ describe("bomb slot", () => {
     }
     expect(seen.size).toBeGreaterThan(5);
     expect(pl(w, "bot").data.deaths).toBe(0);
+  });
+});
+
+describe("remote trigger", () => {
+  const slot = (w: World, id: string) => [pl(w, id).data.bombs, pl(w, id).data.extraIn];
+  const bombOf = (w: World, id: string) => bombs(w).find((b) => b.data.owner === id)!;
+  const fired = (w: World) => blasts(w).map((b) => [b.data.cx, b.data.cy, b.data.owner, b.data.remote]);
+
+  /** a's bomb lies at (3,1), 5 ticks old, and a stands far away at (9,9) with the button up. */
+  function out(players: Record<string, [number, number]> = {}): World {
+    const w = arena({ a: [3, 1], ...players });
+    tick(w, { a: bomb });
+    put(w, "a", 9, 9);
+    tick(w, {}, 4);
+    return w;
+  }
+
+  /** a, knocked out by b, respawns in this tick while their bomb still lies at (3,1); `inp` is a's input before and in it. */
+  function respawned(before: Input, during: Input): World {
+    const w = out({ b: [13, 11] });
+    Object.assign(pl(w, "a").data, { dead: true, respawn: 3, revenge: 0 });
+    tick(w, { a: before }, 2);
+    tick(w, { a: during });
+    expect([pl(w, "a").data.dead, bombs(w).length]).toEqual([false, 1]);
+    put(w, "a", 9, 9);
+    return w;
+  }
+
+  it("a fresh press blows the own bomb on the next tick, and neither drops another nor starts a charge", () => {
+    const w = out();
+    tick(w, { a: bomb });
+    expect([bombs(w).length, blasts(w).length, pl(w, "a").data.charge]).toEqual([1, 0, 0]);
+    tick(w, { a: bomb });
+    expect([bombs(w).length, fired(w), pl(w, "a").data.charge]).toEqual([0, [[3, 1, "a", "a"]], 0]);
+  });
+
+  it("works on a heavy bomb too, with its longer reach", () => {
+    const w = arena({ a: [5, 5] });
+    tick(w, { a: bomb }, config.heavyChargeTicks);
+    expect(bombOf(w, "a").data.type).toBe(HEAVY_BOMB);
+    put(w, "a", 9, 9);
+    tick(w);
+    tick(w, { a: bomb });
+    tick(w);
+    expect(fired(w)).toEqual([[5, 5, "a", "a"]]);
+    expect(blasts(w)[0].data.up).toBe(config.blastRange + config.heavyRangeBonus);
+  });
+
+  it("not by the button held since the drop, nor by a double tap on the bomb's own cell", () => {
+    const held = arena({ a: [3, 1] });
+    tick(held, { a: { ...right, action: true } }, 20); // walks off, button down
+    expect(cellOf(pl(held, "a").x)).toBeGreaterThan(3);
+    const tapped = arena({ a: [3, 1] });
+    for (let i = 0; i < 10; i++) tick(tapped, { a: i % 2 ? idle : bomb });
+    for (const [w, age] of [[held, 20], [tapped, 10]] as const) {
+      expect([bombs(w).length, bombOf(w, "a").data.fuse, bombOf(w, "a").data.remote]).toEqual([1, config.fuseTicks - age + 1, undefined]);
+    }
+  });
+
+  it("costs 6 of 20 segments: the next bomb drops exactly 78 ticks after the blast, 60 after one that went off by itself", () => {
+    expect(TRIGGER_COST_TICKS).toBe(18);
+    for (const [press, ticks] of [[true, 78], [false, 60]] as const) {
+      for (const wait of [ticks - 1, ticks]) {
+        const w = out();
+        if (press) tick(w, { a: bomb });
+        else bombOf(w, "a").data.fuse = 1;
+        tick(w);
+        expect([blasts(w).length, slot(w, "a")]).toEqual([1, [0, ticks]]);
+        tick(w, {}, wait - 1);
+        tick(w, { a: bomb });
+        expect({ press, wait, dropped: bombs(w).length }).toEqual({ press, wait, dropped: wait === ticks ? 1 : 0 });
+      }
+    }
+  });
+
+  it("sets off a rival's bomb for whoever pressed: they get the knockout and a full slot, the rival pays the usual 60", () => {
+    const w = arena({ a: [3, 1], b: [5, 1], v: [7, 1] });
+    tick(w, { a: bomb, b: bomb });
+    put(w, "a", 9, 9);
+    put(w, "b", 1, 11);
+    tick(w);
+    pl(w, "v").data.bombs = 0; // nothing to spill
+    tick(w, { a: bomb });
+    tick(w);
+    expect(fired(w)).toEqual([[3, 1, "a", "a"], [5, 1, "a", undefined]]);
+    expect([pl(w, "v").data.dead, pl(w, "v").data.killer]).toEqual([true, "a"]);
+    expect([tally(w, "a"), tally(w, "b")]).toEqual([[0, 0, 1], [0, 0, 0]]);
+    expect([slot(w, "a"), slot(w, "b")]).toEqual([[1, 0], [0, config.extraBombTicks]]);
+  });
+
+  it("never touches a rival's bomb: a press drops the own one as ever", () => {
+    const w = out({ b: [13, 11] });
+    tick(w, { b: bomb });
+    expect(bombs(w).map((b) => [b.data.owner, b.data.fuse, b.data.remote])).toEqual([["a", config.fuseTicks - 5, undefined], ["b", config.fuseTicks, undefined]]);
+  });
+
+  it("not for ghosts: their press is the revenge bomb, and nothing once that is used", () => {
+    const w = out();
+    Object.assign(pl(w, "a").data, { dead: true, respawn: config.respawnTicks, revenge: config.revengeWindowTicks });
+    tick(w, { a: bomb });
+    expect(pl(w, "a").data.revengeSeq).toBe(1);
+    tick(w);
+    tick(w, { a: bomb });
+    tick(w);
+    const normal = bombs(w).find((b) => b.data.type !== REVENGE_BOMB)!.data;
+    expect([blasts(w).length, normal.fuse, normal.remote]).toEqual([0, config.fuseTicks - 8, undefined]);
+  });
+
+  it("not by a button held through the respawn, or first pressed in its tick, but by the next press", () => {
+    for (const before of [bomb, idle]) {
+      const w = respawned(before, bomb);
+      tick(w, { a: bomb }, 5);
+      expect([bombs(w).length, bombOf(w, "a").data.remote]).toEqual([1, undefined]);
+      tick(w);
+      tick(w, { a: bomb });
+      tick(w);
+      expect(fired(w)).toEqual([[3, 1, "a", "a"]]);
+    }
+    const w = respawned(bomb, idle); // let go just in time
+    tick(w, { a: bomb });
+    tick(w);
+    expect(fired(w)).toEqual([[3, 1, "a", "a"]]);
+  });
+
+  it("is free when the bomb goes off on the next tick anyway", () => {
+    for (const [fuse, cost] of [[2, 0], [3, TRIGGER_COST_TICKS]]) { // it burns down by one before the press counts
+      const w = out();
+      bombOf(w, "a").data.fuse = fuse;
+      tick(w, { a: bomb });
+      tick(w);
+      expect({ fuse, slot: slot(w, "a"), remote: blasts(w)[0].data.remote }).toEqual({ fuse, slot: [0, config.extraBombTicks + cost], remote: cost ? "a" : undefined });
+    }
+  });
+
+  it("costs nothing when the sea takes the bomb first", () => {
+    const w = out();
+    rd(w).sinkIn = 1;
+    tick(w, { a: bomb });
+    expect([bombs(w).length, slot(w, "a")]).toEqual([0, [1, 0]]);
+    tick(w);
+    expect([blasts(w).length, slot(w, "a")]).toEqual([0, [1, 0]]);
+  });
+
+  describe("bots", () => {
+    /** bot's bomb lies at (3,1), `age` ticks old, its arms reaching (1,1), (5,1) and (3,3); v has no bomb in hand to spill. */
+    function lain(bot: [number, number], v: [number, number], age = 20): World {
+      const w = arena({ bot: [3, 1], v: [13, 11] });
+      noSink(w);
+      noCraters(w);
+      rd(w).speedIn = 1e9;
+      tick(w, { bot: bomb });
+      put(w, "bot", ...bot);
+      put(w, "v", ...v);
+      tick(w); // lets go of the button
+      Object.assign(pl(w, "v").data, { bombs: 0, extraIn: 1e9 });
+      bombOf(w, "bot").data.fuse = config.fuseTicks - age;
+      w.tick = 700; // the turn of every n below
+      return w;
+    }
+    const NS = Array.from({ length: 40 }, (_, i) => 4 * i);
+    /** The bot numbers that would press now: only a share of them, by the bomb's cell. */
+    const pressing = (w: World) => NS.filter((n) => rules.bot!(w, "bot", n).action);
+
+    it("blow it on a rival in its cross from round the corner, standing still, and survive; not every bot does", () => {
+      const w = lain([5, 3], [1, 1]);
+      const ns = pressing(w);
+      expect(ns.length).toBeGreaterThan(NS.length / 2);
+      expect(ns.length).toBeLessThan(NS.length);
+      const press = rules.bot!(w, "bot", ns[0]);
+      expect(press).toEqual(bomb);
+      tick(w, { bot: press });
+      tick(w, { bot: rules.bot!(w, "bot", ns[0]) });
+      expect(fired(w)).toEqual([[3, 1, "bot", "bot"]]);
+      expect([pl(w, "v").data.dead, pl(w, "v").data.killer, pl(w, "bot").data.dead]).toEqual([true, "bot", false]);
+    });
+
+    it("not while they stand in its cross or on it, nor with the button still down", () => {
+      for (const at of [[3, 1], [3, 3], [5, 1]] as const) expect(pressing(lain([...at], [1, 1]))).toEqual([]);
+      const held = lain([5, 3], [1, 1]);
+      pl(held, "bot").data.held = true;
+      expect(pressing(held)).toEqual([]);
+    });
+
+    it("not for a rival outside it, a protected, a shielded or a dead one", () => {
+      expect(pressing(lain([5, 3], [1, 5]))).toEqual([]);
+      for (const spared of [{ protect: 20 }, { shield: true }, { dead: true, respawn: 20 }]) {
+        const w = lain([5, 3], [1, 1]);
+        Object.assign(pl(w, "v").data, spared);
+        expect(pressing(w)).toEqual([]);
+      }
+    });
+
+    it("only once it has lain for 1 s, and not in its last ticks", () => {
+      expect(config.botTriggerWaitTicks).toBe(15);
+      const at = (age: number) => pressing(lain([5, 3], [1, 1], age)).length > 0;
+      expect([14, 15, 35, 36].map(at)).toEqual([false, true, true, false]);
+    });
+
+    it("count what it sets off: a rival in the chain's reach, themselves in the reach of a bomb the rival spills", () => {
+      const chain = lain([5, 5], [7, 1]);
+      expect(pressing(chain)).toEqual([]);
+      spawn<BombData>(chain, { kind: "bomb", x: centre(5), y: centre(1), r: 1, data: { owner: "v", rootOwner: "v", fuse: 40, fuseMax: 45, range: 2, type: "normal", cx: 5, cy: 1 } });
+      expect(pressing(chain).length).toBeGreaterThan(0);
+      const spill = lain([5, 2], [5, 1]);
+      expect(pressing(spill).length).toBeGreaterThan(0);
+      Object.assign(pl(spill, "v").data, { bombs: 1, extraIn: 0 });
+      expect(pressing(spill)).toEqual([]);
+    });
+
+    it("not when its shockwave would shove them into the sea", () => {
+      const w = lain([6, 1], [1, 1]);
+      expect(pressing(w).length).toBeGreaterThan(0);
+      setTile(w, 7, 1, WATER);
+      expect(pressing(w)).toEqual([]);
+    });
+
+    it("in ordinary play one goes off every 10 s or so, mostly on a rival and hardly ever on themselves", () => {
+      const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
+      const seeds = [1, 2, 3, 4, 5, 6];
+      let blown = 0, hit = 0, self = 0;
+      for (const seed of seeds) {
+        const w = createWorld(seed);
+        rules.init!(w);
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        const seen = new Set<string>(), hits = new Set<string>();
+        const dead = new Set<string>();
+        for (let t = 0; t < config.roundSeconds * config.tickHz; t++) {
+          runTick(w, rules, Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)])));
+          const remote = blasts(w).filter((b) => b.data.remote);
+          for (const b of remote) seen.add(b.id);
+          for (const p of bodies<PlayerData>(w, "player")) {
+            if (!p.data.dead) { dead.delete(p.id); continue; }
+            if (dead.has(p.id)) continue;
+            dead.add(p.id);
+            for (const b of remote) {
+              if (p.data.killer === b.data.remote) hits.add(b.id);
+              else if (p.data.killer === "" && p.id === b.data.remote) self++; // by whatever, while it burns
+            }
+          }
+        }
+        blown += seen.size;
+        hit += hits.size;
+      }
+      // Measured over 20 rounds: 7.5 a minute, 2% of them with the bot itself knocked out (by a spilled bomb or a shove).
+      expect(blown / (seeds.length * config.roundSeconds / 60)).toBeGreaterThan(6);
+      expect(hit).toBeGreaterThan(0.6 * blown);
+      expect(self).toBeLessThan(0.06 * blown);
+    }, 20000);
   });
 });
 

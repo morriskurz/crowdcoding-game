@@ -1,18 +1,21 @@
 // Agent-editable rules. Pure functions only. See guard script for banned APIs.
 // Game: multiplayer grid bomber. Walk the grid, drop a bomb (action), blow up bricks and rivals.
 // A dropped bomb lies still on the tile where it was placed and blasts exactly 3 s later (a Heavy bomb later, see below),
-// whenever in the round and whoever dropped it: a cross that stops at pillars and breaks the first brick it meets. Nothing
+// whenever in the round and whoever dropped it, unless its owner or another blast sets it off before that: a cross that stops at pillars and breaks the first brick it meets. Nothing
 // moves a bomb. It blocks everybody like a wall; only the player standing on it when it drops can walk off, and not back on.
 // Heavy bomb: whoever keeps the button held after a drop and stands still on that bomb for 1 s makes it heavy: 2 cells more
 // reach, and it blasts 5 s after that moment instead. Letting go, any movement input, a shove or a knockout ends the
 // charge until a new press drops a bomb, and the bomb stays a normal one on its own fuse. In all else a heavy bomb counts
 // as the normal bomb it was. Bots charge some of theirs, where they can get out of the longer reach.
+// Remote trigger: while their bomb lies on the field, a living player's fresh press blows it on the next tick, Heavy or not,
+// from anywhere but the bomb's own cell (there a press does nothing). The price: the recharge after it takes 1.2 s longer.
+// Bots do it with many of their bombs, after 1 s at the earliest: when it hits a rival and they are out of the fire themselves.
 // Bombs caught in a blast go off in the same tick (chain reaction); every knockout in one is
 // credited to the player whose bomb started it and adds 1 to their pot, however many bombs took part.
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
-// is empty and recharges: 4 s later they can drop the next one. Their own knockout neither refills the slot nor stops
+// is empty and recharges: 4 s later they can drop the next one (5.2 s after a remote trigger). Their own knockout neither refills the slot nor stops
 // the recharge, which runs on while they are a ghost. A bomb lost without a blast (sunk, fallen in) leaves the slot full.
 // Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included.
 // Like knockouts, crates count for whoever started the chain reaction, ghosts too. A full slot gains nothing from them.
@@ -93,12 +96,12 @@ export interface PlayerData {
   range: number; // blast arm length in cells
   koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // the bomb slot: 1 = full (the bomb is in hand or lies on the field), 0 = empty and recharging; never more
-  extraIn: number; // ticks until the empty slot is full again (0 = not recharging)
+  extraIn: number; // ticks until the empty slot is full again (0 = not recharging); starts at extraBombTicks, or TRIGGER_COST_TICKS above it after a remote trigger
   walked: number; // px walked towards the next tile that shortens the recharge, below one cell (0 = slot full, or walking has cut all it can)
   walkCut: number; // ticks walking has taken off the current recharge, up to walkCutMaxTicks (0 while the slot is full)
   steps: number; // whole tiles walked and paid for during the current recharge (0 while the slot is full)
   bomb: string; // bomb type name (BOMB_TYPES)
-  held: boolean; // action held last tick (a bomb needs a fresh press)
+  held: boolean; // action held last tick (dropping a bomb and blowing it both need a fresh press)
   charge: number; // ticks the button has been held for a Heavy bomb, the tick of the drop included (0 = not charging)
   killer: string; // who knocked this player out last ("" = nobody / self)
   home: number; // cell index of the last (re)spawn
@@ -171,6 +174,7 @@ export interface BombData {
   cx: number; // the cell it lies on
   cy: number;
   grow?: number; // reactor only: ticks until its range next grows (0 = at its maximum)
+  remote?: boolean; // its owner pressed to blow it: it goes off next tick, and their recharge starts TRIGGER_COST_TICKS longer
 }
 
 export interface BlastData {
@@ -184,6 +188,7 @@ export interface BlastData {
   right: number;
   revenge?: boolean; // from a revenge bomb: burns its own cell only and passes its owner on to no bomb
   spill?: string; // from a spilled bomb: id of the knocked-out player who dropped it (for the client; burns as any other)
+  remote?: string; // from a bomb blown by remote trigger: id of its owner, who pressed (for the client; `owner` still gets the credit)
 }
 
 export interface PickupData {
@@ -221,6 +226,8 @@ export const WATER = "~";
 export const CRATER = "o";
 /** Tile char of a sealed crater: like '#' it stops walkers, shoves, bombs and blasts and cannot be broken. After sealedTicks it is a CRATER again. */
 export const PILLAR = "P";
+/** Ticks a remote trigger adds to the recharge after it: triggerCostSegments segments of the bar over the player. */
+export const TRIGGER_COST_TICKS = Math.round((config.extraBombTicks * config.triggerCostSegments) / config.barSegments);
 const COLS = config.cols;
 const ROWS = config.rows;
 const C = config.cell;
@@ -514,7 +521,7 @@ function placePlayer(w: World, r: RoundData, p: Entity<PlayerData>): void {
   p.y = centre(cy);
   p.vx = 0;
   p.vy = 0;
-  if (p.data.dead) p.data.held = false; // a button held through the respawn drops a bomb on the next tick
+  if (p.data.dead) p.data.held = false; // a button held through the respawn drops a bomb on the next tick (unless theirs is still out: see step)
   p.data.charge = 0;
   p.data.seal = 0;
   p.data.dead = false;
@@ -667,12 +674,11 @@ function moveGhost(p: Entity<PlayerData>, inp: Input | undefined): void {
   p.vy = p.y - y0;
 }
 
-/** Live bombs out of the owner's slot: revenge and spilled bombs are not. */
-function liveBombs(w: World, owner: string): number {
-  let n = 0;
-  for (const b of bodies<BombData>(w, "bomb")) if (b.data.owner === owner && b.data.type !== REVENGE_BOMB && b.data.type !== SPILL_BOMB) n++;
-  return n;
-}
+/** Bombs on the field out of the owner's slot: revenge and spilled bombs are not. */
+const slotBombs = (w: World, owner: string): Entity<BombData>[] =>
+  bodies<BombData>(w, "bomb").filter((b) => b.data.owner === owner && b.data.type !== REVENGE_BOMB && b.data.type !== SPILL_BOMB);
+
+const liveBombs = (w: World, owner: string): number => slotBombs(w, owner).length;
 
 /** The type of this player's bomb. */
 const bombTypeOf = (d: PlayerData) => BOMB_TYPES.find((t) => t.name === d.bomb) ?? BOMB_TYPES[0];
@@ -695,6 +701,13 @@ function dropBomb(w: World, r: RoundData, bombs: Map<number, Entity<BombData>>, 
   });
   bombs.set(i, b);
   return true;
+}
+
+/** Remote trigger: the player's own bomb goes off next tick. Not while they stand on it, and free (no mark) when it would go off then anyway. */
+function triggerBomb(b: BombData, p: Entity<PlayerData>): void {
+  if (b.fuse <= 1 || cellUnder(p) === idx(b.cx, b.cy)) return;
+  b.fuse = 1;
+  b.remote = true;
 }
 
 /** One more tick of a running charge; at heavyChargeTicks the bomb under the player becomes heavy. `holds`: button held, no movement input. */
@@ -754,12 +767,12 @@ function spillBomb(w: World, r: RoundData, p: Entity<PlayerData>, killer: string
 
 // --- explosions ----------------------------------------------------------------------------------------
 
-/** The bomb of this player went off: their slot is empty and starts to recharge. Ghosts too: a bomb may outlive its owner. */
-function startRecharge(w: World, owner: string): void {
+/** The bomb of this player went off: their slot is empty and starts to recharge, `extra` ticks longer than usual. Ghosts too: a bomb may outlive its owner. */
+function startRecharge(w: World, owner: string, extra: number): void {
   const p = get<PlayerData>(w, owner);
   if (!p || p.kind !== "player") return;
   p.data.bombs = 0;
-  p.data.extraIn = config.extraBombTicks;
+  p.data.extraIn = config.extraBombTicks + extra;
   p.data.walked = 0;
   p.data.walkCut = 0;
   p.data.steps = 0;
@@ -966,13 +979,13 @@ function explodeBombs(w: World, r: RoundData): void {
     despawn(w, b.id);
     bombs.delete(idx(b.data.cx, b.data.cy));
     if (b.data.type === REACTOR_BOMB) r.reactorIn = config.reactorRespawnTicks;
-    if (!revenge && b.data.type !== SPILL_BOMB) startRecharge(w, b.data.owner); // the bomb's own owner, also when someone else's bomb set it off
+    if (!revenge && b.data.type !== SPILL_BOMB) startRecharge(w, b.data.owner, b.data.remote ? TRIGGER_COST_TICKS : 0); // the bomb's own owner, also when someone else's bomb set it off
     spawn<BlastData>(w, {
       kind: "blast",
       x: centre(b.data.cx),
       y: centre(b.data.cy),
       r: C / 2,
-      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}), ...(b.data.type === SPILL_BOMB ? { spill: b.data.owner } : {}) },
+      data: { owner: b.data.rootOwner, ticksLeft: config.blastTicks, cx: b.data.cx, cy: b.data.cy, ...arms, ...(revenge ? { revenge } : {}), ...(b.data.type === SPILL_BOMB ? { spill: b.data.owner } : {}), ...(b.data.remote ? { remote: b.data.owner } : {}) },
     });
   }
   // Only now, after every startRecharge: the crates also shorten the recharge that their own blast started.
@@ -1160,6 +1173,9 @@ const BOT_ESCAPE_CELLS = 4; // bots bomb only with a safe cell this many steps a
 const BOT_HEAVY_ESCAPE_CELLS = 6; // ... and charge one only with such a cell this close: 48 ticks, well within the heavy fuse
 const BOT_ROOM_DETOUR = 2; // a fleeing bot without a bomb to drop goes this many steps further for a safe cell with room to walk
 const BOT_HEAVY_SHARE = 0.6; // share of cells on which a bot charges its bomb, if it can get away from it
+const BOT_TRIGGER_SHARE = 0.75; // share of its bombs a bot is ready to blow early, by their cell: the others always burn down
+const BOT_TRIGGER_TURN = 4; // ... and it looks for the moment on one tick in this many only
+const BOT_TRIGGER_MIN_FUSE = 10; // ... and only with this many ticks left: later, the longer recharge buys next to nothing
 
 function hash(...n: number[]): number {
   let h = 2166136261;
@@ -1286,6 +1302,49 @@ function botHolds(w: World, r: RoundData, me: Entity<PlayerData>, n: number): bo
 }
 
 /**
+ * Whether a bot blows its own bomb now, standing still: a rival who can be hurt is in the fire, the bot is not. The blast
+ * comes next tick, from this bomb and all it sets off, and a moment later from the bombs its victims spill. The cheap checks come first, for this runs for every bot.
+ */
+function botTriggers(w: World, r: RoundData, me: Entity<PlayerData>, n: number, rivals: Entity<PlayerData>[]): boolean {
+  if ((w.tick + n * 5) % BOT_TRIGGER_TURN !== 0 || me.data.held) return false;
+  const own = slotBombs(w, me.id)[0]?.data;
+  if (!own || own.fuse < BOT_TRIGGER_MIN_FUSE || own.fuseMax - own.fuse < config.botTriggerWaitTicks) return false;
+  if (hash(n, idx(own.cx, own.cy), r.round, 1) % 100 >= BOT_TRIGGER_SHARE * 100) return false; // the 1: not the same cells as in botHolds
+  const prey = rivals.filter((p) => p.data.protect <= 0 && !p.data.shield);
+  if (!prey.length) return false;
+
+  const start = cellUnder(me);
+  const fire = new Set<number>();
+  const going: Array<{ cx: number; cy: number; range: number }> = [own]; // grows while the chain reaction runs
+  const waiting = bodies<BombData>(w, "bomb").map((b) => b.data).filter((b) => b !== own && b.type !== SPILL_BOMB);
+  let hits = 0;
+  for (const b of going) {
+    for (const i of crossCells(r, b.cx, b.cy, b.range)) fire.add(i);
+    if (fire.has(start)) return false;
+    for (let k = waiting.length - 1; k >= 0; k--) if (fire.has(idx(waiting[k].cx, waiting[k].cy))) going.push(...waiting.splice(k, 1));
+    for (let k = prey.length - 1; k >= 0; k--) {
+      if (!fire.has(cellUnder(prey[k]))) continue;
+      const [p] = prey.splice(k, 1);
+      hits++;
+      // The bomb in their hand spills and blasts too, too soon to get away from it.
+      const cx = cellOf(p.x), cy = cellOf(p.y);
+      if (tileAt(r, cx, cy) === "." && liveBombs(w, p.id) < p.data.bombs) going.push({ cx, cy, range: bombRange(r, p.data) });
+    }
+  }
+  if (!hits) return false;
+  // One cell past the tip of an arm the shockwave shoves the bot: not into the sea (or a ring about to sink), nor into the fire.
+  const x = start % COLS, y = Math.floor(start / COLS);
+  const sinking = warnedRing(r);
+  return !going.some((b) => b.range > 0 && DIRS.some(([dx, dy]) => {
+    if (b.cx + dx * (b.range + 1) !== x || b.cy + dy * (b.range + 1) !== y) return false;
+    const tip = idx(x - dx, y - dy);
+    if (!fire.has(tip) || !flat(r.tiles[tip])) return false; // the arm is cut short
+    const to = idx(x + dx, y + dy);
+    return r.tiles[to] === WATER || ringOf(x + dx, y + dy) === sinking || fire.has(to);
+  }));
+}
+
+/**
  * A walk that never rests, for a bot whose recharge runs: every tile shortens it. Which way it faces is all it
  * has to remember, so this needs no target: straight on until the middle of the next cell, there any way but back, and back
  * only where nothing else is open (in a dead end, or to and fro in a pocket of two cells). `open`: safe to step on now.
@@ -1325,7 +1384,7 @@ function sealStep(r: RoundData, start: number, dist: Int16Array, prev: Int16Arra
   return step;
 }
 
-/** Bot: flee danger, seal the crater it is in, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
+/** Bot: flee danger, seal the crater it is in, blow its bomb on a rival, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
   const me = get<PlayerData>(w, id);
@@ -1367,6 +1426,9 @@ function botInput(w: World, id: string, n: number): Input {
 
   // In a crater, by choice or shoved: stay in its middle until it is sealed. No button, for no bomb drops in here.
   if (r.tiles[start] === CRATER) return steer(me, start, false);
+
+  // Out of every bomb's cross, its own included. It stands still for the press: the next cell may lie in the fire.
+  if (botTriggers(w, r, me, n, rivals)) return { dx: 0, dy: 0, action: true };
 
   const range = bombRange(r, me.data); // reach of a bomb dropped now
   const reactor = get<BombData>(w, REACTOR_ID)?.data;
@@ -1475,7 +1537,7 @@ export const rules: GameRules = {
     ageBlasts(w);
     agePickups(w); // before explodeBombs: a shield lies there for exactly shieldTicks ticks after its brick broke
     // Before explodeBombs: a recharge started by a blast this tick first counts down next tick, so the player
-    // can drop the next bomb exactly extraBombTicks ticks after a blast that broke no crates.
+    // can drop the next bomb exactly extraBombTicks ticks after a blast that broke no crates (TRIGGER_COST_TICKS later if they blew it themselves).
     tickRecharge(w);
     // Before explodeBombs too: a new reactor stands exactly reactorRespawnTicks ticks after the old one blew up.
     tickReactor(w, r);
@@ -1488,6 +1550,8 @@ export const rules: GameRules = {
       if (d.dead) {
         if (--d.respawn <= 0) {
           placePlayer(w, r, p);
+          // Their old bomb may still lie there: a button held through the respawn must not blow it, only a new press.
+          d.held = (inp?.action ?? false) && liveBombs(w, p.id) > 0;
           continue;
         }
         moveGhost(p, inp);
@@ -1505,7 +1569,11 @@ export const rules: GameRules = {
       const [sx, sy] = stick(inp);
       const holds = action && !sx && !sy;
       if (d.charge > 0) tickCharge(bombs, p, holds);
-      else if (action && !d.held && dropBomb(w, r, bombs, p) && holds) d.charge = 1;
+      else if (action && !d.held) {
+        const [own] = slotBombs(w, p.id);
+        if (own) triggerBomb(own.data, p);
+        else if (dropBomb(w, r, bombs, p) && holds) d.charge = 1;
+      }
       d.held = action;
       const cx = cellOf(p.x), cy = cellOf(p.y);
       for (const k of bodies<PickupData>(w, "pickup")) {

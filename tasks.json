@@ -1,81 +1,76 @@
 [
   {
     "id": "t1",
-    "title": "config: seal time, pillar lifetime and recharge refund",
+    "title": "config: remote trigger price of 6 bar segments",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 1.3,
+    "actualMin": 1.5,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.3
+        "minutes": 1.5
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: standing 1 s in a crater seals it into a blast-proof pillar for 10 s + tests",
+    "title": "rules: second press blows the own bomb at once, recharge starts 6 segments in debt + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 18,
-    "actualMin": 6,
+    "estMin": 15,
+    "actualMin": 3.2,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
-        "ok": false,
-        "minutes": 4.8
-      },
-      {
-        "tier": "opus",
         "ok": true,
-        "minutes": 1.2
+        "minutes": 3.2
       }
     ]
   },
   {
     "id": "t3",
-    "title": "rules: recharging bots seal nearby craters + tests",
+    "title": "rules: bots blow bombs early on rivals in reach + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 12,
-    "actualMin": 4.1,
+    "actualMin": 6.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 4.1
+        "minutes": 6.1
       }
     ]
   },
   {
     "id": "t4",
-    "title": "assets: crater fills with stone, sealed pillar, cracks and crumble + tests",
+    "title": "assets: price and debt segments on the bomb bar, trigger spark from player to bomb + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 18,
-    "actualMin": 7.1,
+    "actualMin": 6.9,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 7.1
+        "minutes": 6.9
       }
     ]
   }

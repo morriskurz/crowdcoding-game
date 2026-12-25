@@ -3,7 +3,7 @@ import { Camera } from "@tcg/kit";
 import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
 import { barFill, bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
+import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -398,7 +398,7 @@ describe("shield", () => {
   });
 });
 
-const BAR = { w: 48, h: 9, pad: 1.5, gold: 6, back: "#080b12", lit: "#b4d4ff", goldLit: "#ffc21a", flash: "#ffffff" };
+const BAR = { w: 48, h: 9, pad: 1.5, gold: 6, back: "#080b12", lit: "#b4d4ff", goldLit: "#ffc21a", flash: "#ffffff", price: "#ff5a1f", debt: "#ff1f3d" };
 const PITCH = (BAR.w - 2 * BAR.pad - BAR.gold) / 19;
 type Bar = { x: number; y: number; rects: Array<{ style: string; x: number; w: number; alpha: number }>; glows: number[] };
 
@@ -582,6 +582,72 @@ describe("bomb bar", () => {
     expect([total(fill(gone)), gone.glows]).toEqual([0, []]);
   });
 
+  const COST = config.triggerCostSegments;
+  /** Where the rects of a colour lie, in segments from the left. */
+  const span = (b: Bar, style: string) => {
+    const k = b.rects.filter((c) => c.style === style && Math.abs(c.w) > 1e-6);
+    for (const c of k) expect(c.w).toBeGreaterThan(0);
+    return k.length ? [(k[0].x - BAR.pad) / PITCH, Math.round((k.at(-1)!.x - BAR.pad) / PITCH) + 1] : [];
+  };
+
+  it("shows the price of a remote trigger while the bomb can be blown, and only then", () => {
+    for (const type of ["normal", HEAVY_BOMB]) {
+      const b = bar(READY, [bomb("b", "a", type)]);
+      expect(total(lit(b, BAR.price))).toBeCloseTo(COST);
+      expect(span(b, BAR.price)).toEqual([0, COST]);
+      expect(fill(b)).toEqual({ base: 0, gold: type === HEAVY_BOMB ? expect.closeTo(1) : 0 });
+    }
+    const none: Array<[string, Record<string, unknown>, Entity[]]> = [
+      ["on its cell", READY, [ent("b", "bomb", { owner: "a", type: "normal" }, 100, 100)]], ["charging it", { ...READY, charge: 9 }, [bomb("b", "a")]],
+      ["no bomb out", READY, []], ["somebody else's", READY, [bomb("b", "z")]], ["a revenge bomb", READY, [bomb("b", "a", REVENGE_BOMB)]], ["recharging", charging(T), []], ["in debt", charging(T + 9), []],
+    ];
+    for (const [name, data, bombs] of none) expect(total(lit(bar(data, bombs), BAR.price)), name).toBe(0);
+    now += 10;
+    onSnapshot(null, { round: round(0, { phase: "results" }), a: player(READY), b: bomb("b", "a") }, mockFx(now));
+    expect(total(lit(barsOf([player(READY)], now)[0], BAR.price))).toBe(0);
+  });
+
+  it("drains the debt from right to left, then fills as usual", () => {
+    expect(TRIGGER_COST_TICKS).toBe(COST * SEG);
+    for (const [left, debt, base] of [[T + TRIGGER_COST_TICKS, COST, 0], [T + 9, 3, 0], [T + 1, 1 / 3, 0], [T, 0, 0], [T - SEG, 0, 1], [T / 4, 0, 15]]) {
+      const b = bar(charging(left));
+      expect(total(lit(b, BAR.debt)), `${left}`).toBeCloseTo(debt);
+      if (debt) expect(span(b, BAR.debt), `${left}`).toEqual([0, Math.ceil(debt)]);
+      expect(total(fill(b)), `${left}`).toBeCloseTo(base);
+    }
+  });
+
+  const shot = ent("x", "blast", { owner: "z", remote: "a", ticksLeft: 8, up: 0, down: 0, left: 0, right: 0 }, 380, 380);
+  it("a remote trigger starts in debt without a jump, unless its blast broke crates", () => {
+    const START = T + TRIGGER_COST_TICKS;
+    for (const ran of [0, 2]) {
+      const quiet = change(READY, charging(START - ran), 3, [bomb("b", "a")], [shot]);
+      expect(total(lit(quiet(0), BAR.flash))).toBe(0);
+      expect(total(lit(quiet(0), BAR.debt))).toBeCloseTo(COST - ran / SEG);
+      // One crate pays the whole debt and lights the rest.
+      const left = START - config.crateCutTicks - ran;
+      const crate = change(READY, charging(left), 3, [bomb("b", "a")], [shot]);
+      expect(total(lit(crate(0), BAR.debt))).toBe(0);
+      expect(total(fill(crate(0)))).toBeCloseTo((T - left) / SEG);
+      expect(total(lit(crate(0), BAR.flash))).toBeGreaterThan(0);
+      expect(total(lit(crate(0.41), BAR.flash))).toBe(0);
+    }
+    // Later: time alone, then a crate in the middle of the debt.
+    expect(total(lit(change(charging(T + 12), charging(T + 9), 3)(0), BAR.flash))).toBe(0);
+    const paid = change(charging(T + 12), charging(T + 11 - config.crateCutTicks))(0);
+    expect([total(lit(paid, BAR.debt)), total(lit(paid, BAR.flash)) > 0]).toEqual([0, true]);
+  });
+
+  it("walking pays the debt off when its prints land, at its right end", () => {
+    const at = change(charging(T + 13, { walked: 39 }), charging(T + 9, { steps: 1, walked: 4 })); // 1 tick, and a tile's 3
+    expect(total(lit(at(0.1), BAR.debt))).toBeCloseTo(4);
+    const landed = at(0.65);
+    expect(total(lit(landed, BAR.debt))).toBeCloseTo(3);
+    expect(total(lit(landed, BAR.flash))).toBeGreaterThan(0);
+    expect(span(landed, BAR.flash)[0]).toBeGreaterThanOrEqual(2.99);
+    expect(total(fill(landed))).toBe(0);
+  });
+
   it("lies over a neighbour's bar with its gold end, and the local player's over all", () => {
     const list = [ent("a", "player", READY, 100), ent("b", "player", READY, 140), ent("c", "player", READY, 180)];
     const order = (me: string) => { now += 1; return barsOf(list, now, me).map((b) => b.x + BAR.w / 2); };
@@ -596,6 +662,100 @@ describe("bomb bar", () => {
     expect(dy({ charge: 9 })).toBe(dy({})); // charging needs no room
     expect(dy({ dead: true })).toBeGreaterThan(dy({})); // a ghost has no bar
     expect(-6 + dy({ dead: true })).toBeLessThan(-9); // but the name stays clear of its head
+  });
+});
+
+describe("the spark of a remote trigger", () => {
+  const blast = (more: Record<string, unknown>, id = "x", x = 380) => ent(id, "blast", { owner: "z", ticksLeft: 8, up: 0, down: 0, left: 0, right: 0, ...more }, x, 100);
+  const bomb = ent("b", "bomb", { owner: "a", type: "normal" }, 380, 100);
+  const a = ent("a", "player", { bombs: 1 });
+  type Line = { style: string; w: number; pts: Array<[number, number]>; r: number };
+  /** What is stroked with these entities drawn, in the arena; `over`: by the overlay. */
+  function strokes(list: Entity[], time: number, over = false): Line[] {
+    const got: Line[] = [];
+    let pts: Array<[number, number]> = [], r = 0;
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "beginPath") return () => { pts = []; r = 0; };
+        if (prop === "moveTo" || prop === "lineTo") return (x: number, y: number) => { pts.push([x, y]); };
+        if (prop === "arc") return (x: number, y: number, rad: number) => { pts = [[x, y]]; r = rad; };
+        if (prop === "stroke") return () => { got.push({ style: String(t.strokeStyle), w: Number(t.lineWidth), pts, r }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return prop in t ? t[prop as string] : () => undefined;
+      },
+    });
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
+    for (const e of list) drawEntity(ctx, e, mockFx(time));
+    if (over) { got.length = 0; drawOverlay(ctx, mockFx(time)); }
+    return got;
+  }
+  const color = () => playerColor("a");
+  const beams = (l: Line[]) => l.filter((k) => k.style === color() && k.r === 0 && k.pts.length > 3);
+  let now = 160000;
+  function fire(next: Entity[], me = "", round = roundEnt()) {
+    now += 10;
+    const fx = Object.assign(mockFx(now), { me });
+    onSnapshot(null, { round: roundEnt(), a, b: bomb }, fx);
+    onSnapshot({ round: roundEnt(), a, b: bomb }, { round, a, ...Object.fromEntries(next.map((e) => [e.id, e])) }, fx);
+    return fx;
+  }
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("zigzags from who pressed to the bomb's cell in their colour, with a white core, a dark edge and a ring, for 0.35 s", () => {
+    const x = blast({ remote: "a" });
+    fire([x]);
+    const t = now + 0.13; // when the blast is first drawn
+    const all = strokes([x], t), [beam] = beams(all);
+    expect(beams(all)).toHaveLength(1);
+    expect(beam.pts[0]).toEqual([expect.closeTo(114), expect.closeTo(100)]); // the edge of the body
+    expect(beam.pts.at(-1)).toEqual([expect.closeTo(380), expect.closeTo(100)]);
+    expect(new Set(beam.pts.slice(1, -1).map(([, y]) => Math.sign(y - 100)))).toEqual(new Set([1, -1]));
+    expect(beam.w).toBeGreaterThanOrEqual(3);
+    const layers = all.filter((k) => k.pts === beam.pts);
+    expect(layers.map((k) => k.style)).toEqual(["#0b0e14", color(), "#ffffff"]);
+    expect(layers[0].w).toBeGreaterThan(layers[1].w);
+    expect(layers[1].w).toBeGreaterThan(layers[2].w);
+    const ring = (l: Line[]) => l.find((k) => k.style === color() && k.r > 0)!;
+    expect(ring(all).pts).toEqual([[100, 100]]);
+    expect(ring(strokes([x], t + 0.1)).r).toBeGreaterThan(ring(all).r);
+    expect(strokes([x], t + 0.34).length).toBeGreaterThan(0);
+    expect(strokes([x], t + 0.36)).toEqual([]);
+    expect(strokes([x], t + 0.4)).toEqual([]); // once only
+  });
+
+  it("lies over the later blasts of a chain", () => {
+    const x = blast({ remote: "a" }), y = blast({}, "y", 340);
+    fire([x, y]);
+    expect(beams(strokes([x, y], now + 0.1))).toHaveLength(2);
+    expect(beams(strokes([y, x], now + 0.15))).toHaveLength(1);
+  });
+
+  it("shows while its blast is off screen, too, and is gone after it", () => {
+    fire([blast({ remote: "a" })]);
+    expect(beams(strokes([], now + 0.1, true))).toEqual([]);
+    expect(beams(strokes([], now + 0.25, true))).toHaveLength(1);
+    expect(beams(strokes([], now + 0.65, true))).toEqual([]);
+  });
+
+  it("comes with no other blast, and does not outlive its round", () => {
+    for (const more of [{}, { owner: "a" }, { spill: "a" }, { revenge: true }, { remote: "gone" }]) {
+      const x = blast(more);
+      fire([x]);
+      expect(beams([...strokes([x], now + 0.1), ...strokes([], now + 0.3, more.spill === undefined)]), JSON.stringify(more)).toEqual([]);
+    }
+    fire([blast({ remote: "a" })]);
+    const next = roundEnt();
+    Object.assign(next.data as object, { round: 2 });
+    onSnapshot({ round: roundEnt(), a }, { round: next, a }, mockFx(now + 0.1));
+    expect(beams(strokes([], now + 0.3, true))).toEqual([]);
+  });
+
+  it("has a sound of its own beside the explosion, for who pressed only", () => {
+    const sounds = (me: string, more: Record<string, unknown>) => fire([blast(more)], me).sfx.play.mock.calls.map(([n]: string[]) => n);
+    expect(sounds("a", { remote: "a" })).toEqual(["laser", "explode"]);
+    expect(sounds("a", { owner: "a" })).toEqual(["explode"]);
+    expect(sounds("z", { remote: "a" })).toEqual(["explode"]);
   });
 });
 

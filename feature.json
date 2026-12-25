@@ -1,9 +1,9 @@
 {
-  "id": "67",
-  "spec": "Standing on a crater for 1s seals it into a blast-blocking pillar for 10s and refunds 5s of bomb recharge; pillars crumble back into craters.",
+  "id": "68",
+  "spec": "All players can instantly blow their live bomb by spending 6 of 20 recharge segments; chain credit is unchanged.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/67-bomber-20261101",
+  "branch": "f/68-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-25T02:12:04.022Z"
+  "updatedAt": "2026-12-25T02:59:55.318Z"
 }
