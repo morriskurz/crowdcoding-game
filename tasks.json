@@ -73,5 +73,16 @@
         "minutes": 9.5
       }
     ]
+  },
+  {
+    "id": "t5",
+    "title": "rules: cheaper bot danger forecast, same behaviour",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 12,
+    "done": false
   }
 ]
