@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
-import { bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { barFill, bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
 import { CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
@@ -326,7 +326,7 @@ describe("shield", () => {
     expect(dips).toBeLessThanOrEqual(3);
   });
 
-  it("puts a bubble around a living carrier only, outside the leader's ring, and lifts the bomb icon and name over it", () => {
+  it("puts a bubble around a living carrier only, outside the leader's ring, and lifts the bomb bar and name over it", () => {
     const bubble = (data: Record<string, unknown>) => draw(ent("a", "player", data)).rings.filter((k) => k.style === MINT).map((k) => k.r);
     expect(bubble({ shield: true })).toHaveLength(1);
     expect(bubble({ shield: false })).toEqual([]);
@@ -398,133 +398,205 @@ describe("shield", () => {
   });
 });
 
-const ICON_R = 6.5; // the radius of the bomb icon above the head and of its recharge ring
+const BAR = { w: 48, h: 9, pad: 1.5, gold: 6, back: "#080b12", lit: "#b4d4ff", goldLit: "#ffc21a", flash: "#ffffff" };
+const PITCH = (BAR.w - 2 * BAR.pad - BAR.gold) / 19;
+type Bar = { x: number; y: number; rects: Array<{ style: string; x: number; w: number; alpha: number }>; glows: number[] };
 
-describe("bomb icon", () => {
-  const T = config.extraBombTicks;
-  const ORANGE = "#ff9a1f", WHITE = "#f4f7ff", DARK = "#0b0e14", DIM = "#8b94a8";
-  type Arc = { op: string; style: string; x: number; y: number; r: number; w: number; alpha: number; from: number; share: number };
+/** The bars the overlay draws for the entities drawn in the same frame; x, y: the upper left corner on screen. */
+function barsOf(list: Entity[], time: number, me = ""): Bar[] {
+  const bars: Bar[] = [];
+  let at = { x: 0, y: 0 }, open: Bar | null = null;
+  const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+    get(t, prop) {
+      if (prop === "save") return () => { at = { x: 0, y: 0 }; };
+      if (prop === "restore") return () => { open = null; };
+      if (prop === "translate") return (x: number, y: number) => { at = { x, y }; };
+      if (prop === "fill") return () => { if (t.fillStyle === BAR.back) bars.push(open = { ...at, rects: [], glows: [] }); };
+      if (prop === "fillRect") return (x: number, _y: number, w: number) => { open?.rects.push({ style: String(t.fillStyle), x, w, alpha: Number(t.globalAlpha) }); };
+      if (prop === "drawImage") return (_i: unknown, x: number, _y: number, w: number) => { open?.glows.push(x + w / 2); };
+      if (prop === "measureText") return () => ({ width: 50 });
+      if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+      return prop in t ? t[prop as string] : () => undefined;
+    },
+  });
+  const sprite: any = new Proxy({}, { get: () => () => ({ addColorStop() {} }), set: () => true }); // apart from the screen
+  vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => sprite }) });
+  const fx = Object.assign(mockFx(time), { me });
+  for (const e of list) drawEntity(ctx, e, fx);
+  bars.length = 0;
+  drawOverlay(ctx, fx);
+  return bars;
+}
+/** How much of the bar is painted in a colour, in segments: the 19, and the gold one. */
+function lit(bar: Bar, base: string, gold = base): { base: number; gold: number } {
+  const goldX = BAR.pad + 19 * PITCH - 0.01;
+  const sum = (style: string, end: boolean) => bar.rects.filter((k) => k.style === style && k.x >= goldX === end).reduce((n, k) => n + k.w, 0);
+  return { base: sum(base, false) / (PITCH - 0.75), gold: sum(gold, true) / BAR.gold };
+}
+const total = (k: { base: number; gold: number }) => k.base + k.gold;
 
-  beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recorder().ctx }) }); });
+describe("bomb bar", () => {
+  const T = config.extraBombTicks, SEG = T / 20; // ticks per segment
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  /** Records every arc painted with a plain colour. */
-  function recorder() {
-    const arcs: Arc[] = [];
-    let last = { x: 0, y: 0, r: 0, from: 0, share: 0 };
-    const add = (op: string, style: unknown, w: number, alpha: unknown) => { if (last.r) arcs.push({ op, style: String(style), w, alpha: Number(alpha), ...last }); };
-    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
-      get(t, prop) {
-        if (prop === "beginPath") return () => { last = { x: 0, y: 0, r: 0, from: 0, share: 0 }; };
-        if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { last = { x, y, r, from, share: (to - from) / (Math.PI * 2) }; };
-        if (prop === "fill") return () => add("fill", t.fillStyle, 0, t.globalAlpha);
-        if (prop === "stroke") return () => add("stroke", t.strokeStyle, Number(t.lineWidth), t.globalAlpha);
-        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
-        if (prop === "globalAlpha") return t.globalAlpha;
-        return () => undefined;
-      },
-    });
-    return { ctx, arcs };
-  }
-  const bomb = (id: string, owner: string, type = "normal") => ent(id, "bomb", { owner, type }, 380, 380);
-  /** What player "a" wears above the head after a snapshot with these data and bombs. */
-  function icon(data: Record<string, unknown>, bombs: Entity[] = []): Arc[] {
-    const a = ent("a", "player", data);
-    onSnapshot(null, { round: roundEnt(), a, ...Object.fromEntries(bombs.map((b) => [b.id, b])) }, mockFx(900));
-    const c = recorder();
-    drawEntity(c.ctx, a, mockFx(900));
-    return c.arcs.filter((k) => k.y < a.y - a.r - 3);
-  }
+  const bomb = (id: string, owner: string, type = "normal", x = 380) => ent(id, "bomb", { owner, type }, x, 380);
+  const player = (data: Record<string, unknown>) => ent("a", "player", data);
   const READY = { bombs: 1, extraIn: 0 };
-  const charging = (extraIn: number) => ({ bombs: 0, extraIn });
-  const STATES: Array<[string, Record<string, unknown>, Entity[]]> = [
-    ["ready", READY, []], ["out", READY, [bomb("b1", "a")]],
-    ["charging, 0 %", charging(T), []], ["charging, 75 %", charging(T / 4), []],
-  ];
+  const charging = (extraIn: number, more = {}) => ({ bombs: 0, extraIn, walked: 0, walkCut: 0, steps: 0, ...more });
+  let now = 120000;
+  const round = (tick = 0, more: Record<string, unknown> = {}) => ent("round", "round", { ...(roundEnt().data as object), ticksLeft: 2000 - tick, ...more });
+  const byId = (list: Entity[]) => Object.fromEntries(list.map((b) => [b.id, b]));
+  /** The one bar of player "a" after a snapshot with these data and bombs. */
+  function bar(data: Record<string, unknown>, bombs: Entity[] = []): Bar {
+    now += 10;
+    const a = player(data);
+    onSnapshot(null, { round: round(), a, ...byId(bombs) }, mockFx(now));
+    const bars = barsOf([a], now);
+    expect(bars).toHaveLength(1);
+    return bars[0];
+  }
+  const fill = (b: Bar) => lit(b, BAR.lit, BAR.goldLit);
+  /** From one snapshot to the next, `ticks` later. Returns the bar `s` seconds after it. */
+  function change(from: Record<string, unknown>, to: Record<string, unknown>, ticks = 1, before: Entity[] = [], after: Entity[] = [], more: Record<string, unknown> = {}) {
+    now += 10;
+    onSnapshot(null, { round: round(), a: player(from), ...byId(before) }, mockFx(now));
+    onSnapshot({ round: round(), a: player(from), ...byId(before) }, { round: round(ticks, more), a: player(to), ...byId(after) }, mockFx(now));
+    const t = now;
+    return (s: number) => barsOf([player(to)], t + s)[0];
+  }
+  const boom = ent("x", "blast", { owner: "a", ticksLeft: 8, up: 0, down: 0, left: 0, right: 0 }, 380, 380);
+
+  it("knows how many segments each state lights", () => {
+    expect(barFill("ready", 1)).toEqual({ base: 19, gold: 1 });
+    expect(barFill("out", 1)).toEqual({ base: 0, gold: 0 });
+    expect(barFill("out", 1, 0.4)).toEqual({ base: 0, gold: 0.4 });
+    expect(barFill("out", 1, 1)).toEqual({ base: 0, gold: 1 });
+    for (const [share, base, gold] of [[-1, 0, 0], [0, 0, 0], [0.05, 1, 0], [0.5, 10, 0], [0.95, 19, 0], [0.975, 19, 0.5], [1, 19, 1], [2, 19, 1]]) {
+      const f = barFill("charging", share, 1);
+      expect(f.base, `${share}`).toBeCloseTo(base);
+      expect(f.gold, `${share}`).toBeCloseTo(gold);
+    }
+  });
 
   it("is ready, out or charging", () => {
     expect(bombSlot(1, false, 0).state).toBe("ready");
     expect(bombSlot(1, true, 0).state).toBe("out");
-    for (const [left, share] of [[T, 0], [T * 0.75, 0.25], [T / 4, 0.75], [1, 1 - 1 / T]]) {
-      const slot = bombSlot(0, false, left);
-      expect(slot.state).toBe("charging");
-      expect(slot.share).toBeCloseTo(share);
-    }
+    expect(bombSlot(0, false, T / 4)).toEqual({ state: "charging", share: 0.75 });
     expect(bombSlot(0, false, 2 * T).share).toBe(0);
   });
 
-  it("is exactly one icon, centred over the head at the same place in every state", () => {
-    const places = STATES.map(([name, data, bombs]) => {
-      const arcs = icon(data, bombs), body = arcs.filter((k) => k.r === ICON_R);
-      expect(body.length, name).toBeGreaterThan(0);
-      for (const k of arcs) {
-        expect(Math.abs(k.x - 100) + k.r, name).toBeLessThan(9); // nothing beside it, only the spark sticks out a little
-        expect(k.y + k.r + k.w / 2, name).toBeLessThanOrEqual(100 - 14 - 3 + 1e-6); // clear of the head
-      }
-      const at = new Set(body.map((k) => `${k.x},${k.y}`));
-      expect(at.size, name).toBe(1);
-      expect(body[0].x, name).toBe(100);
-      return [...at][0];
-    });
-    expect(new Set(places).size).toBe(1);
+  it("is one bar per living player at one place in every state, with 20 segments, the last wider", () => {
+    const states: Array<[Record<string, unknown>, Entity[]]> = [
+      [READY, []], [READY, [bomb("b", "a")]], [{ ...READY, charge: 9 }, [bomb("b", "a")]], [READY, [bomb("b", "a", HEAVY_BOMB)]], [charging(T), []], [charging(T / 4), []], [charging(1), []],
+    ];
+    for (const [data, bombs] of states) {
+      const b = bar(data, bombs);
+      expect([b.x, b.y], JSON.stringify(data)).toEqual([100 - BAR.w / 2, 100 - 14 - 3 - BAR.h]);
+      const track = b.rects.slice(0, 20);
+      expect(new Set(track.map((k) => k.x.toFixed(3))).size).toBe(20);
+      expect(track[19].w).toBeGreaterThan(3 * track[18].w);
+      expect(track[19].x + track[19].w).toBeCloseTo(BAR.w - BAR.pad);
+      expect(track[19].style).not.toBe(track[18].style); // a dim gold
+      now += 1;
+      onSnapshot(null, { round: round(), a: player({ ...data, dead: true }), ...byId(bombs) }, mockFx(now));
+      expect(barsOf([player({ ...data, dead: true, respawn: 40 })], now)).toEqual([]); // a ghost has none
+    }
+    expect(barsOf(["p", "q", "r"].map((id, i) => ent(id, "player", READY, 100 + 100 * i)), now + 1)).toHaveLength(3);
+    expect(barsOf([], now + 2)).toEqual([]);
   });
 
-  it("shows a solid dark bomb with a lit fuse when ready", () => {
-    const arcs = icon(READY);
-    expect(arcs.every((k) => k.alpha === 1)).toBe(true);
-    expect(arcs).toContainEqual(expect.objectContaining({ op: "fill", style: DARK, r: ICON_R }));
-    expect(arcs).toContainEqual(expect.objectContaining({ op: "stroke", style: WHITE, r: ICON_R, share: 1 }));
-    expect(arcs.filter((k) => k.op === "fill" && k.style === ORANGE)).toHaveLength(1);
-  });
-
-  it("shows only a faint outline while the bomb lies on the field, also when a knockout filled the slot meanwhile", () => {
-    expect(icon(READY, [bomb("b1", "a")])).toEqual([expect.objectContaining({ op: "stroke", style: WHITE, r: ICON_R, alpha: 0.5, share: 1 })]);
-  });
-
-  it("stays ready for the bombs of others and for the owner's revenge and spilled bombs", () => {
-    const ready = icon(READY);
-    expect(icon(READY, [bomb("b1", "z"), bomb("b2", "a", REVENGE_BOMB), bomb("b3", "a", SPILL_BOMB)])).toEqual(ready);
-  });
-
-  it("fills an orange arc clockwise from the top around a dim bomb without a fuse", () => {
-    const arc = (left: number) => icon(charging(left)).filter((k) => k.style === ORANGE);
-    expect(arc(T)).toEqual([]);
-    for (const [left, share] of [[T * 0.75, 0.25], [T / 4, 0.75]]) {
-      const [k, ...more] = arc(left);
-      expect(more).toEqual([]);
-      expect(k).toMatchObject({ op: "stroke", r: ICON_R, alpha: 1 });
-      expect(k.w).toBeGreaterThan(2.5);
-      expect(k.from).toBeCloseTo(-Math.PI / 2);
-      expect(k.share).toBeCloseTo(share);
-      const rest = icon(charging(left)).filter((q) => q.style !== ORANGE);
-      expect(rest.every((q) => q.alpha <= (q.style === DARK ? 0.8 : 0.6))).toBe(true); // only the dark backing is stronger
-      expect(rest).toContainEqual(expect.objectContaining({ op: "stroke", style: WHITE, r: ICON_R, share: 1 })); // the track
-      expect(rest).toContainEqual(expect.objectContaining({ op: "fill", style: DIM }));
+  it("is all lit when ready, also for the bombs of others and the owner's revenge and spilled bombs", () => {
+    for (const bombs of [[], [bomb("b1", "z"), bomb("b2", "a", REVENGE_BOMB), bomb("b3", "a", SPILL_BOMB)]]) {
+      const b = bar(READY, bombs);
+      expect(total(fill(b))).toBeCloseTo(20);
+      expect(b.rects.every((k) => k.alpha === 1 && k.style !== BAR.flash)).toBe(true);
     }
   });
 
-  it("never flashes ready right after the blast, while the drawn player lags behind the snapshots", () => {
-    icon(charging(T - 1)); // the last snapshot: the bomb is gone and the slot empty
-    const c = recorder();
-    drawEntity(c.ctx, ent("a", "player", READY), mockFx(900.05));
-    expect(c.arcs.filter((k) => k.y < 80 && k.op === "fill" && k.style === ORANGE)).toEqual([]);
+  it("fills segment by segment while it recharges, the gold one last, and never shows a full bar right after the blast", () => {
+    for (const [left, base, gold] of [[T, 0, 0], [T - SEG, 1, 0], [T / 4, 15, 0], [SEG, 19, 0], [SEG / 2, 19, 0.5]]) {
+      const f = fill(bar(charging(left)));
+      expect(f.base, `${left}`).toBeCloseTo(base);
+      expect(f.gold, `${left}`).toBeCloseTo(gold);
+    }
+    bar(charging(T)); // the last snapshot; the drawn player lags behind it
+    expect(total(fill(barsOf([player(READY)], now + 0.05)[0]))).toBe(0);
   });
 
-  it("is not there on a ghost", () => {
-    for (const [name, data, bombs] of STATES) {
-      expect(icon({ ...data, dead: true, respawn: 40 }, bombs).filter((k) => k.r === ICON_R || k.style === ORANGE || k.style === DIM), name).toEqual([]);
+  it("jumps and flashes at once by what crates took off, and by no more", () => {
+    const left = T - 10 - config.crateCutTicks;
+    if (left > 0) {
+      const at = change(charging(T - 9), charging(left));
+      expect(total(fill(at(0)))).toBeCloseTo((T - left) / SEG);
+      expect(total(lit(at(0), BAR.flash))).toBeCloseTo(config.crateCutTicks / SEG);
+      expect(at(0).glows).toHaveLength(1);
+      expect(at(0.3).rects.at(-1)!.alpha).toBeLessThan(at(0.1).rects.at(-1)!.alpha);
+      expect(total(lit(at(0.41), BAR.flash))).toBe(0);
+    }
+    // The blast that starts the recharge; the snapshot may come a little later.
+    for (const ran of [0, 2]) {
+      const at = change(READY, charging(T - config.crateCutTicks - ran), 3, [bomb("b", "a")], [boom]);
+      expect(total(fill(at(0)))).toBeCloseTo((config.crateCutTicks + ran) / SEG);
+      expect(total(lit(at(0), BAR.flash))).toBeCloseTo(config.crateCutTicks / SEG);
     }
   });
 
-  it("lifts the name above the icon, and higher over the leader ring", () => {
+  it("does not flash for time, a blast without crates, a step's own cut, or the end of a round", () => {
+    const none = [
+      () => change(charging(40), charging(37), 3), () => change(READY, charging(T - 2), 3, [bomb("b", "a")], [boom]),
+      () => change(charging(50, { walked: 35 }), charging(46, { steps: 1, walkCut: 3 })), () => change(charging(50), charging(48), 1, [], [], { phase: "results", ticksLeft: 75 }),
+    ];
+    for (const [i, go] of none.entries()) expect(total(lit(go()(0), BAR.flash)), `${i}`).toBe(0);
+  });
+
+  it("flashes as a whole once when it is full again, also when the crates of the blast itself filled it", () => {
+    for (const go of [() => change(charging(1), READY), () => change(charging(20), READY), () => change(READY, READY, 1, [bomb("b", "a")], [boom])]) {
+      const at = go();
+      expect(total(lit(at(0), BAR.flash))).toBeCloseTo(20);
+      expect(total(fill(at(0)))).toBeCloseTo(20);
+      expect(total(lit(at(0.4), BAR.flash))).toBe(0);
+    }
+    // Nothing recharged: a bomb lost in the sea, a new round.
+    for (const go of [() => change(READY, READY, 1, [bomb("b", "a")]), () => change(charging(9), READY, 1, [], [], { round: 2 })]) expect(total(lit(go()(0), BAR.flash))).toBe(0);
+  });
+
+  it("fills only the gold segment while the bomb is charged, keeps it lit while it is heavy, and dims on release and blast", () => {
+    let was = 0;
+    for (let charge = 3; charge < config.heavyChargeTicks; charge++) {
+      const b = bar({ ...READY, charge }, [bomb("b", "a")]), f = fill(b);
+      expect(f.base).toBe(0);
+      expect(f.gold).toBeCloseTo(charge / config.heavyChargeTicks);
+      expect(f.gold).toBeGreaterThan(was);
+      expect(b.glows).toHaveLength(1);
+      was = f.gold;
+    }
+    for (const charge of [0, 1, 2]) {
+      const b = bar({ ...READY, charge }, [bomb("b", "a")]);
+      expect([fill(b), b.glows]).toEqual([{ base: 0, gold: 0 }, []]);
+    }
+    const heavy = bar(READY, [bomb("b", "a", HEAVY_BOMB), bomb("c", "z")]);
+    expect(fill(heavy).base).toBe(0);
+    expect(fill(heavy).gold).toBeCloseTo(1);
+    expect(heavy.glows).toHaveLength(1);
+    const gone = bar(charging(T), [bomb("c", "z", HEAVY_BOMB)]);
+    expect([total(fill(gone)), gone.glows]).toEqual([0, []]);
+  });
+
+  it("lies over a neighbour's bar with its gold end, and the local player's over all", () => {
+    const list = [ent("a", "player", READY, 100), ent("b", "player", READY, 140), ent("c", "player", READY, 180)];
+    const order = (me: string) => { now += 1; return barsOf(list, now, me).map((b) => b.x + BAR.w / 2); };
+    expect(order("")).toEqual([180, 140, 100]);
+    expect(order("c")).toEqual([140, 100, 180]);
+  });
+
+  it("lifts the name above the bar, and higher over the leader ring", () => {
     const dy = (data: Record<string, unknown>) => nameStyle(ent("a", "player", data), "a", mockFx(1)).dy ?? 0;
-    expect(dy({})).toBeLessThan(-2 * ICON_R);
+    expect(-6 + dy({})).toBeLessThan(-3 - BAR.h);
     expect(dy({ lead: true })).toBeLessThan(dy({}) - 8);
-    expect(dy({ crown: 75 })).toBe(dy({})); // the crown is gone, so is its room
-    expect(dy({ dead: true })).toBeGreaterThan(dy({})); // a ghost has no bomb icon
+    expect(dy({ charge: 9 })).toBe(dy({})); // charging needs no room
+    expect(dy({ dead: true })).toBeGreaterThan(dy({})); // a ghost has no bar
     expect(-6 + dy({ dead: true })).toBeLessThan(-9); // but the name stays clear of its head
   });
-
 });
 
 describe("a crate break and a refilled slot", () => {
@@ -605,9 +677,9 @@ describe("footprints", () => {
   beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recorder().ctx }) }); });
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  /** Records every shoe print (a sole and a heel in one path), and the white circles around bomb icons. */
+  /** Records every shoe print (a sole and a heel in one path). */
   function recorder() {
-    const prints: Print[] = [], glows: Array<{ x: number; y: number }> = [];
+    const prints: Print[] = [];
     let at = { x: 0, y: 0 }, turn = 0, tips: number[] = [], rx = 0;
     const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
       get(t, prop) {
@@ -617,16 +689,15 @@ describe("footprints", () => {
         if (prop === "ellipse") return (x: number, _y: number, r: number) => { if (!tips.length) rx = r; tips.push(x - r, x + r); };
         // The last of the layers, without an edge around it.
         if (prop === "fill") return () => { if (tips.length === 4 && rx === 4.8) prints.push({ ...at, turn, alpha: Number(t.globalAlpha), lit: t.fillStyle === WHITE, long: Math.max(...tips) - Math.min(...tips) }); };
-        if (prop === "arc") return (x: number, y: number, r: number) => { if (t.strokeStyle === WHITE && r >= ICON_R && r < 14) glows.push({ x, y }); };
         if (prop === "measureText") return () => ({ width: 50 });
         if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
         return prop in t ? t[prop as string] : () => undefined;
       },
     });
-    return { ctx, prints, glows };
+    return { ctx, prints };
   }
   const floor = (time: number) => { const c = recorder(); drawBackground(c.ctx, mockFx(time)); return c.prints; };
-  const air = (time: number) => { const c = recorder(); drawOverlay(c.ctx, mockFx(time)); return { prints: c.prints, glows: c.glows }; };
+  const air = (time: number) => { const c = recorder(); drawOverlay(c.ctx, mockFx(time)); return { prints: c.prints }; };
 
   const round = (tick = 0, more: Record<string, unknown> = {}): Entity => {
     const e = roundEnt();
@@ -701,27 +772,26 @@ describe("footprints", () => {
     }
   });
 
-  it("light up when their tile pays, fly to the icon once, and leave a ghost that fades", () => {
+  it("light up when their tile pays, fly to the lit end of the bar once, and leave a ghost that fades", () => {
     for (const step of [1, 3]) {
       const w = walk(TILE - 1, step);
       expect(floor(now + 0.1).some((p) => p.lit)).toBe(false);
       w.go();
-      const t = now, a = w.last().a, icon = { x: a.x, y: a.y - 14 - 3 - ICON_R - 1.4 - 0.6 };
+      const t = now, a = w.last().a, end = { x: a.x - BAR.w / 2 + BAR.pad + ((w.tick() / T) * 20) * PITCH, y: a.y - 14 - 3 - BAR.h / 2 };
       expect(floor(t + 0.15).map((p) => [p.lit, p.alpha])).toEqual([[true, 1], [true, 1]]);
       expect(air(t + 0.15).prints).toEqual([]);
       expect(air(t + 0.4).prints.map((p) => p.lit)).toEqual([true, true]);
-      const far = (s: number) => { const [p] = air(t + s).prints; return Math.hypot(p.x - icon.x, p.y - icon.y); };
+      const far = (s: number) => { const [p] = air(t + s).prints; return Math.hypot(p.x - end.x, p.y - end.y); };
       expect(far(0.55)).toBeLessThan(far(0.4));
       const ghosts = floor(t + 0.5);
       expect(ghosts).toHaveLength(2);
       expect(ghosts.every((p) => !p.lit && p.alpha > 0.1 && p.alpha < 0.5)).toBe(true);
-      const glow = air(t + 0.7).glows;
-      expect(glow).toHaveLength(1);
-      expect(Math.hypot(glow[0].x - icon.x, glow[0].y - icon.y)).toBeLessThan(1);
+      const last = air(t + 0.598).prints.at(-1)!; // the pair's first, about to land
+      expect(Math.hypot(last.x - end.x, last.y - end.y)).toBeLessThan(1);
       w.go({ ...after(w.tick()), extraIn: 40 }); // no further tile: no second flight
       expect(air(t + 0.4).prints).toHaveLength(2);
       expect(floor(t + 1.2)).toEqual([]);
-      expect(air(t + 1.2)).toEqual({ prints: [], glows: [] });
+      expect(air(t + 1.2)).toEqual({ prints: [] });
     }
   });
 
@@ -734,7 +804,7 @@ describe("footprints", () => {
     expect(air(t + 0.25).prints).toHaveLength(1);
     expect(air(t + 0.55).prints).toHaveLength(6);
     expect(air(t + 0.8).prints.length).toBeLessThan(4);
-    expect(air(t + 1.4)).toEqual({ prints: [], glows: [] });
+    expect(air(t + 1.4)).toEqual({ prints: [] });
   });
 
   /** As many ticks more or less at the start that `left` remain after `ticks` ticks of walking. */
@@ -783,7 +853,7 @@ describe("footprints", () => {
       const w = walk(TILE);
       w.go(d, 1, {}, r);
       expect(floor(now + 0.1).map((p) => p.lit)).toEqual([false, false]);
-      for (const s of [0.2, 0.4, 0.7]) expect(air(now + s)).toEqual({ prints: [], glows: [] });
+      for (const s of [0.2, 0.4, 0.7]) expect(air(now + s)).toEqual({ prints: [] });
       expect(floor(now + 0.45)).toEqual([]);
     }
   });
@@ -814,35 +884,24 @@ describe("footprints", () => {
     }
   });
 
-  /** The orange arc and its bright part around the icon of `e`, as shares of the ring. */
-  function arcs(e: Entity, time: number) {
-    const out: Array<{ style: string; share: number }> = [];
-    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
-      get(t, prop) {
-        if (prop === "arc") return (_x: number, _y: number, r: number, from: number, to: number) => { if (r === ICON_R) out.push({ style: String(t.strokeStyle), share: (to - from) / (2 * Math.PI) }); };
-        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
-        return prop in t ? t[prop as string] : () => undefined;
-      },
-    });
-    drawEntity(ctx, e, mockFx(time));
-    const share = (style: string) => out.filter((a) => a.style === style).map((a) => a.share);
-    return { orange: share("#ff9a1f")[0], flash: share(WHITE) };
-  }
-
-  it("make the icon's arc jump by what the tile paid, with a flash, when they land", () => {
+  it("make the bar jump by what the tile paid, with a flash, when they land", () => {
+    const shown = (e: Entity, time: number) => {
+      const [b] = barsOf([e], time);
+      return { ticks: (total(lit(b, BAR.lit, BAR.goldLit)) * T) / 20, flash: (total(lit(b, BAR.flash)) * T) / 20, glows: b.glows.length };
+    };
     const w = walk(TILE);
-    const a = w.last().a, left = after(TILE).extraIn;
-    const before = arcs(a, now + 0.55), landed = arcs(a, now + 0.65);
-    expect(before.orange).toBeCloseTo(1 - (left + 3) / T);
-    expect(before.flash).toEqual([]);
-    expect(landed.orange).toBeCloseTo(1 - left / T);
-    expect(landed.flash).toHaveLength(1);
-    expect(landed.flash[0]).toBeCloseTo(3 / T);
-    expect(arcs(a, now + 1.1).flash).toEqual([]);
+    const a = w.last().a, done = T - after(TILE).extraIn;
+    const before = shown(a, now + 0.55), landed = shown(a, now + 0.65);
+    expect(before.ticks).toBeCloseTo(done - 3);
+    expect([before.flash, before.glows]).toEqual([0, 0]);
+    expect(landed.ticks).toBeCloseTo(done);
+    expect(landed.flash).toBeCloseTo(3);
+    expect(landed.glows).toBe(1);
+    expect(shown(a, now + 1.1).flash).toBe(0);
     const two = walk(0, 2 * TILE);
     two.go(); // two tiles at once: two jumps
-    const b = two.last().a, end = after(2 * TILE).extraIn;
-    expect([0.55, 0.65, 0.75].map((s) => Math.round((1 - arcs(b, now + s).orange) * T))).toEqual([end + 7, end + 4, end]);
+    const b = two.last().a, end = T - after(2 * TILE).extraIn;
+    expect([0.55, 0.65, 0.75].map((s) => Math.round(shown(b, now + s).ticks))).toEqual([end - 7, end - 4, end]);
   });
 
   it("play one soft sound per paid tile, for the local player only", () => {
@@ -1467,15 +1526,16 @@ describe("placing the event text", () => {
 describe("the event text in a crowd", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  /** A canvas that keeps its transform and records on-screen boxes of all circles (bodies, rings, bomb icons, pips, bombs) and texts. */
+  /** A canvas that keeps its transform and records on-screen boxes of all circles (bodies, rings, pips, bombs), bomb bars and texts. */
   function screenCtx() {
     type S = Record<string, any>;
     let t: S = { globalAlpha: 1, ox: 0, oy: 0, k: 1 };
     const stack: S[] = [];
-    const circles: Box[] = [], texts: Array<{ s: string; box: Box }> = [];
+    const circles: Box[] = [], bars: Box[] = [], texts: Array<{ s: string; box: Box }> = [];
     const px = () => Number(/([\d.]+)px/.exec(String(t.font))?.[1]);
     let path: Box[] = [];
     const draw = (stroke: boolean) => () => {
+      if (!stroke && t.fillStyle === BAR.back) bars.push({ x: t.ox, y: t.oy, w: BAR.w * t.k, h: BAR.h * t.k });
       if (t.globalAlpha === 0.32) return; // marks on the floor
       const o = stroke ? (t.lineWidth * t.k) / 2 : 0;
       for (const b of path) circles.push({ x: b.x - o, y: b.y - o, w: b.w + 2 * o, h: b.h + 2 * o });
@@ -1497,10 +1557,10 @@ describe("the event text in a crowd", () => {
       get: (_t, prop) => (prop in api ? api[prop as string] : prop in t ? t[prop as string] : () => undefined),
       set: (_t, prop, v) => { t[prop as string] = v; return true; },
     });
-    return { ctx, circles, texts };
+    return { ctx, circles, bars, texts };
   }
 
-  it("overlaps no body, ring, pip, bomb or name on any screen, while everything moves and shakes", () => {
+  it("overlaps no body, ring, pip, bomb, bomb bar or name on any screen, while everything moves and shakes", () => {
     const sprite = screenCtx().ctx;
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => sprite }) });
     const drawn: Record<string, number> = {};
@@ -1554,6 +1614,7 @@ describe("the event text in a crowd", () => {
         const list = Object.values(ents);
         const shapes = list.map((e) => { const from = c.circles.length; drawEntity(c.ctx, e, fx); return c.circles.slice(from).map((b) => ({ ...b, id: e.id })); }).flat();
         Object.assign(c.ctx, { textAlign: "center", textBaseline: "alphabetic" });
+        const placed: Array<{ at: string; box: Box; own: number | null }> = []; // own: the middle of the bar this name may touch
         for (const e of list) {
           if (!names[e.id]) continue;
           const st = nameStyle(e, names[e.id], fx);
@@ -1564,8 +1625,9 @@ describe("the event text in a crowd", () => {
           clear++;
           const { box } = c.texts[c.texts.length - 1];
           const at = `${names[e.id]} (${e.id}) on ${W}x${H}, ${n} players, frame ${f}`;
-          // Only at the arena's top edge, where there is no room for both, does a name lie on its own player's icon.
+          // Only at the arena's top edge, where there is no room for both, does a name lie on its own player's bar.
           const atEdge = e.y - e.r - 6 + st.dy! - Math.max(st.size!, 12 / camera.zoom) * 0.95 < 0.01;
+          placed.push({ at, box, own: atEdge ? camera.worldToScreen(e.x, e.y).x : null });
           expect(shapes.filter((b) => overlap(b, box) && !(atEdge && b.id === e.id)), at).toEqual([]);
           expect(c.texts.slice(0, -1).filter((t) => overlap(t.box, box)).map((t) => t.s), at).toEqual([]);
         }
@@ -1573,6 +1635,8 @@ describe("the event text in a crowd", () => {
         const solid = c.texts.length; // names and marks on the players
         drawOverlay(c.ctx, fx);
         const where = `${W}x${H} ${n} players frame ${f}`;
+        expect(c.bars, where).toHaveLength(list.filter((e) => e.kind === "player" && !(e.data as Record<string, unknown>).dead).length);
+        for (const n of placed) expect(c.bars.filter((b) => overlap(b, n.box) && !(n.own !== null && Math.abs(b.x + b.w / 2 - n.own) < 2)), n.at).toEqual([]);
         const texts = c.texts.slice(solid).filter((t) => t.s.includes(" +1 KO"));
         expect(texts.length, where).toBeLessThanOrEqual(1);
         expect(c.texts.slice(solid).filter((t) => overlap(t.box, layout.arena) && !texts.includes(t)).map((t) => t.s), where).toEqual([]);
@@ -1580,7 +1644,7 @@ describe("the event text in a crowd", () => {
         drawn[`${W}x${H} ${n}`] = (drawn[`${W}x${H} ${n}`] ?? 0) + 1;
         const { s, box } = texts[0];
         expect(s, where).toBe(label);
-        expect(c.circles.filter((b) => overlap(b, box)), where).toEqual([]);
+        expect([...c.circles, ...c.bars].filter((b) => overlap(b, box)), where).toEqual([]);
         expect(c.texts.slice(0, solid).filter((t) => overlap(t.box, box)).map((t) => t.s), where).toEqual([]);
         expect(box.x, where).toBeGreaterThanOrEqual(layout.arena.x);
         expect(box.y, where).toBeGreaterThanOrEqual(layout.arena.y);
@@ -2496,9 +2560,9 @@ describe("ghost revenge", () => {
     const a = ent("a", "player", { bombs: 1 });
     const ready = (type: string) => {
       onSnapshot(null, { round: roundEnt(), a, b: ent("b", "bomb", { owner: "a", type }) }, mockFx(4300));
-      return draw(a).fills.filter((f) => f.style === "#ff9a1f").length; // the burning fuse of a ready bomb icon
+      return total(lit(barsOf([a], 4300)[0], BAR.lit));
     };
-    expect(ready(REVENGE_BOMB)).toBe(1);
+    expect(ready(REVENGE_BOMB)).toBeCloseTo(19);
     expect(ready("normal")).toBe(0);
   });
 });
@@ -2859,13 +2923,13 @@ describe("spilled bombs", () => {
     expect(snap({}, spill({ type: "normal" })).sounds).toHaveLength(1);
   });
 
-  it("leaves the owner's bomb icon ready", () => {
+  it("leaves the owner's bomb bar full", () => {
     const a = ent("a", "player", { bombs: 1 });
     const ready = (e: Entity) => {
       onSnapshot(null, { round: roundEnt(), a, s: e }, mockFx(9600));
-      return draw(a, 9600, "a").arcs.filter((p) => p.op === "fill" && p.style === "#0b0e14" && p.r === ICON_R).length;
+      return total(lit(barsOf([a], 9600, "a")[0], BAR.lit, BAR.goldLit));
     };
-    expect(ready(spill({}, 380, 380))).toBe(1);
+    expect(ready(spill({}, 380, 380))).toBeCloseTo(20);
     expect(ready(spill({ type: "normal" }, 380, 380))).toBe(0);
   });
 
@@ -3110,7 +3174,7 @@ describe("heavy bomb", () => {
     drawEntity(c.ctx, e, mockFx(time));
     return c;
   }
-  /** What the overlay adds after `e` was drawn: the charge ring lies over bombs and bodies. */
+  /** What the overlay adds after `e` was drawn: the bomb bar lies over bombs and bodies. */
   function overlay(e: Entity, time = 0) {
     onSnapshot(null, { round: roundEnt() }, mockFx(time));
     drawEntity(recCtx().ctx, e, mockFx(time));
@@ -3171,48 +3235,12 @@ describe("heavy bomb", () => {
     expect([config.heavyFuseTicks, 25, config.tickHz + 1, config.tickHz, 1].map(red)).toEqual([false, false, false, true, true]);
   });
 
-  it("fills a ring of the same size clockwise from the top while a player charges", () => {
-    let was = -Infinity;
-    for (let charge = 3; charge < FULL; charge++) {
-      const arcs = pink(overlay(player({ charge })));
-      expect(arcs, `charge ${charge}`).toHaveLength(1);
-      const { r, from, to } = arcs[0];
-      expect(r * 2).toBe(config.heavyRingPx);
-      expect(from).toBeCloseTo(-Math.PI / 2);
-      expect((to - from) / (Math.PI * 2)).toBeCloseTo(charge / FULL);
-      expect(to).toBeGreaterThan(was);
-      was = to;
-    }
-  });
-
-  it("shows no charge ring at 0, in the first ticks of a tap, or on a ghost", () => {
-    for (const data of [{}, { charge: 0 }, { charge: 1 }, { charge: 2 }, { charge: 9, dead: true }]) {
-      expect(chargeShare(data)).toBe(0);
-      expect(pink(overlay(player(data))), JSON.stringify(data)).toEqual([]);
-    }
-    overlay(player({ charge: 9 }));
-    expect(pink(overlay(player({ charge: 0 }), 1))).toEqual([]); // gone in the next frame
-  });
-
-  it("lifts the bomb icon over the charge ring", () => {
+  it("puts no ring around a charging player, whose name stays where it was", () => {
+    for (const data of [{}, { charge: 1 }, { charge: 2 }, { charge: 9, dead: true }]) expect(chargeShare(data)).toBe(0);
+    expect(chargeShare({ charge: 9 })).toBeCloseTo(9 / FULL);
     const e = player({ charge: 9 });
-    const ys: number[] = [];
-    const base = recCtx().ctx;
-    const ctx: any = new Proxy(base, {
-      get: (t, prop) => (prop === "arc" ? (_x: number, y: number, r: number) => { if (r === ICON_R) ys.push(y); } : t[prop]),
-    });
-    drawEntity(ctx, e, mockFx(0));
-    expect(ys.length).toBeGreaterThan(0);
-    for (const y of ys) expect(y + ICON_R).toBeLessThan(e.y - config.heavyRingPx / 2 - 2);
-  });
-
-  it("is its owner's bomb out on the field", () => {
-    const icon = (list: Ents) => {
-      onSnapshot(null, { round: roundEnt(), a: player(), ...list }, mockFx(1));
-      return draw(player(), 1).ops.filter((o) => o.r === ICON_R).map((o) => [o.op, o.alpha]);
-    };
-    expect(icon({})).toEqual([["fill", 1], ["stroke", 1]]);
-    expect(icon({ h: heavy() })).toEqual([["stroke", 0.5]]);
+    expect(pink(draw(e).ops)).toEqual([]);
+    expect(pink(overlay(e))).toEqual([]);
   });
 
   it("clunks low and puffs pink once, when it turns heavy, without a text or the click of a new bomb", () => {
