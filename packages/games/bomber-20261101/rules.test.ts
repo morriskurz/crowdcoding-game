@@ -4124,6 +4124,173 @@ describe("knocked pillars", () => {
     tick(w, {}, config.resultsSeconds * config.tickHz);
     expect([rd(w).phase, knocks(w), cracked(w), tileAt(rd(w), 4, 4)]).toEqual(["play", [], [], "#"]);
   });
+
+  describe("forecast", () => {
+    const danger = (w: World) => dangerCells(w, rd(w));
+    /** Which of these cells are in danger. */
+    const among = (w: World, cells: Cell[]) => cells.filter(([x, y]) => danger(w).has(idx(x, y)));
+    const RIGHT: Cell[] = [[5, 4], [6, 4]], DOWN: Cell[] = [[4, 5], [4, 6]];
+
+    it("the lane behind a cracked pillar in a bomb's reach is in danger, behind a whole one or out of reach it is not", () => {
+      const lane = (at: Cell | null, bombs: Partial<BombData> = {}, change?: (w: World) => void) => {
+        const w = yard({}, at);
+        change?.(w);
+        lay(w, 3, 4, { fuse: 30, ...bombs });
+        return among(w, [...RIGHT, [7, 4], ...DOWN]);
+      };
+      expect(lane([4, 4])).toEqual(RIGHT);
+      expect(lane(null)).toEqual([]);
+      expect(lane([4, 4], { range: 0 })).toEqual([]);
+      // It ends where the slide does.
+      expect(lane([4, 4], {}, (w) => { rd(w).warps = [idx(6, 4), idx(8, 8)]; })).toEqual([[5, 4]]);
+      expect(lane([4, 4], {}, (w) => setTile(w, 5, 4, WATER))).toEqual([]);
+      const w = yard();
+      const { tiles } = rd(w);
+      lay(w, 3, 4);
+      danger(w);
+      expect([rd(w).tiles, cracked(w)]).toEqual([tiles, [idx(4, 4)]]); // only a look
+    });
+
+    it("of two bombs on a whole pillar the later one knocks it", () => {
+      const lanes = (left: number, above: number) => {
+        const w = yard({}, null);
+        lay(w, 3, 4, { fuse: left });
+        lay(w, 4, 3, { fuse: above });
+        return among(w, [...RIGHT, ...DOWN]);
+      };
+      expect(lanes(10, 20)).toEqual(DOWN);
+      expect(lanes(20, 10)).toEqual(RIGHT);
+    });
+
+    it("an arm does not reach a pillar behind another bomb: that one hits it just once", () => {
+      const w = yard({}, null);
+      setTile(w, 2, 4, ".");
+      lay(w, 2, 4, { fuse: 10, range: 3 });
+      lay(w, 3, 4, { fuse: 30 });
+      expect(among(w, RIGHT)).toEqual([]);
+      tick(w, {}, 10);
+      expect([cracked(w).includes(idx(4, 4)), knocks(w)]).toEqual([true, []]);
+    });
+
+    it("the pillar stops before a bomb and does not set it off, nor the reactor", () => {
+      const w = yard();
+      setTile(w, 6, 4, ".");
+      lay(w, 3, 4, { fuse: 10 });
+      lay(w, 8, 3, { fuse: 15 }); // cracks (8,4) from above ...
+      lay(w, 6, 4, { fuse: 20, range: 2 }); // ... before this one knocks it to the right: set off at 10 it would be the other way round
+      expect(among(w, [[9, 4], [10, 4], [8, 5], [8, 6]])).toEqual([[9, 4], [10, 4]]);
+
+      const core = yard({}, [REACTOR_CX - 2, REACTOR_CY]);
+      setTile(core, REACTOR_CX - 2, REACTOR_CY, "#");
+      setTile(core, REACTOR_CX - 3, REACTOR_CY, ".");
+      tick(core);
+      expect(reactor(core)).toBeDefined();
+      lay(core, REACTOR_CX - 3, REACTOR_CY, { fuse: 10 });
+      expect(among(core, [[REACTOR_CX - 1, REACTOR_CY], [REACTOR_CX, REACTOR_CY], [REACTOR_CX + 1, REACTOR_CY]])).toEqual([[REACTOR_CX - 1, REACTOR_CY]]);
+    });
+
+    it("in bot games nearly every cell a pillar slides over was in danger the tick before", () => {
+      let slid = 0, seen = 0; // not every one: the order of hits within a chain reaction is a guess, and a reactor may appear in a blast
+      for (const seed of [1, 2]) {
+        const w = createWorld(seed);
+        rules.init!(w);
+        const ids = Array.from({ length: 12 }, (_, i) => `b${i}`);
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        for (let t = 0; t < 1200; t++) {
+          const before = danger(w);
+          tick(w, Object.fromEntries(ids.map((id, n) => [id, rules.bot!(w, id, n)])));
+          for (const k of knocks(w)) {
+            if (k.left < config.pillarKnockTicks) continue;
+            const step = Math.abs(k.to - k.from) >= config.cols ? Math.sign(k.to - k.from) * config.cols : Math.sign(k.to - k.from);
+            for (let i = k.from + step; ; i += step) {
+              if (rd(w).tiles[i] !== WATER) { slid++; if (before.has(i)) seen++; }
+              if (i === k.to) break;
+            }
+          }
+        }
+      }
+      expect(slid).toBeGreaterThan(50);
+      expect(seen / slid).toBeGreaterThan(0.95);
+    });
+
+    /**
+     * Rock everywhere but on row 3 from (1,3) to (6,3), and on (3,4) and (5,4) below it, left and right of the pillar at (4,4).
+     * A bomb at (6,3) reaches (3,3): of the cells on the right only (5,4), behind the pillar, is out of its cross.
+     */
+    function mine(players: Record<string, Cell>, loose: boolean, fuse = 300): World {
+      const w = yard(players, loose ? [4, 4] : null);
+      rd(w).tiles = "#".repeat(rd(w).tiles.length);
+      for (let x = 1; x <= 6; x++) setTile(w, x, 3, ".");
+      setTile(w, 3, 4, ".");
+      setTile(w, 5, 4, ".");
+      lay(w, 6, 3, { fuse, range: 3 });
+      return w;
+    }
+    const NS = Array.from({ length: 21 }, (_, n) => n);
+
+    it("nobody is placed in a lane", () => {
+      const spots = (loose: boolean) => {
+        const w = mine({}, loose);
+        lay(w, 3, 4, { fuse: 30 });
+        return new Set(Array.from({ length: 60 }, () => idx(...freeCell(w, rd(w)))));
+      };
+      expect(spots(false).has(idx(5, 4))).toBe(true);
+      expect([...spots(true)].sort((a, b) => a - b)).toEqual([idx(1, 3), idx(2, 3)]);
+    });
+
+    it("a bot walks out of a lane, and does not flee into one", () => {
+      for (const from of [[5, 4], [5, 3]] as Cell[]) {
+        const start = (loose: boolean) => {
+          const w = mine({ bot: from }, loose, 60);
+          lay(w, 3, 4, { fuse: 50 });
+          return w;
+        };
+        const safe = start(false);
+        for (let t = 0; t < 45; t++) tick(safe, { bot: rules.bot!(safe, "bot", 0) });
+        expect([cellOf(pl(safe, "bot").x), cellOf(pl(safe, "bot").y)]).toEqual([5, 4]);
+        const w = start(true);
+        for (let t = 0; t < 45; t++) tick(w, { bot: rules.bot!(w, "bot", 0) });
+        expect(danger(w).has(idx(cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)))).toBe(false);
+        tick(w, { bot: rules.bot!(w, "bot", 0) }, 5);
+        expect([knocks(w).length, data(w, "bot").dead]).toEqual([1, false]);
+      }
+    });
+
+    it("a bot neither drops nor charges a bomb when its only way out is the lane of that bomb", () => {
+      const dead = (loose: boolean) => {
+        const w = mine({ bot: [3, 4] }, loose);
+        setTile(w, 2, 3, "#"); // no way out to the left
+        setTile(w, 2, 4, "b");
+        return w;
+      };
+      const drops = (loose: boolean) => { const w = dead(loose); return NS.filter((n) => rules.bot!(w, "bot", n).action).length; };
+      expect(drops(false)).toBeGreaterThan(0);
+      expect(drops(true)).toBe(0);
+      const holds = (loose: boolean) => {
+        const w = dead(loose);
+        tick(w, { bot: bomb });
+        expect(data(w, "bot").charge).toBeGreaterThan(0);
+        return NS.filter((n) => rules.bot!(w, "bot", n).action).length;
+      };
+      expect(holds(false)).toBeGreaterThan(0);
+      expect(holds(true)).toBe(0);
+    });
+
+    it("a bot blows its bomb to crush a rival behind a cracked pillar, shield or not, but not when their spilled bomb would reach it", () => {
+      const presses = (loose: boolean, v: Partial<PlayerData>) => {
+        const w = yard({ bot: [5, 1], v: [5, 4] }, loose ? [4, 4] : null);
+        lay(w, 3, 4, { owner: "bot", rootOwner: "bot", fuse: config.fuseTicks - 20 });
+        Object.assign(data(w, "v"), { bombs: 0, extraIn: 1e9, ...v });
+        w.tick = 700; // the turn of every n below
+        return NS.filter((n) => rules.bot!(w, "bot", 4 * n).action).length;
+      };
+      expect(presses(true, {})).toBeGreaterThan(0);
+      expect(presses(true, { shield: true })).toBeGreaterThan(0);
+      expect(presses(false, {})).toBe(0);
+      expect(presses(true, { protect: 20 })).toBe(0);
+      expect(presses(true, { bombs: 1, extraIn: 0, range: 3 })).toBe(0);
+    });
+  });
 });
 
 describe("warp tiles", () => {

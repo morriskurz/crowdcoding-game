@@ -97,6 +97,7 @@
 // cell and a player under protection; with no room at all it stays, cracked. In the sea it is gone. The border wall never
 // cracks or moves. Several hits in one tick count one after the other, but nothing is knocked twice in it.
 // A sealed crater is a pillar like the others here: knocked away it stays one for good. A newly sealed one is whole.
+// To bots and to whoever places players, the cells a pillar is about to slide over are as dangerous as the blast itself.
 //
 // Warp tiles: a linked pair on the floor, one point-symmetric to the other. A living player whose middle comes onto one
 // vanishes and comes out on its twin 5 ticks later. In between they are off the field: no input counts, they collect
@@ -464,26 +465,36 @@ function blastAt(w: World, cx: number, cy: number): Entity<BlastData> | undefine
   return all.find((b) => b.data.owner !== "") ?? all[0];
 }
 
-/** Cells a bomb at (cx, cy) with this range would hit, as the grid stands now. */
-export function crossCells(r: RoundData, cx: number, cy: number, range: number): number[] {
+/**
+ * Cells a bomb at (cx, cy) with this range would hit, as the grid stands now. `ends`: gets the arms that end at a pillar;
+ * one with a bomb of `bombs` on the way does not get that far (the cells behind that bomb still count, for its own blast).
+ */
+export function crossCells(r: RoundData, cx: number, cy: number, range: number, ends?: PillarArm[], bombs?: Cells): number[] {
   const out = [idx(cx, cy)];
   for (const [dx, dy] of DIRS) {
+    let open = true;
     for (let k = 1; k <= range; k++) {
       const x = cx + dx * k, y = cy + dy * k;
       const t = tileAt(r, x, y);
-      if (!burnable(t)) break;
-      out.push(idx(x, y));
+      const i = idx(x, y);
+      if (!burnable(t)) {
+        if (ends && open && isPillar(r, i)) ends.push({ i, dx, dy });
+        break;
+      }
+      out.push(i);
       if (!flat(t)) break;
+      if (bombs?.has(i)) open = false;
     }
   }
   return out;
 }
 
 /**
- * Ticks until each cell burns, sinks or falls in, as things stand now (0 = burning, Infinity = safe). A bomb in reach of an
- * earlier one goes off along with it; that is the only way the reactor does, and only by a blast that counts for somebody,
- * while a spilled bomb waits for its own fuse.
- * `without`: id of a bomb to leave out. `fires`: gets, per cell, the tick every single blast there starts at (below 0: burning).
+ * Ticks until each cell burns, sinks, falls in or has a pillar slide over it, as things stand now (0 = burning, Infinity =
+ * safe). A bomb in reach of an earlier one goes off along with it; that is the only way the reactor does, and only by a blast
+ * that counts for somebody, while a spilled bomb waits for its own fuse. A sliding pillar is no fire: it sets off nothing.
+ * `without`: id of a bomb to leave out, which still stops pillars. `fires`: gets, per cell, the tick every single blast or
+ * pillar there comes at (below 0: burning).
  */
 function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Float64Array {
   const times = new Float64Array(COLS * ROWS).fill(Infinity);
@@ -494,6 +505,17 @@ function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Fl
     fires?.[i].push(b.data.ticksLeft - config.blastTicks);
   }
   const left = bodies<BombData>(w, "bomb").filter((b) => b.id !== without).map((b) => b.data);
+  const lying = new Set(bombMap(w).keys()); // cells of the bombs that have not gone off yet
+  const cracked = [...r.cracked], gone = new Set<number>(); // the pillars, as the blasts so far leave them
+  const slid: Array<[number, number]> = []; // cells pillars slide over, and when: kept out of `times` until all bombs are through
+  let ends: PillarArm[] = [], now = 0; // the arms that end at a pillar in tick `now`
+  const slideAll = () => {
+    for (const i of slides(r, ends, lying, cracked, gone).keys()) {
+      slid.push([i, now]);
+      fires?.[i].push(now);
+    }
+    ends = [];
+  };
   const due = (b: BombData) => {
     if (b.type === SPILL_BOMB) return b.fuse;
     if (b.type === REACTOR_BOMB) return credited[idx(b.cx, b.cy)];
@@ -505,13 +527,18 @@ function burnTimes(w: World, r: RoundData, without = "", fires?: number[][]): Fl
     const [b] = left.splice(k, 1);
     const at = due(b);
     if (at === Infinity) break; // only an untouched reactor is left
+    if (at > now) slideAll(); // as in explodeBombs: once all bombs of a tick have gone off
+    now = at;
     const counts = b.rootOwner !== "" || credited[idx(b.cx, b.cy)] <= at; // by itself, or for whoever sets it off
-    for (const i of crossCells(r, b.cx, b.cy, b.range)) {
+    for (const i of crossCells(r, b.cx, b.cy, b.range, ends, lying)) {
       times[i] = Math.min(times[i], at);
       if (counts) credited[i] = Math.min(credited[i], at);
       fires?.[i].push(at);
     }
+    lying.delete(idx(b.cx, b.cy));
   }
+  slideAll();
+  for (const [i, at] of slid) times[i] = Math.min(times[i], at);
   const ring = warnedRing(r); // last: the sea takes bombs without setting them off
   if (ring >= 0) for (let i = 0; i < times.length; i++) if (ringOf(i % COLS, Math.floor(i / COLS)) === ring) times[i] = Math.min(times[i], r.sinkIn);
   if (r.crater >= 0) times[r.crater] = Math.min(times[r.crater], r.craterIn);
@@ -524,7 +551,7 @@ const dangerOf = (times: Float64Array): Set<number> => {
   return out;
 };
 
-/** Every cell that burns now, will burn when a live bomb goes off, or is about to sink or fall in. */
+/** Every cell that burns now, will burn or have a pillar slide over it when a live bomb goes off, or is about to sink or fall in. */
 export const dangerCells = (w: World, r: RoundData): Set<number> => dangerOf(burnTimes(w, r));
 
 /** Cells a blast burns. */
@@ -630,7 +657,7 @@ function tickPotato(w: World, r: RoundData): void {
   const spot = POTATO_CELLS.find(([cx, cy]) => {
     const i = idx(cx, cy);
     const floor = landable(r, cx, cy) || blockOf(r.tiles[i])?.breakable;
-    return floor && !bombs.has(i) && i !== token && i !== r.crater && times[i] > 1; // 1: what goes off in this very tick
+    return floor && !bombs.has(i) && i !== token && i !== r.crater && times[i] > 1; // 1: what goes off, or slides there, in this very tick
   });
   if (!spot) return;
   const [cx, cy] = spot;
@@ -1421,11 +1448,56 @@ function explodeBombs(w: World, r: RoundData): void {
 // --- knocked pillars -------------------------------------------------------------------------------------
 
 /** A blast arm that ends at the pillar on cell i. */
-interface PillarHit {
+interface PillarArm {
   i: number;
   dx: number; // the way the arm goes
   dy: number;
+}
+
+interface PillarHit extends PillarArm {
   owner: string; // the bomb's root owner
+}
+
+/** A set of cells, or a map by cell. */
+type Cells = { has(i: number): boolean };
+
+/** Whether the next blast knocks this pillar away; `cracked` as in RoundData. */
+const isLoose = (cracked: readonly number[], i: number) => cracked.filter((c) => c === i).length >= config.pillarBlocks;
+
+/** The cells a pillar slides over when this arm knocks it away, the one it stops on last, and the water it ends in (-1 = none). Both empty: no room. `closed`: what stops it besides the map itself. */
+function slidePath(r: RoundData, { i: from, dx, dy }: PillarArm, closed: Cells): { path: number[]; sea: number } {
+  const path: number[] = [];
+  for (let k = 1; k <= config.pillarKnockCells; k++) {
+    const i = from + idx(dx * k, dy * k); // never past the border: the slide ends at its wall or in the sea
+    if (r.tiles[i] === WATER) return { path, sea: i };
+    if (ringAt(i) === 0 || i === idx(REACTOR_CX, REACTOR_CY) || r.warps.includes(i) || closed.has(i)) break;
+    path.push(i);
+  }
+  return { path, sea: -1 };
+}
+
+/**
+ * hitPillars as a forecast: the cells pillars slide over when these arms hit in one tick, each with the arm that does it.
+ * `bombs`: those still lying there then; nobody's protection counts, for it may be over by then. Nothing moves in `r`: what the
+ * hits do to the pillars goes into `cracked` and `gone` (knocked away or smashed), for a call about a later tick.
+ */
+function slides<T extends PillarArm>(r: RoundData, hits: readonly T[], bombs: Cells, cracked = [...r.cracked], gone = new Set<number>()): Map<number, T> {
+  const out = new Map<number, T>();
+  for (const h of hits) {
+    if (gone.has(h.i)) continue;
+    if (!isLoose(cracked, h.i)) {
+      cracked.push(h.i);
+      continue;
+    }
+    const { path, sea } = slidePath(r, h, bombs);
+    if (sea < 0 && !path.length) continue;
+    gone.add(h.i);
+    for (const i of path) {
+      gone.add(i);
+      if (!out.has(i)) out.set(i, h);
+    }
+  }
+  return out;
 }
 
 /** Carries out this tick's hits in order: each cracks its pillar, or knocks it away when it is cracked already. */
@@ -1433,26 +1505,16 @@ function hitPillars(w: World, r: RoundData, hits: PillarHit[]): void {
   const done = new Set<number>(); // cells whose pillar was knocked away or smashed this tick, and where one landed: further hits there do not count
   for (const h of hits) {
     if (done.has(h.i)) continue;
-    if (r.cracked.filter((i) => i === h.i).length < config.pillarBlocks) r.cracked.push(h.i);
+    if (!isLoose(r.cracked, h.i)) r.cracked.push(h.i);
     else for (const i of knockPillar(w, r, h)) done.add(i);
   }
 }
 
 /** Knocks a pillar along the arm that hit it. Returns the cells this touched, its own first; none when there is no room. */
-function knockPillar(w: World, r: RoundData, { i: from, dx, dy, owner }: PillarHit): number[] {
+function knockPillar(w: World, r: RoundData, hit: PillarHit): number[] {
+  const { i: from, owner } = hit;
   const there = bodies<PlayerData>(w, "player").filter((p) => !p.data.dead && p.data.warp === 0);
-  const closed = new Set([...bombMap(w).keys(), ...r.warps, idx(REACTOR_CX, REACTOR_CY), ...there.filter((p) => p.data.protect > 0).map(cellUnder)]);
-  const path: number[] = [];
-  let sea = -1;
-  for (let k = 1; k <= config.pillarKnockCells; k++) {
-    const i = from + idx(dx * k, dy * k); // never past the border: the slide ends at its wall or in the sea
-    if (r.tiles[i] === WATER) {
-      sea = i;
-      break;
-    }
-    if (ringAt(i) === 0 || closed.has(i)) break;
-    path.push(i);
-  }
+  const { path, sea } = slidePath(r, hit, new Set([...bombMap(w).keys(), ...there.filter((p) => p.data.protect > 0).map(cellUnder)]));
   if (sea < 0 && !path.length) return [];
   const to = sea < 0 ? path[path.length - 1] : sea;
   const victims = there.filter((p) => path.includes(cellUnder(p)));
@@ -1942,9 +2004,11 @@ function botWays(w: World, r: RoundData, me: Entity<PlayerData>, times: Float64A
   const passable = (i: number, d: number, wait = 0) => walkable(i) && times[i] > wait + (d + 1) * perStep;
   /** A cell within `cells` steps of i stays safe when a bomb of this reach lies on i, without crossing that bomb again. */
   const escape = (i: number, reach: number, cells: number, wait = 0): boolean => {
-    const after = new Set(crossCells(r, i % COLS, Math.floor(i / COLS), reach));
+    const ends: PillarArm[] = [];
+    const after = new Set(crossCells(r, i % COLS, Math.floor(i / COLS), reach, ends, bombs));
     const reactor = get<BombData>(w, REACTOR_ID)?.data;
-    if (reactor && after.has(idx(reactor.cx, reactor.cy))) for (const c of crossCells(r, reactor.cx, reactor.cy, reactor.range)) after.add(c); // it goes off along with the bomb
+    if (reactor && after.has(idx(reactor.cx, reactor.cy))) for (const c of crossCells(r, reactor.cx, reactor.cy, reactor.range, ends, bombs)) after.add(c); // it goes off along with the bomb
+    for (const c of slides(r, ends, bombs).keys()) after.add(c);
     const { dist } = bfs(i, (c, d) => d <= cells && passable(c, d, wait)); // never leads back over i, which the bomb closes
     const safe = (c: number) => times[c] === Infinity && !after.has(c);
     return dist.some((d, c) => d > 0 && safe(c)) || warpWay(dist, i, cells, (c) => walkable(c) && safe(c) && !inPocket(r, c), wait).tile >= 0;
@@ -2034,19 +2098,25 @@ function blowable(w: World, me: Entity<PlayerData>): BombData | undefined {
 /**
  * Whether blowing its bomb `own` now would hurt one of these rivals, each on the cell `at` gives, but not the bot where it
  * stands. The blast comes next tick, from this bomb and all it sets off, and a moment later from the bombs its victims spill.
- * A hot potato a rival shoved goes off for that rival: whoever it hits does not count.
+ * A hot potato a rival shoved goes off for that rival: whoever it hits does not count. A pillar it knocks away hurts too, even through a shield.
  */
 function blowHits(w: World, r: RoundData, me: Entity<PlayerData>, own: BombData, rivals: readonly Entity<PlayerData>[], at: (p: Entity<PlayerData>) => number = cellUnder): boolean {
-  const prey = rivals.filter((p) => p.data.protect <= 0 && !p.data.shield);
-  if (!prey.length) return false;
+  const open = rivals.filter((p) => p.data.protect <= 0);
+  if (!open.length) return false;
+  const prey = open.filter((p) => !p.data.shield);
 
   const start = cellUnder(me);
   const fire = new Set<number>();
   const going: Array<{ cx: number; cy: number; range: number; by: string }> = [{ cx: own.cx, cy: own.cy, range: own.range, by: me.id }]; // grows while the chain reaction runs
   const waiting = bodies<BombData>(w, "bomb").map((b) => b.data).filter((b) => b !== own && b.type !== SPILL_BOMB);
+  const lying = new Set(bombMap(w).keys());
+  const knocks: PillarHit[] = [];
   let hits = 0;
   for (const b of going) {
-    for (const i of crossCells(r, b.cx, b.cy, b.range)) fire.add(i);
+    const ends: PillarArm[] = [];
+    for (const i of crossCells(r, b.cx, b.cy, b.range, ends, lying)) fire.add(i);
+    for (const e of ends) knocks.push({ ...e, owner: b.by });
+    lying.delete(idx(b.cx, b.cy));
     if (fire.has(start)) return false;
     for (let k = waiting.length - 1; k >= 0; k--) if (fire.has(idx(waiting[k].cx, waiting[k].cy))) {
       const [o] = waiting.splice(k, 1);
@@ -2060,6 +2130,16 @@ function blowHits(w: World, r: RoundData, me: Entity<PlayerData>, own: BombData,
       const cx = at(p) % COLS, cy = Math.floor(at(p) / COLS);
       if (tileAt(r, cx, cy) === "." && liveBombs(w, p.id) < p.data.bombs) going.push({ cx, cy, range: bombRange(r, p.data), by: b.by });
     }
+  }
+  const lanes = slides(r, knocks, lying);
+  if (lanes.has(start)) return false;
+  for (const p of open) {
+    const cell = at(p), knock = lanes.get(cell);
+    if (!knock) continue;
+    if (knock.owner === me.id) hits++;
+    // Their bomb spills here too, on their cell or beside the pillar.
+    if (tileAt(r, cell % COLS, Math.floor(cell / COLS)) === "." && liveBombs(w, p.id) < p.data.bombs
+      && [cell, ...DIRS.map(([dx, dy]) => cell + dx + dy * COLS)].some((c) => flat(r.tiles[c]) && crossCells(r, c % COLS, Math.floor(c / COLS), bombRange(r, p.data)).includes(start))) return false;
   }
   if (!hits) return false;
   // One cell past the tip of an arm the shockwave shoves the bot: not into the sea (or a ring about to sink), nor into the fire.
@@ -2327,7 +2407,9 @@ function digIn(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times:
     const crossOf = (i: number) => crossCells(r, i % COLS, Math.floor(i / COLS), range);
     /** Close to i, out of the cross of a bomb there, is a cell that stands until that bomb has burned out. */
     const escape = (i: number): boolean => {
-      const after = new Set(crossOf(i));
+      const ends: PillarArm[] = [];
+      const after = new Set(crossCells(r, i % COLS, Math.floor(i / COLS), range, ends, bombs));
+      for (const c of slides(r, ends, bombs).keys()) after.add(c);
       const near = bfs(i, (c, d) => d <= BOT_ESCAPE_CELLS && passable(c, dist[i] + d)).dist;
       return near.some((d, c) => d > 0 && fire[c] === Infinity && !after.has(c) && fallsIn(r, c) > blown + (dist[i] + d) * perStep);
     };
