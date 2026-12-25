@@ -107,6 +107,12 @@ export const config = {
   craterMarkPx: 32, // side in arena px of the cracked dark-gray tile that marks a crater, open or sealed
   pillarRimPx: 4, // width in arena px of the white rim around that tile while the crater is sealed (a pillar)
 
+  // Warp tiles (a linked pair: step on one, come out of its twin)
+  warpTransitTicks: 5, // 0.35 s rounded to whole ticks: from stepping on a warp tile until the player comes out of its twin
+  warpGraceTicks: 9, // 0.6 s: blasts do not hurt a player after coming out
+  warpCooldownTicks: 23, // 1.5 s rounded up, per player, counted from coming out
+  warpTilePx: 32, // side in arena px of the tile; a player whose middle is on it has stepped on it
+
   // Round loop
   roundSeconds: 180,
   resultsSeconds: 5,
