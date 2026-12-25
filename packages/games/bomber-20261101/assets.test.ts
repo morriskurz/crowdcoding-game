@@ -2844,7 +2844,7 @@ describe("chain leader", () => {
   });
 
   describe("badge in the HUD", () => {
-    interface Mark { x: number; y: number; r: number; span: number; w: number; style: string; scale: number }
+    interface Mark { x: number; y: number; r: number; from: number; span: number; w: number; style: string; scale: number }
     /** The badge's texts, discs (filled) and rings (stroked) for players a (local unless `me` says otherwise) and b. */
     function badge(a: Record<string, unknown>, o: { me?: string; b?: Record<string, unknown>; phase?: string; time?: number; size?: number[]; bob?: string } = {}) {
       const time = o.time ?? 3060;
@@ -2858,7 +2858,7 @@ describe("chain leader", () => {
     }
     function overlay(fx: any) {
       const texts: { s: string; x: number; y: number; w: number; style: string }[] = [], discs: Mark[] = [], rings: Mark[] = [];
-      let arc = { x: 0, y: 0, r: 0, span: 0 }, at = { x: 0, y: 0, scale: 1 };
+      let arc = { x: 0, y: 0, r: 0, from: 0, span: 0 }, at = { x: 0, y: 0, scale: 1 };
       const stack: typeof at[] = [];
       const ctx: any = new Proxy({} as Record<string, unknown>, {
         get(t, prop) {
@@ -2866,8 +2866,8 @@ describe("chain leader", () => {
           if (prop === "restore") return () => { at = stack.pop()!; };
           if (prop === "translate") return (x: number, y: number) => { at.x += x * at.scale; at.y += y * at.scale; };
           if (prop === "scale") return (s: number) => { at.scale *= s; };
-          if (prop === "beginPath") return () => { arc = { x: 0, y: 0, r: 0, span: 0 }; };
-          if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { arc = { x: at.x + x * at.scale, y: at.y + y * at.scale, r, span: to - from }; };
+          if (prop === "beginPath") return () => { arc = { x: 0, y: 0, r: 0, from: 0, span: 0 }; };
+          if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number, ccw = false) => { arc = { x: at.x + x * at.scale, y: at.y + y * at.scale, r, from, span: ccw ? from - to : to - from }; };
           if (prop === "fill") return () => { if (arc.r > 10) discs.push({ ...arc, w: 0, style: String(t.fillStyle), scale: at.scale }); };
           if (prop === "stroke") return () => { if (arc.r > 10) rings.push({ ...arc, w: Number(t.lineWidth), style: String(t.strokeStyle), scale: at.scale }); };
           if (prop === "fillText") return (s: string, x: number, y: number) => { texts.push({ s, x: at.x + x * at.scale, y: at.y + y * at.scale, w: s.length * 7, style: String(t.fillStyle) }); };
@@ -2961,7 +2961,8 @@ describe("chain leader", () => {
         let peak = 0;
         for (const b of beats(me ? pot : {}, { me, b: me ? {} : pot, size, bob })) {
           const label = b.texts.filter((t) => t.y === c.y + c.h / 2 && t.x > c.x + c.h / 2 + 1 && t.x < c.x + c.w);
-          expect(label.map((t) => t.s).join(""), where).toContain("+12");
+          expect(label.map((t) => t.s).join(""), where).toMatch(me ? /^(Your )?KO chain$/ : /^(.+ )?KO chain$/);
+          expect(b.said, where).toContain("24");
           for (const m of [...b.discs, ...b.rings]) {
             const reach = (m.r + m.w / 2) * m.scale;
             peak = Math.max(peak, reach);
@@ -2976,12 +2977,15 @@ describe("chain leader", () => {
       }
     });
 
-    it("runs a gold ring down to the moment the pot is banked, inside the leader's whole red one", () => {
+    it("fills a gold ring clockwise from the top until the pot is banked, inside the leader's whole red one", () => {
       for (const lead of [false, true]) {
-        for (const share of [1, 0.75, 0.25]) {
-          const { rings } = badge({ ...POT, lead, pendIn: share * config.bankTicks });
+        for (const share of [0, 0.25, 0.75, 1 - 1 / config.bankTicks]) {
+          const { rings } = badge({ ...POT, lead, pendIn: Math.round((1 - share) * config.bankTicks) });
           const gold = rings.filter((x) => x.style === GOLD);
-          expect(gold.map((x) => x.span / CIRCLE)).toEqual([expect.closeTo(share)]);
+          expect(gold.map((x) => x.span / CIRCLE)).toEqual([expect.closeTo(share)]); // above 0: clockwise
+          expect(Math.sin(gold[0].from)).toBeCloseTo(-1); // 12 o'clock
+          const track = rings.filter((x) => x.style === "#5a4310");
+          expect(track.map((x) => [x.span / CIRCLE, x.r, x.w])).toEqual([[expect.closeTo(1), gold[0].r, gold[0].w]]);
           const red = rings.filter((x) => x.style === RED);
           expect(red).toHaveLength(lead ? 1 : 0);
           for (const x of red) {
@@ -2992,16 +2996,36 @@ describe("chain leader", () => {
       }
     });
 
-    it("says in gold what is pending, for spectators after the leader's name, and the count stays the banked one", () => {
-      const own = badge(POT);
+    /** The number in the disc. */
+    const total = (r: ReturnType<typeof badge>) => r.texts.filter((t) => Math.abs(t.x - r.discs[0].x) < 1 && Math.abs(t.y - r.discs[0].y) < 3).map((t) => t.s);
+
+    it("counts banked and pending knockouts in one number, which banking leaves alone and a lost pot lowers", () => {
+      for (const [ko, pend] of [[0, 1], [4, 2], [3, 0], [9, 3], [12, 12]]) {
+        const pot = { ko, pend, pendIn: pend ? 60 : 0 };
+        expect(total(badge(pot))).toEqual([String(ko + pend)]);
+        expect(total(badge({}, { me: "", b: { ...pot, lead: true } }))).toEqual([String(ko + pend)]);
+      }
+      const steps = [
+        { ko: 4 }, { ko: 4, pend: 1, pendIn: config.bankTicks }, { ko: 4, pend: 3, pendIn: config.bankTicks }, { ko: 4, pend: 3, pendIn: 1 },
+        { ko: 7, pend: 0, pendIn: 0 }, // banked
+        { ko: 7, pend: 2, pendIn: 60 }, { ko: 7, pend: 0, pendIn: 0, deaths: 1, dead: true, respawn: 30 }, // lost
+      ];
+      expect(steps.map((d) => total(badge(d))[0])).toEqual(["4", "5", "7", "7", "7", "9", "7"]);
+    });
+
+    it("keeps its usual dim label while knockouts are pending and never writes how many, on every screen", () => {
       const off = badge({}, { me: "" }).said;
-      expect(added(own.said, off)).toEqual(["4", "+2 pending"]);
-      expect(own.texts.find((t) => t.s === "+2 pending")!.style).toBe(GOLD);
-      const label = (bob: string) => badge({}, { me: "", b: { ...POT, lead: true }, bob, size: [390, 844] }).texts.slice(-2);
-      expect(label("Bob").map((t) => [t.s, t.style])).toEqual([["Bob", playerColor("b")], [" +2 pending", GOLD]]);
-      const [name, stake] = label("Bartholomew the Third");
-      expect(name.s).toMatch(/^Barth.*…$/);
-      expect([stake.s, stake.style]).toEqual([" +2", GOLD]);
+      expect(added(badge(POT).said, off)).toEqual(["6", "Your KO chain"]);
+      for (const size of [...SCREENS, ...MORE_SCREENS]) for (const me of ["a", ""]) for (const bob of ["Bob", "Bartholomew the Third"]) for (const lead of [false, true]) {
+        const label = (d: Record<string, unknown>) => {
+          const { said, texts } = badge(me ? d : {}, { me, b: me ? {} : d, size, bob });
+          expect(said.filter((s) => /pending|^\s*\+\d/.test(s)), `${size.join("x")} ${me || bob}`).toEqual([]);
+          return texts.slice(me ? -1 : -2).map((t) => [t.s, t.style]);
+        };
+        const pot = label({ ...POT, lead });
+        expect(pot.at(-1)![0]).toMatch(/KO chain$/);
+        if (lead || me) expect(pot).toEqual(label({ ko: 6, lead })); // word for word and in the colour it has without a pot
+      }
     });
 
     it("shows spectators the biggest pot while nobody leads, beating, and the leader as soon as there is one", () => {
@@ -3027,7 +3051,7 @@ describe("chain leader", () => {
     it("keeps showing a local player their own, whoever has a pot", () => {
       const { said } = badge({ ko: 0 }, { b: { ko: 0, pend: 3, pendIn: 60 } });
       expect(said).toContain("Your KO chain");
-      expect(said.join("|")).not.toContain("pending");
+      expect(said).not.toContain("3");
     });
 
     it("is not there for spectators while nobody leads or carries a pot, nor in the results", () => {
