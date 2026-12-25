@@ -1,39 +1,45 @@
 [
   {
     "id": "t1",
-    "title": "config: 10 s length of the finale countdown bar",
+    "title": "config: shoulder shove distance, cooldown and credit window",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 2.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.2
-      }
-    ]
+    "done": false
   },
   {
     "id": "t2",
-    "title": "assets: one countdown bar at the top for the crumbling edge; delete its warning texts and the tile shake",
+    "title": "rules: press while facing an adjacent rival shoves them 2 tiles, 5 s cooldown, blast knockouts credited to the shover + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "done": false
+  },
+  {
+    "id": "t3",
+    "title": "rules: bots shove rivals into fire and sea + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 15,
+    "done": false
+  },
+  {
+    "id": "t4",
+    "title": "assets: shove impact, 2-tile slide, thud and ready/recharging chevron + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 18,
-    "actualMin": 5.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 5.2
-      }
-    ]
+    "done": false
   }
 ]

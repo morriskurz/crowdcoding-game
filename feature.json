@@ -1,9 +1,9 @@
 {
-  "id": "76",
-  "spec": "During the crumbling-arena finale, show one 10s countdown bar at the top of the screen for all players; remove the separate warning text and the per-tile shake so the bar is the only cue.",
+  "id": "77",
+  "spec": "All players get Shoulder Shove: it pushes an adjacent rival 2 tiles, with a 5s cooldown; shoving a rival into a blast credits you with the knockout.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/76-bomber-20261101",
-  "status": "ready",
-  "updatedAt": "2026-12-25T10:26:56.803Z"
+  "branch": "f/77-bomber-20261101",
+  "status": "building",
+  "updatedAt": "2026-12-25T11:05:04.453Z"
 }
