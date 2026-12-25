@@ -35,5 +35,16 @@
         "minutes": 4.4
       }
     ]
+  },
+  {
+    "id": "t3",
+    "title": "assets: falling-tile warning uses the marker's shape, white rim only on pillars",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 8,
+    "done": false
   }
 ]
