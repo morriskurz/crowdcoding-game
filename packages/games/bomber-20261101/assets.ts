@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, ease, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { blastCovers, CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, type BlastData, type RoundData } from "./rules.js";
+import { blastCovers, CRATER, HEAVY_BOMB, PILLAR, POTATO_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, type BlastData, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -120,6 +120,21 @@ const REACTOR_R = 20; // px, its metal casing: always bigger than a bomb, as wid
 const REACTOR_RING_R = 17; // px, the charge ring on the casing
 const REACTOR_PIP_R = 3.4; // px, the pips on its core: one per cell of range
 const REACTOR_PULSE_SECS = 1.6; // slow and steady: it has no fuse
+const POTATO_HALF_W = 15.7; // px from the middle of the hot potato to its ends
+const POTATO_LINE = "#2b1206"; // its outline
+const POTATO_SKIN = [[255, 236, 160], [255, 205, 120]] as const; // rgb, lit side: fresh, and just before it blows
+const POTATO_FLESH = [[238, 178, 66], [255, 66, 24]] as const;
+const POTATO_SHADE = [[186, 112, 34], [196, 18, 10]] as const;
+const POTATO_GLOW = ["#ff9a2e", "#ff5a1f", "#ff2a12"] as const; // around it, cool to hot
+const POTATO_RING_R = 18.8; // px, the fuse ring
+const POTATO_RING_W = 3.6;
+const POTATO_RING_NEUTRAL = "#fff4d6"; // nobody has shoved it yet
+const POTATO_DARK = "#0b0e14";
+const POTATO_ROLL_SECS = 0.25; // from the old cell to the new one
+const POTATO_TILT = -0.3; // rad, at rest
+const POTATO_PUFF_SECS = 0.45; // each puff of the trail
+const POTATO_PUFF_STEP = 13; // px between them
+const POTATO_POP_SECS = 0.28; // it pops up to full size
 const SPLASH_EDGE = "#eaf8ff"; // droplets, and the edge around a splash in a rival's colour
 const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles rise
 
@@ -241,6 +256,11 @@ const shoveDirs = new Map<string, { dx: number; dy: number }>(); // unit directi
 interface Slide { from: Point; land: Point; x: number; y: number; dx: number; dy: number; color: string; data: unknown; at: number; t0: number; as: Record<string, unknown> | null }
 const slides = new Map<string, Slide>(); // by the id of whoever was shoved
 const lunges = new Map<string, { dx: number; dy: number; data: unknown; at: number; t0: number }>(); // by the id of the shover
+/** A hot potato as it is drawn, told by its own data alone: so a roll starts in the frame that shows the shove. x, y: where it was last
+ *  drawn. from, to, t0: its last roll. fuseAt: when (fx.time) it was first drawn with this fuse. seen: when it was last drawn. */
+interface Potato { x: number; y: number; turn: number; shoves: number; from: Point & { turn: number }; to: Point; t0: number; born: number; fuse: number; fuseAt: number; seen: number; puffs: Array<Point & { t: number; r: number; color: string }> }
+const potatoes = new Map<string, Potato>(); // by bomb id
+const POTATO_FORGET_SECS = 0.5; // one not drawn for this long starts anew, at rest
 let chevronMark: Entity | null = null; // the local player as drawn this frame, if they are on the field; the overlay draws their chevrons under the bars
 let shoveReadyAt = -Infinity; // when (fx.time) the local player's wait for the next shove was over
 const sealHops = new Map<string, number>(); // who was put beside the crater they stood in, and when (fx.time) the hop was first drawn (-1: not yet)
@@ -1706,10 +1726,10 @@ function lightPair(id: string, time: number): void {
   for (const p of prints) if (p.owner === id && p.paid === Infinity && p.out === Infinity) p.paid = time;
 }
 
-/** Whether a bomb came out of its owner's slot: revenge and spilled bombs did not, and the reactor has no owner. */
+/** Whether a bomb came out of its owner's slot: revenge and spilled bombs did not, and the reactor and hot potatoes have no owner. */
 function isSlotBomb(e: Entity): boolean {
   const type = dataOf(e).type;
-  return e.kind === "bomb" && type !== REVENGE_BOMB && type !== REACTOR_BOMB && type !== SPILL_BOMB;
+  return e.kind === "bomb" && type !== REVENGE_BOMB && type !== REACTOR_BOMB && type !== SPILL_BOMB && type !== POTATO_BOMB;
 }
 
 /** The swap that happened between two snapshots of a round, if one did. */
@@ -2904,6 +2924,160 @@ function drawReactor(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
+// --- hot potato -------------------------------------------------------------------------------------------
+
+/** Seconds a hot potato has left, how much of its fuse ring is still lit, and how hot it is (both 0..1). `since`: s since this fuse was first drawn. */
+export function potatoFuse(fuse: number, fuseMax: number, since = 0): { secs: number; share: number; heat: number } {
+  const left = Math.max(0, Math.min(fuse, fuseMax) - clamp(since * config.tickHz, 0, 1));
+  const share = clamp(left / Math.max(1, fuseMax), 0, 1);
+  return { secs: left / config.tickHz, share, heat: 1 - share };
+}
+
+/** Its size with `secs` left: a slow throb, three times as fast and deeper in the last second. */
+export function potatoScale(secs: number): number {
+  const late = secs < 1;
+  return 1 + (late ? 0.03 + 0.05 * (1 - secs) : 0.03) * Math.sin(-2 * Math.PI * secs * (late ? 3 : 1)); // both in phase at 1 s
+}
+
+/** The colour of its fuse ring: cream until somebody shoves it, then the last shover's. */
+export const potatoRingColor = (shover: string): string => (shover ? playerColor(shover) : POTATO_RING_NEUTRAL);
+
+/** Moves a hot potato to where it is drawn: rolling from its last place to the cell it was shoved to. The renderer's own slide of one tick is left out. */
+function potatoBody(e: Entity, fx: Fx): Entity {
+  const d = dataOf(e), time = fx.time;
+  const shoves = num(d.shoves, 0), fuse = num(d.fuse, config.potatoFuseTicks);
+  const to = { x: typeof d.cx === "number" ? centre(d.cx) : e.x, y: typeof d.cy === "number" ? centre(d.cy) : e.y };
+  let p = potatoes.get(e.id);
+  if (!p || time < p.seen || time - p.seen > POTATO_FORGET_SECS) {
+    const fresh = shoves === 0 && num(d.fuseMax, config.potatoFuseTicks) - fuse <= 3; // not for who joins later
+    p = { ...to, turn: POTATO_TILT, shoves, from: { ...to, turn: POTATO_TILT }, to, t0: -Infinity, born: fresh ? time : -Infinity, fuse, fuseAt: time, seen: time, puffs: [] };
+    potatoes.set(e.id, p);
+  }
+  p.seen = time;
+  if (fuse < p.fuse) { p.fuse = fuse; p.fuseAt = time; }
+  if (shoves > p.shoves) {
+    p.shoves = shoves;
+    p.from = { x: p.x, y: p.y, turn: p.turn };
+    p.to = to;
+    p.t0 = time;
+    p.puffs = p.puffs.filter((q) => q.t <= time); // the roll before this one never got to the others
+    const dx = to.x - p.x, dy = to.y - p.y, dist = Math.hypot(dx, dy), color = potatoRingColor(str(d.rootOwner, ""));
+    for (let at = 0, k = 0; at < dist - POTATO_PUFF_STEP / 2; at += POTATO_PUFF_STEP, k++) {
+      const share = at / dist, side = k % 2 ? 3.5 : -3.5;
+      // When an ease-out roll gets there.
+      p.puffs.push({ x: p.x + dx * share - (dy / dist) * side, y: p.y + dy * share + (dx / dist) * side, t: time + POTATO_ROLL_SECS * (1 - Math.sqrt(1 - share)), r: 6 + 3 * share, color });
+    }
+    if (dist > 0) fx.particles.emit({ x: p.x - (dx / dist) * C * 0.45, y: p.y - (dy / dist) * C * 0.45, count: 8, angle: Math.atan2(-dy, -dx), spread: 2.2, color, speed: 170, life: 0.4, size: 3, drag: 3 });
+  }
+  const t = clamp((time - p.t0) / POTATO_ROLL_SECS, 0, 1), k = 1 - (1 - t) ** 2;
+  const mx = p.to.x - p.from.x, my = p.to.y - p.from.y;
+  p.x = p.from.x + mx * k;
+  p.y = p.from.y + my * k;
+  p.turn = p.from.turn + (POTATO_TILT - p.from.turn) * k + 0.7 * Math.sin(t * Math.PI) * (Math.sign(mx) || Math.sign(my));
+  return { ...e, x: p.x, y: p.y };
+}
+
+/** Its outline around (0, 0), lumpy and closed, `grow` px larger than the potato. */
+function potatoPath(ctx: CanvasRenderingContext2D, grow = 0): void {
+  const at = POTATO_OUTLINE.map(([x, y]) => [x * (POTATO_HALF_W + grow), y * (POTATO_HALF_W + grow)]);
+  const mid = (i: number) => { const a = at[i % at.length], b = at[(i + 1) % at.length]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as const; };
+  ctx.beginPath();
+  ctx.moveTo(...mid(0));
+  for (let i = 1; i <= at.length; i++) ctx.quadraticCurveTo(at[i % at.length][0], at[i % at.length][1], ...mid(i));
+  ctx.closePath();
+}
+const POTATO_OUTLINE = [[1.08, -0.3], [0.72, -0.78], [0.1, -0.66], [-0.5, -0.76], [-1.1, -0.42], [-1.06, 0.34], [-0.55, 0.78], [0.1, 0.72], [0.6, 0.78], [1.1, 0.3]] as const;
+const POTATO_EYES = [[-9, 2, 1.7], [-2.5, 5, 1.4], [4, 0.5, 1.8], [10, 2.5, 1.3], [7, -5.5, 1.2]] as const; // x, y, r in px
+
+/** The hot potato: golden and steaming, redder and redder, inside a fuse ring in the colour of whoever shoved it last. */
+function drawPotato(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+  const d = dataOf(e), p = potatoes.get(e.id)!;
+  const { secs, share, heat } = potatoFuse(p.fuse, num(d.fuseMax, config.potatoFuseTicks), fx.time - p.fuseAt);
+  const pop = clamp((fx.time - p.born) / POTATO_POP_SECS, 0, 1);
+  const size = pop < 1 ? 0.3 + 0.7 * ease.outBack(pop) : 1;
+  const mix = ([a, b]: readonly [readonly number[], readonly number[]]) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * heat)).join(",")})`;
+  const { x, y } = e;
+  ctx.save();
+  ctx.setLineDash([]);
+  p.puffs = p.puffs.filter((q) => fx.time - q.t < POTATO_PUFF_SECS);
+  for (const q of p.puffs) {
+    const t = (fx.time - q.t) / POTATO_PUFF_SECS;
+    if (t < 0) continue;
+    ctx.globalAlpha = 0.95 * (1 - t * t);
+    for (const [style, r] of [[POTATO_DARK, q.r + 1.5], [q.color, q.r]] as const) {
+      ctx.fillStyle = style;
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, r * (1 - 0.5 * t), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.translate(x, y);
+  ctx.scale(size, size);
+  drawGlow(ctx, 0, 0, 32 + 8 * heat, POTATO_GLOW[Math.min(2, Math.floor(heat * 3))], 0.5 + 0.3 * heat);
+  // A dark plate: the ring and the potato stand out from any floor.
+  ctx.fillStyle = "rgba(11,14,20,0.72)";
+  ctx.beginPath();
+  ctx.arc(0, 0, POTATO_RING_R + POTATO_RING_W / 2 + 0.8, 0, Math.PI * 2);
+  ctx.fill();
+  drawGlow(ctx, 0, 0, POTATO_RING_R, POTATO_GLOW[Math.min(2, Math.floor(heat * 3))], 0.55 + 0.35 * heat); // the plate glows, too
+  ctx.save();
+  const s = potatoScale(secs);
+  ctx.rotate(p.turn);
+  ctx.scale(s, s);
+  potatoPath(ctx, 1);
+  ctx.fillStyle = POTATO_LINE;
+  ctx.fill();
+  const g = ctx.createRadialGradient(-5, -5, 1, 0, 0, POTATO_HALF_W);
+  g.addColorStop(0, mix(POTATO_SKIN));
+  g.addColorStop(0.5, mix(POTATO_FLESH));
+  g.addColorStop(1, mix(POTATO_SHADE));
+  potatoPath(ctx, -1);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.fillStyle = "rgba(70,24,6,0.75)";
+  for (const [ex, ey, r] of POTATO_EYES) {
+    ctx.beginPath();
+    ctx.ellipse(ex, ey, r * 1.25, r * 0.8, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = "rgba(255,250,225,0.8)";
+  ctx.beginPath();
+  ctx.ellipse(-6.5, -4.6, 4.2, 1.6, -0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  if (share > 0) {
+    ctx.strokeStyle = potatoRingColor(str(d.rootOwner, ""));
+    ctx.lineWidth = POTATO_RING_W;
+    ctx.lineCap = "butt";
+    ctx.beginPath();
+    ctx.arc(0, 0, POTATO_RING_R, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.stroke();
+  }
+  // Steam, rising and fading.
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineCap = "round";
+  ctx.lineWidth = 2.4;
+  for (const [sx, late] of [[-5, 0], [4, 0.5]]) {
+    const t = (fx.time * 0.8 + late) % 1, bend = 2.5 * Math.sin(fx.time * 3 + late * 6), sy = -9 - 9 * t;
+    ctx.globalAlpha = 0.9 * Math.sin(t * Math.PI);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.bezierCurveTo(sx + 3 + bend, sy - 3, sx - 3 + bend, sy - 6, sx + bend, sy - 9);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** A shove of a hot potato between two snapshots: a thud, loud for who did it, who also lunges at it. */
+function potatoShoved(was: Entity, e: Entity, next: Readonly<Ents>, fx: Fx): void {
+  const a = dataOf(was), d = dataOf(e), id = str(d.rootOwner, "");
+  if (num(d.shoves, 0) <= num(a.shoves, 0)) return;
+  fx.sfx.play("hit", { volume: id !== "" && id === fx.me ? 1 : 0.5 * nearMe(next, e.x, e.y, fx), pitch: 0.5 });
+  const by = next[id];
+  if (by) lunges.set(id, { dx: Math.sign(e.x - was.x), dy: Math.sign(e.y - was.y), data: by.data, at: fx.time, t0: -1 });
+}
+
 /** A ghost's bomb: purple with a skull, pulsing fast, on a lit tile: the only one it burns. */
 function drawRevengeBomb(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const beat = 0.5 + 0.5 * Math.sin(fx.time * 30);
@@ -3498,6 +3672,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   if (look.size <= 0) return; // in a warp tile: nothing of them is left on the field
   const drowns = e.kind === "player" && dataOf(e).drowned === true;
   if (e.kind === "player" && (slides.size || lunges.size)) e = shoveBody(e, fx);
+  if (e.kind === "bomb" && dataOf(e).type === POTATO_BOMB) e = potatoBody(e, fx);
   if (e.kind === "player" || e.kind === "bomb") recordBody(e, fx, look.size);
   if (e.kind === "player") measureName(ctx, e, fx);
   if (e.kind === "player") {
@@ -3511,6 +3686,7 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
     else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
     else if (dataOf(e).type === SPILL_BOMB) spillBombMarks.push(e);
     else if (dataOf(e).type === HEAVY_BOMB) drawHeavyBomb(ctx, e, fx);
+    else if (dataOf(e).type === POTATO_BOMB) drawPotato(ctx, e, fx);
     else drawBomb(ctx, e, fx);
   } else if (e.kind === "blast") {
     if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
@@ -3717,11 +3893,18 @@ function recordBody(e: Entity, fx: Fx, size = 1): void {
   const d = dataOf(e);
   const r = e.r;
   discs.push({ id: e.id, x: e.x, y: e.y, r: (r * 1.12 + 1) * size });
-  const still = e.kind === "bomb"; // bombs never move
+  const still = e.kind === "bomb"; // no bomb walks; a hot potato rolls, but only for a moment
   const vx = still ? 0 : num(e.vx, 0), vy = still ? 0 : num(e.vy, 0);
   const add = (left: number, top: number, right: number, bottom: number) => {
     bodies.push({ id: e.id, x: e.x - left, y: e.y - top, w: left + right, h: top + bottom, vx, vy });
   };
+  if (d.type === POTATO_BOMB) {
+    const side = POTATO_RING_R + POTATO_RING_W / 2 + 1, top = side + 6; // the steam
+    add(side, top, side, side);
+    const to = potatoes.get(e.id)?.to; // rolling: texts keep clear of where it stops, too
+    if (to && (to.x !== e.x || to.y !== e.y)) bodies.push({ id: e.id, x: to.x - side, y: to.y - top, w: 2 * side, h: top + side, vx: 0, vy: 0 });
+    return;
+  }
   if (still) {
     const swollen = r * 1.16;
     const side = d.type === REVENGE_BOMB ? C / 2 + 6 : d.type === SPILL_BOMB ? SPILL_RING_R + 5 : d.type === REACTOR_BOMB ? REACTOR_R + 3 : d.type === HEAVY_BOMB ? HEAVY_ROOM : swollen + 8;
@@ -3905,6 +4088,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
   for (const m of [shoveDirs, slides, lunges, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds, warpSteps, warpBursts, swapLands]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const [id, p] of potatoes) if (fx.time < p.seen || fx.time - p.seen > POTATO_FORGET_SECS) potatoes.delete(id); // by time: they are drawn a little after they are gone here
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
   for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
   if (!sameRound || dataOf(next["round"]).phase !== "play") breaking = null;
@@ -3983,7 +4167,13 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         fx.sfx.play("hit", { volume: mine ? 0.9 : 0.45 * nearMe(next, e.x, e.y, fx), pitch: 0.45 }); // a dull clunk
         fx.particles.emit({ x: e.x, y: e.y, count: 10, color: HEAVY_COLOR, speed: 120, life: 0.35, size: 3, drag: 3 });
       }
+      if (e.kind === "bomb" && dataOf(e).type === POTATO_BOMB) potatoShoved(was, e, next, fx);
       continue;
+    }
+    if (e.kind === "bomb" && dataOf(e).type === POTATO_BOMB) {
+      fx.sfx.play("pickup", { volume: 0.5 * nearMe(next, e.x, e.y, fx), pitch: 0.5 });
+      fx.particles.emit({ x: e.x, y: e.y, count: 14, color: POTATO_RING_NEUTRAL, speed: 120, life: 0.45, size: 5, drag: 3 });
+      continue; // nobody placed it, so no click
     }
     if (e.kind === "bomb" && dataOf(e).type === SPILL_BOMB) {
       const owner = str(dataOf(e).owner, "");

@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
 import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
 import type * as Assets from "./assets.js";
-import { barAlphas, barFill, barLabel, bombSlot, chargeShare, closeUpFor, crumbleGlow, crumbleStage, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, sinkBar, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
+import { barAlphas, barFill, barLabel, bombSlot, chargeShare, closeUpFor, crumbleGlow, crumbleStage, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, potatoFuse, potatoScale, reactorCharge, reactorReach, sealing, sinkBar, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, TRIGGER_COST_TICKS, WATER } from "./rules.js";
+import { CRATER, HEAVY_BOMB, PILLAR, POTATO_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, TRIGGER_COST_TICKS, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -4807,5 +4807,172 @@ describe("shoulder shove", () => {
       expect(size(7140.05)).toBeGreaterThan(1.3);
       expect(size(7140.6)).toBe(1);
     });
+  });
+});
+
+describe("hot potato", () => {
+  const cell = config.cell, MAX = config.potatoFuseTicks, CREAM = "#fff4d6";
+  const at = (c: number) => c * cell + cell / 2;
+  const potato = (cx: number, more: Record<string, unknown> = {}, x = at(cx)) =>
+    ent("p", "bomb", { type: POTATO_BOMB, owner: "", rootOwner: "", fuse: MAX, fuseMax: MAX, range: 2, cx, cy: 5, ...more }, x, at(5));
+  const player = (id: string, cx: number) => ent(id, "player", { bombs: 1, fx: 1, fy: 0 }, at(cx), at(5));
+  const world = (...list: Entity[]): Ents => Object.fromEntries([roundEnt(), ...list].map((e) => [e.id, e]));
+  const fxAt = (time: number, me = "") => Object.assign(mockFx(time), { me });
+
+  /** Records gradients, texts and every stroked arc, following translate. */
+  function recCtx() {
+    const arcs: { style: string; x: number; y: number; r: number; w: number; share: number }[] = [], stops: string[] = [], texts: string[] = [];
+    let m = { x: 0, y: 0 }, arc: number[] | null = null, curves = 0;
+    const shapes: number[] = [];
+    const stack: (typeof m)[] = [];
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "save") return () => { stack.push(m); };
+        if (prop === "restore") return () => { m = stack.pop() ?? m; };
+        if (prop === "translate") return (x: number, y: number) => { m = { x: m.x + x, y: m.y + y }; };
+        if (prop === "beginPath") return () => { arc = null; curves = 0; };
+        if (prop === "quadraticCurveTo") return () => { curves++; };
+        if (prop === "arc") return (...a: number[]) => { arc = a; };
+        if (prop === "stroke") return () => { if (arc) arcs.push({ style: String(t.strokeStyle), x: m.x + arc[0], y: m.y + arc[1], r: arc[2], w: Number(t.lineWidth), share: (arc[4] - arc[3]) / (Math.PI * 2) }); };
+        if (prop === "fill") return () => { if (curves) shapes.push(curves); };
+        if (prop === "fillText" || prop === "strokeText") return (s: string) => { texts.push(s); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop(_o: number, c: string) { stops.push(c); } });
+        return () => undefined;
+      },
+    });
+    return { ctx, arcs, stops, shapes, texts };
+  }
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  function draw(e: Entity, time: number) {
+    const c = recCtx();
+    drawEntity(c.ctx, e, fxAt(time));
+    return { ...c, ring: c.arcs[0] };
+  }
+
+  it("is a lumpy golden body, not a round dark bomb, and reddens as the fuse burns", () => {
+    const fresh = draw(potato(5), 8000), late = draw(potato(5, { fuse: 5 }), 8010);
+    expect(fresh.shapes).toEqual([10, 10]); // outline and skin
+    expect(draw(potato(5, { type: "normal" }), 8020).shapes).toEqual([]);
+    const flesh = (c: { stops: string[] }) => c.stops.filter((s) => s.startsWith("rgb(")).map((s) => s.match(/\d+/g)!.map(Number))[1];
+    expect(flesh(fresh)[0]).toBeGreaterThan(200);
+    expect(flesh(fresh)[1]).toBeGreaterThan(120);
+    expect(flesh(late)[1]).toBeLessThan(90);
+  });
+
+  it("burns its ring down with the fuse, smoothly between snapshots and within its own cell", () => {
+    const shares = [MAX, 50, 25, 1].map((fuse, i) => draw(potato(5, { fuse }), 8100 + 10 * i).ring);
+    expect(shares[0].share).toBeCloseTo(1);
+    expect(shares[1].share).toBeCloseTo(50 / MAX);
+    expect(shares[2].share).toBeCloseTo(25 / MAX);
+    expect(shares[3].share).toBeLessThan(0.02);
+    for (const ring of shares) expect(ring.r + ring.w / 2).toBeLessThanOrEqual(21);
+    draw(potato(5, { fuse: 30 }), 8150);
+    expect(draw(potato(5, { fuse: 30 }), 8150 + 0.5 / config.tickHz).ring.share).toBeCloseTo(29.5 / MAX);
+    expect(potatoFuse(30, MAX, 9).share).toBeCloseTo(29 / MAX); // it waits for the next snapshot
+    expect(potatoFuse(0, MAX, 1)).toEqual({ secs: 0, share: 0, heat: 1 });
+  });
+
+  it("has a cream ring until somebody shoves it, then the last shover's", () => {
+    expect(draw(potato(5), 8200).ring.style).toBe(CREAM);
+    onSnapshot(null, world(player("s", 4), player("o", 9)), fxAt(8201));
+    expect(playerColor("s")).not.toBe(playerColor("o"));
+    for (const id of ["s", "o"]) expect(draw(potato(5, { rootOwner: id, shoves: 1 }), 8202).ring.style).toBe(playerColor(id));
+  });
+
+  it("throbs gently, faster in its last second, without a jump between the two", () => {
+    const peaks = (from: number, to: number) => {
+      let n = 0;
+      for (let s = from; s > to; s -= 0.005) {
+        const [a, b, c] = [s + 0.005, s, s - 0.005].map(potatoScale);
+        if (b > a && b >= c) n++;
+        expect(Math.abs(b - 1)).toBeLessThan(0.09);
+        expect(Math.abs(b - a)).toBeLessThan(0.02);
+      }
+      return n;
+    };
+    expect(peaks(3, 1)).toBe(2);
+    expect(peaks(1.005, 0.01)).toBe(3);
+  });
+
+  it("rolls from the old cell to the new one in a quarter of a second, whatever the renderer does meanwhile", () => {
+    draw(potato(5), 8300);
+    const there = { rootOwner: "s", shoves: 1 };
+    const xs = [[0, 5], [0.03, 6.5], [0.07, 8], [0.13, 8], [0.2, 8], [0.25, 8], [0.4, 8]].map(([t, x]) => draw(potato(8, there, at(x)), 8300.05 + t).ring.x);
+    expect(xs[0]).toBe(at(5));
+    for (let i = 1; i < 6; i++) expect(xs[i]).toBeGreaterThan(xs[i - 1]);
+    expect(xs[1] - xs[0]).toBeGreaterThan(xs[4] - xs[3]); // eases out
+    expect(xs[5]).toBeCloseTo(at(8));
+    expect(xs[6]).toBeCloseTo(at(8));
+  });
+
+  it("starts a second shove from where it is drawn", () => {
+    draw(potato(5), 8400);
+    draw(potato(8, { shoves: 1 }), 8400.05);
+    const mid = draw(potato(8, { shoves: 1 }), 8400.12).ring.x;
+    expect(mid).toBeGreaterThan(at(5));
+    expect(mid).toBeLessThan(at(8));
+    expect(draw(potato(5, { shoves: 2 }, at(8)), 8400.12).ring.x).toBeCloseTo(mid);
+    expect(draw(potato(5, { shoves: 2 }), 8400.4).ring.x).toBeCloseTo(at(5));
+  });
+
+  it("lies still for who joins after a shove", () => {
+    expect(draw(potato(8, { shoves: 3, rootOwner: "s" }), 8450).ring.x).toBe(at(8));
+  });
+
+  it("is not a bomb out of a player's slot, whoever the data names, and makes no click", () => {
+    // With an owner filled in, only the type tells it from a slot bomb, which takes the labels off its owner's bar and fills it differently.
+    const bar = (type: string, t: number) => {
+      const a = player("a", 3), b = potato(8, { type, owner: "a" });
+      onSnapshot(null, world(a, b), fxAt(t));
+      drawEntity(recCtx().ctx, a, fxAt(t));
+      const fills: string[] = [], { ctx } = recCtx();
+      drawOverlay(new Proxy(ctx, { set(o, k, v) { if (k === "fillStyle") fills.push(String(v)); o[k] = v; return true; } }), fxAt(t));
+      return fills;
+    };
+    expect(bar(POTATO_BOMB, 8500)).toEqual(bar(REACTOR_BOMB, 8500));
+    expect(bar("normal", 8500)).not.toEqual(bar(REACTOR_BOMB, 8500));
+    const fx = fxAt(8501); // a spectator: `me` is "", like the potato's owner
+    onSnapshot(world(player("a", 3)), world(player("a", 3), potato(5)), fx);
+    expect(fx.sfx.play.mock.calls.map(([n]: any[]) => n)).not.toContain("click");
+  });
+
+  it("pops softly when it appears and thuds when shoved, loudest for the shover, who lunges; no text either time", () => {
+    const heard = (me: string, t: number) => {
+      const s = player("s", 4), o = player("o", 12);
+      const before = world(s, o), lies = world(s, o, potato(5)), shoved = world(s, o, potato(8, { rootOwner: "s", shoves: 1 }));
+      const a = fxAt(t, me), b = fxAt(t + 0.1, me), c = fxAt(t + 0.2, me);
+      onSnapshot(before, lies, a);
+      onSnapshot(lies, shoved, b);
+      onSnapshot(shoved, { ...shoved }, c);
+      expect(c.sfx.play).not.toHaveBeenCalled();
+      expect(a.particles.emit).toHaveBeenCalledTimes(1);
+      const xs: number[] = []; // discs of the shover as they lunge
+      for (const dt of [0.1, 0.2]) {
+        const { ctx } = recCtx();
+        drawEntity(new Proxy(ctx, { get: (o, k) => (k === "ellipse" ? (x: number) => { xs.push(x); } : o[k]) }), shoved.s, fxAt(t + 0.1 + dt, me));
+      }
+      expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(18); // the eyes alone are 10 px apart
+      const body = recCtx();
+      drawEntity(body.ctx, shoved.p, c);
+      const over = recCtx(), bare = recCtx();
+      drawOverlay(over.ctx, c);
+      onSnapshot(null, before, c);
+      drawOverlay(bare.ctx, c);
+      expect(body.texts).toEqual([]);
+      expect(over.texts).toEqual(bare.texts);
+      expect(a.sfx.play.mock.calls).toEqual([["pickup", expect.objectContaining({ pitch: 0.5 })]]);
+      expect(b.sfx.play.mock.calls).toEqual([["hit", expect.objectContaining({ pitch: 0.5 })]]);
+      return { pop: a.sfx.play.mock.calls[0][1].volume, thud: b.sfx.play.mock.calls[0][1].volume };
+    };
+    expect(heard("s", 8600).thud).toBe(1);
+    expect(heard("o", 8610).thud).toBeLessThan(0.6);
+    expect(heard("", 8620).thud).toBeLessThan(0.6);
+    expect(heard("s", 8630).pop).toBeLessThanOrEqual(0.5);
   });
 });
