@@ -4,7 +4,7 @@ import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
 import type * as Assets from "./assets.js";
 import { barAlphas, barFill, barLabel, bombSlot, chargeShare, closeUpFor, crumbleGlow, crumbleStage, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, sealing, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, WATER } from "./rules.js";
+import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, TRIGGER_COST_TICKS, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -1688,6 +1688,16 @@ describe("status line", () => {
     expect(text({ crater: -1, craterIn: 400, reactorIn: 350 }, {})).toBe("Reactor in 24s");
     expect(text({ crater: -1, craterIn: 0 }, {})).toBe("");
     expect(text({ crater: -1, craterIn: 150, ticksLeft: 90 }, {})).toBe("");
+  });
+
+  it("counts down to the swap token, and to no reactor that the token would keep away", () => {
+    expect(text({ swapIn: 450, sinkIn: 900, nextIn: 500 }, {})).toBe("Swap token in 30s");
+    expect(text({ swapIn: 450, sinkIn: 300 }, {})).toBe("Edge crumbles in 20s");
+    expect(text({ swapIn: 0 }, {})).toBe("");
+    expect(text({ swapIn: 100, ticksLeft: 90 }, {})).toBe("");
+    expect(text({ swapIn: 300, reactorIn: 150 }, {})).toBe("Reactor in 10s");
+    expect(text({ swapIn: 1, reactorIn: 1 }, {})).toBe("Swap token in 1s");
+    expect(text({ swapIn: 150, reactorIn: 150, sinkIn: 160 }, {})).toBe("Swap token in 10s");
   });
 
   it("is empty for spectators too when nothing counts down, and marks what is urgent", () => {
@@ -4290,5 +4300,201 @@ describe("warp tiles", () => {
     expect(step("a", 5, 4, now + 5, "a")).toEqual([]);
     expect(step("a", 1, 0, now + 6, "a")).toHaveLength(1);
     expect(step("b", 1, 0, now + 7, "")).toEqual([]);
+  });
+});
+
+describe("swap token", () => {
+  const C = config.cell, MAGENTA = "#ff2e9f", BOX = 40;
+  const X = REACTOR_CX * C + C / 2, Y = REACTOR_CY * C + C / 2, FAR = { x: 60, y: 180 };
+  let now = 120000;
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+    now += 100;
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** Records pictures and strokes, in order, and where bodies (filled arcs) are. */
+  function recCtx() {
+    const images: { w: number; alpha: number; turned: boolean }[] = [];
+    const strokes: string[] = [], texts: string[] = [], arcs: { x: number; y: number }[] = [], lines: { x: number; y: number }[] = [];
+    const saved: { alpha: unknown; turned: boolean }[] = [];
+    let turned = false;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "save") return () => { saved.push({ alpha: t.globalAlpha, turned }); };
+        if (prop === "restore") return () => { const o = saved.pop(); if (o) { t.globalAlpha = o.alpha; turned = o.turned; } };
+        if (prop === "rotate") return () => { turned = true; };
+        if (prop === "drawImage") return (_i: unknown, _x: number, _y: number, w: number) => { images.push({ w, alpha: Number(t.globalAlpha), turned }); };
+        if (prop === "stroke") return () => { strokes.push(String(t.strokeStyle)); };
+        if (prop === "fillText") return (text: string) => { texts.push(text); };
+        if (prop === "arc") return (x: number, y: number) => { arcs.push({ x, y }); };
+        if (prop === "lineTo") return (x: number, y: number) => { lines.push({ x, y }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return prop in t ? t[prop as string] : () => undefined;
+      },
+    });
+    return { ctx, images, strokes, texts, arcs, lines };
+  }
+  const round = (more: Record<string, unknown> = {}): Entity => {
+    const e = roundEnt();
+    Object.assign(e.data as object, { ticksLeft: 2000, swapIn: 0, swapped: null, warps: [], ...more });
+    return e;
+  };
+  const player = (id: string, x: number, y: number, d: Record<string, unknown> = {}) => ent(id, "player", { bombs: 1, warp: 0, warpCd: 0, ...d }, x, y);
+  const token = () => ent(SWAP_ID, "pickup", { type: SWAP_PICKUP, cx: REACTOR_CX, cy: REACTOR_CY }, X, Y);
+  const as = (time: number, me = "") => Object.assign(mockFx(time), { me });
+  const played = (fx: any) => fx.sfx.play.mock.calls.map(([s]: any[]) => s);
+
+  /** The coin and its arrows on the floor, one frame after the entity was drawn. */
+  const coin = (ents: Ents, time: number, me = "") => {
+    onSnapshot(null, ents, as(time, me));
+    drawEntity(recCtx().ctx, ents[SWAP_ID], as(time, me));
+    const c = recCtx();
+    drawBackground(c.ctx, as(time + 0.01, me));
+    return c.images.filter((m) => m.w === BOX);
+  };
+
+  it("lies under the players, on top of a speed pickup on its cell, and is gone with its entity", () => {
+    const speed = ent("s", "pickup", { type: SPEED_PICKUP }, X, Y);
+    const ents: Ents = { round: round(), [SWAP_ID]: token(), s: speed };
+    expect(coin(ents, now)).toHaveLength(2);
+    const late = recCtx();
+    drawEntity(late.ctx, ents[SWAP_ID], as(now + 0.02));
+    drawEntity(late.ctx, speed, as(now + 0.02));
+    expect(late.images).toEqual([]); // neither in the order of the entities
+    expect(late.strokes).toEqual([]);
+    const floor = recCtx();
+    drawBackground(floor.ctx, as(now + 0.03));
+    expect(floor.strokes).toContain("#a8f4ff"); // the speed pickup's ring
+    expect(floor.images.slice(-2).map((m) => m.w)).toEqual([BOX, BOX]);
+    const gone = recCtx();
+    drawBackground(gone.ctx, as(now + 0.05));
+    expect(gone.images.filter((m) => m.w === BOX)).toEqual([]);
+  });
+
+  it("is dim and still without a leader to trade with, and for the leader; bright for everybody else", () => {
+    const look = (lead: Record<string, unknown> | null, me: string, k: number, rd: Record<string, unknown> = {}) => {
+      const [disc, arrows] = coin({ round: round(rd), [SWAP_ID]: token(), a: player("a", 100, 100, lead ?? {}), b: player("b", 200, 100) }, now + k, me);
+      return { alpha: disc.alpha, moves: arrows.turned };
+    };
+    const awake = { alpha: 1, moves: true }, asleep = { alpha: 0.4, moves: false };
+    expect(look({ lead: true }, "b", 1)).toEqual(awake);
+    expect(look({ lead: true }, "", 2)).toEqual(awake);
+    expect(look({ lead: true }, "a", 3)).toEqual(asleep);
+    expect(look(null, "b", 4)).toEqual(asleep);
+    expect(look({ lead: true, dead: true }, "b", 5)).toEqual(asleep);
+    expect(look({ lead: true, warp: 3 }, "b", 6)).toEqual(asleep);
+    expect(look({ lead: true }, "b", 7, { phase: "results" })).toEqual(asleep);
+  });
+
+  it("pops in with sparks and a sound, and the reactor it replaces goes without an explosion", () => {
+    const fx = as(now);
+    const reactor = ent(REACTOR_ID, "bomb", { type: REACTOR_BOMB, range: 3, grow: 90 }, X, Y);
+    onSnapshot({ round: round({ swapIn: 1 }), [REACTOR_ID]: reactor }, { round: round(), [SWAP_ID]: token() }, fx);
+    expect(played(fx)).toEqual(["powerup"]);
+    drawEntity(recCtx().ctx, token(), fx);
+    const sparks = fx.particles.emit.mock.calls.length;
+    expect(sparks).toBeGreaterThan(0);
+    drawEntity(recCtx().ctx, token(), fx);
+    expect(fx.particles.emit.mock.calls.length).toBe(sparks);
+  });
+
+  /** a takes the token, b leads and stood at `from`. */
+  function swap(time: number, me = "", from = FAR) {
+    const prev: Ents = { round: round(), [SWAP_ID]: token(), a: player("a", X - 5, Y), b: player("b", from.x, from.y, { lead: true }), c: player("c", 300, 60) };
+    const next: Ents = { round: round({ swapped: { by: "a", leader: "b", ...from } }), a: player("a", from.x, from.y, { protect: 15 }), b: player("b", X, Y, { lead: true }), c: prev.c };
+    onSnapshot(null, prev, as(time - 1, me));
+    const fx = as(time, me);
+    fx.camera.shake = vi.fn();
+    onSnapshot(prev, next, fx);
+    return { prev, next, fx };
+  }
+  const overlay = (time: number, me = "") => { const c = recCtx(); drawOverlay(c.ctx, as(time, me)); return c; };
+  const linked = (time: number) => overlay(time).strokes.includes(MAGENTA);
+
+  it("links the two places once per swap, from the first frame that shows a player there, for about 0.7 s", () => {
+    const { next } = swap(now);
+    expect(linked(now + 0.05)).toBe(false); // the players on screen have not traded places yet
+    const fx = as(now + 0.1);
+    drawEntity(recCtx().ctx, next.a, fx);
+    const sparks = fx.particles.emit.mock.calls.map(([o]: any[]) => o.color);
+    for (const id of ["a", "b"]) expect(sparks).toContain(playerColor(id));
+    drawEntity(recCtx().ctx, next.b, fx);
+    expect(fx.particles.emit.mock.calls.length).toBe(sparks.length);
+    expect(linked(now + 0.15)).toBe(true);
+    onSnapshot(next, { ...next }, as(now + 0.2));
+    expect(linked(now + 0.6)).toBe(true);
+    expect(linked(now + 0.85)).toBe(false);
+    onSnapshot(next, { ...next }, as(now + 0.9));
+    expect(linked(now + 1.4)).toBe(false);
+  });
+
+  it("starts the link anyway when neither player is on screen, and drops it in a new round or when one leaves", () => {
+    swap(now);
+    expect(linked(now + 0.5)).toBe(true);
+    const left = swap(now + 10).next;
+    expect(linked(now + 10.5)).toBe(true);
+    const { b: _b, ...rest } = left;
+    onSnapshot(left, rest, as(now + 10.55));
+    expect(linked(now + 10.6)).toBe(false);
+    const over = swap(now + 20).next;
+    expect(linked(now + 20.5)).toBe(true);
+    onSnapshot(over, { ...over, round: round({ round: 2 }) }, as(now + 20.55));
+    expect(linked(now + 20.6)).toBe(false);
+  });
+
+  it("puts both where they landed at once, without sliding, a trail or footprints between the two places", () => {
+    const from = { x: X - 3 * C, y: Y }; // near enough for the renderer to slide them
+    for (let k = 0; k < 4; k++) drawEntity(recCtx().ctx, player("a", X - 35 + 10 * k, Y), as(now - 0.45 + 0.11 * k));
+    const { prev, next } = swap(now, "", from);
+    const c = recCtx();
+    drawEntity(c.ctx, { ...next.a, x: X - C }, as(now + 0.1)); // a third of the way
+    for (const at of c.arcs) expect(Math.abs(at.x - from.x)).toBeLessThan(C);
+    expect(c.lines.filter((p) => Math.abs(p.x - from.x) > C)).toEqual([]);
+    expect(nameStyle({ ...next.a, x: X - C }, "ann", as(now + 0.1))!.alpha).toBe(0);
+    expect(nameStyle(next.a, "ann", as(now + 0.12))!.alpha).toBeGreaterThan(0);
+    // Walking for a recharge: a tile that pays in the tick of the swap leaves no print.
+    const walk = { bombs: 0, extraIn: 40, steps: 1 };
+    const feet = (time: number) => {
+      const r = recCtx();
+      let n = 0;
+      drawBackground(new Proxy(r.ctx, { get: (o, k) => (k === "ellipse" ? () => { n++; } : o[k]), set: (o, k, v) => { o[k] = v; return true; } }), as(time));
+      return n;
+    };
+    const before = { ...prev, a: player("a", X - 5, Y, { ...walk, walked: 15 }) };
+    onSnapshot(null, before, as(now + 5));
+    onSnapshot(before, { ...next, a: player("a", from.x, from.y, { ...walk, walked: 25 }) }, as(now + 5.1));
+    expect(feet(now + 5.3)).toBe(0);
+  });
+
+  it("whooshes for everyone, loudest for the two, whose screens alone shake, with one short text and no pickup text", () => {
+    const seen = ["a", "b", "c", ""].map((me, k) => {
+      const { fx } = swap(now + 10 * k, me);
+      const whooshes = fx.sfx.play.mock.calls.filter(([s]: any[]) => s === "whoosh");
+      return { whooshes: whooshes.length, volume: whooshes[0][1].volume, other: played(fx).length - whooshes.length, shakes: fx.camera.shake.mock.calls.length, texts: overlay(now + 10 * k + 0.1, me).texts.filter((s) => /SWAP|BLAST|SPEED/.test(s)) };
+    });
+    expect(seen.map((s) => [s.whooshes, s.other, s.shakes])).toEqual([[1, 0, 1], [1, 0, 1], [1, 0, 0], [1, 0, 0]]);
+    expect(Math.max(seen[2].volume, seen[3].volume)).toBeLessThan(seen[0].volume);
+    for (const s of seen) expect(s.texts).toEqual(["SWAPPED!"]);
+    const { next } = swap(now + 50);
+    const fx = as(now + 60);
+    onSnapshot(next, { ...next }, fx); // still in the round's data
+    onSnapshot(null, next, fx); // who joins later
+    expect(played(fx)).toEqual([]);
+  });
+
+  it("copes with snapshots that know nothing of a swap", () => {
+    const old = (more: Record<string, unknown> = {}): Ents => ({ round: Object.assign(roundEnt()), a: ent("a", "player", more, 100, 100), [SWAP_ID]: token() });
+    const fx = as(now, "a");
+    expect(() => {
+      onSnapshot(null, old(), fx);
+      onSnapshot(old(), old({ lead: true }), fx);
+      drawBackground(recCtx().ctx, fx);
+      for (const e of Object.values(old())) drawEntity(recCtx().ctx, e, fx);
+      drawBackground(recCtx().ctx, fx);
+      drawOverlay(recCtx().ctx, fx);
+    }).not.toThrow();
+    expect(played(fx)).toEqual([]);
   });
 });

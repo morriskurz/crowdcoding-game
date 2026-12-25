@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, leavePlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
-  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, SHOVE_TICKS, SPILL_BOMB, TRIGGER_COST_TICKS, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, warpTwin, blastGrowthAt,
+  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, SHOVE_TICKS, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, warpTwin, blastGrowthAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -59,6 +59,11 @@ function noSink(w: World): void {
 /** Holds back the craters, for long tests about something else. */
 function noCraters(w: World): void {
   rd(w).craterIn = 1e9;
+}
+
+/** No swap token this round, for long tests about the reactor. */
+function noSwap(w: World): void {
+  rd(w).swapIn = 0;
 }
 
 function put(w: World, id: string, cx: number, cy: number): void {
@@ -1480,9 +1485,12 @@ describe("bots walk their recharge shorter", () => {
         const was = new Map(free.map((id) => [id, idx(cellOf(pl(w, id).x), cellOf(pl(w, id).y))]));
         const inputs = Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)]));
         const shoves = new Map(free.map((id) => [id, pl(w, id).data.shoved]));
+        const swap = rd(w).swapped;
         tick(w, inputs);
+        const traded = rd(w).swapped !== swap ? [rd(w).swapped!.by, rd(w).swapped!.leader] : [];
         for (const id of free) {
           const p = pl(w, id);
+          if (traded.includes(id)) continue; // the swap token put them there, they did not walk
           if (p.data.dead || p.data.shoved > shoves.get(id)!) continue; // knocked out or pushed, not walked
           could++;
           if (p.vx || p.vy) moved++;
@@ -5252,6 +5260,7 @@ describe("reactor", () => {
   it("never goes off by itself; its range grows every 180 ticks up to 6, however late in the round", () => {
     const w = arena({});
     noCraters(w);
+    noSwap(w); // the token would take its place
     const { fuse, fuseMax } = reactor(w)!.data;
     for (let t = 1; t < config.roundSeconds * config.tickHz; t++) {
       tick(w);
@@ -5377,6 +5386,289 @@ describe("reactor", () => {
   });
 });
 
+describe("swap token", () => {
+  const CX = REACTOR_CX, CY = REACTOR_CY;
+  const token = (w: World) => get<PickupData>(w, SWAP_ID);
+  const at = (w: World, id: string) => [pl(w, id).x, pl(w, id).y];
+  const cell = (cx: number, cy: number) => [centre(cx), centre(cy)];
+  const quiet = (w: World) => { noSink(w); noCraters(w); rd(w).speedIn = 1e9; };
+  const lead = (w: World, id: string) => { pl(w, id).data.ko = 3; pl(w, id).data.lead = true; };
+  const lay = (w: World, cx: number, cy: number, data: Partial<BombData> = {}) =>
+    spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner: "x", rootOwner: "x", fuse: 45, fuseMax: 45, range: 2, type: "normal", cx, cy, ...data } });
+
+  /** The token lies there, nobody has taken it. */
+  function ready(players: Record<string, [number, number]>, leader = ""): World {
+    const w = arena(players);
+    quiet(w);
+    rd(w).swapIn = 1;
+    tick(w);
+    expect(token(w)).toBeDefined();
+    if (leader) lead(w, leader);
+    return w;
+  }
+
+  it("appears on the centre cell exactly 30 s into the round, once per round, and never from a brick", () => {
+    const w = createWorld(2); // nobody there to take it
+    rules.init!(w);
+    quiet(w);
+    expect(config.swapTokenTicks).toBe(450);
+    for (let round = 1; round <= 2; round++) {
+      expect([rd(w).round, rd(w).swapIn, rd(w).swapped, token(w)]).toEqual([round, 450, null, undefined]);
+      tick(w, {}, 449);
+      expect([rd(w).swapIn, token(w)]).toEqual([1, undefined]);
+      tick(w);
+      expect(rd(w).swapIn).toBe(0);
+      expect(token(w)).toMatchObject({ kind: "pickup", x: centre(CX), y: centre(CY), data: { type: SWAP_PICKUP, cx: CX, cy: CY } });
+      expect(token(w)!.data.ttl).toBeUndefined();
+      tick(w, {}, 1000);
+      expect(token(w)).toBeDefined(); // it does not expire
+      delete w.entities[SWAP_ID];
+      rd(w).swapped = { by: "x", leader: "y", x: 0, y: 0 };
+      while (rd(w).phase === "play") { tick(w); expect(token(w)).toBeUndefined(); }
+      expect(rd(w).swapIn).toBe(0);
+      tick(w, {}, config.resultsSeconds * config.tickHz);
+      quiet(w);
+    }
+    expect(PICKUP_TYPES.some((t) => t.name === SWAP_PICKUP)).toBe(false);
+  });
+
+  it("one left lying is gone with the round", () => {
+    const w = ready({ a: [1, 1] });
+    rd(w).ticksLeft = 1;
+    tick(w, {}, 1 + config.resultsSeconds * config.tickHz);
+    expect([rd(w).round, token(w), rd(w).swapIn]).toEqual([2, undefined, 450]);
+  });
+
+  it("the reactor gives way without a blast, stays away while it lies there, and returns 375 ticks after it was taken", () => {
+    const w = arena({ a: [1, 1], b: [13, 11] });
+    quiet(w);
+    rd(w).swapIn = 2;
+    tick(w);
+    expect(reactor(w)).toBeDefined();
+    tick(w);
+    expect([reactor(w), rd(w).reactorIn, blasts(w)]).toEqual([undefined, 0, []]);
+    for (let t = 0; t < 500; t++) { tick(w); expect([reactor(w), rd(w).reactorIn]).toEqual([undefined, 0]); }
+    lead(w, "b");
+    put(w, "a", CX, CY);
+    tick(w);
+    expect([token(w), rd(w).reactorIn]).toEqual([undefined, 375]);
+    put(w, "b", 13, 11); // off the centre
+    tick(w, {}, 374);
+    expect(reactor(w)).toBeUndefined();
+    tick(w);
+    expect(reactor(w)!.data).toMatchObject({ range: config.reactorRange, cx: CX, cy: CY });
+  });
+
+  it("a reactor on its way does not come once the token is due", () => {
+    const w = arena({});
+    quiet(w);
+    delete w.entities[REACTOR_ID];
+    Object.assign(rd(w), { reactorIn: 5, swapIn: 3 });
+    for (let t = 0; t < 20; t++) { tick(w); expect(reactor(w)).toBeUndefined(); }
+    expect([rd(w).reactorIn, token(w) !== undefined]).toEqual([0, true]);
+  });
+
+  it("waits for any other bomb on the cell to be gone, and no reactor takes its place meanwhile", () => {
+    const w = arena({ a: [1, 1] });
+    quiet(w);
+    delete w.entities[REACTOR_ID];
+    lay(w, CX, CY, { fuse: 20 });
+    rd(w).swapIn = 3;
+    for (let t = 1; t <= 20; t++) {
+      tick(w);
+      expect({ t, token: token(w), reactor: reactor(w), swapIn: rd(w).swapIn }).toEqual({ t, token: undefined, reactor: undefined, swapIn: Math.max(1, 3 - t) });
+    }
+    expect(bombs(w)).toEqual([]);
+    tick(w); // the blast still burns there: it does not mind
+    expect([token(w) !== undefined, rd(w).swapIn, reactor(w)]).toEqual([true, 0, undefined]);
+    tick(w, {}, 20);
+    expect(token(w)).toBeDefined();
+  });
+
+  it("whoever steps on its cell trades places with the leader, to the pixel, and nothing else changes hands", () => {
+    const w = ready({ a: [CX - 1, CY], b: [11, 9] }, "b");
+    const a = pl(w, "a"), b = pl(w, "b");
+    b.x += 7;
+    b.data.pend = 2;
+    b.data.pendIn = 50;
+    a.data.score = 1;
+    a.data.shoved = b.data.shoved = 9;
+    tick(w, { a: right }, 3);
+    expect([token(w) !== undefined, rd(w).swapped]).toEqual([true, null]); // not on the cell yet
+    tick(w, { a: right });
+    expect(at(w, "a")).toEqual([centre(11) + 7, centre(9)]);
+    expect(at(w, "b")).toEqual([centre(CX - 1) + 4 * config.moveSpeed, centre(CY)]);
+    expect([token(w), rd(w).swapped]).toEqual([undefined, { by: "a", leader: "b", x: centre(11) + 7, y: centre(9) }]);
+    for (const p of [a, b]) expect([p.vx, p.vy, p.data.charge, p.data.seal, p.data.shoved, p.data.onWarp]).toEqual([0, 0, 0, 0, 0, false]);
+    expect([a.data.protect, b.data.protect]).toEqual([config.swapImmunityTicks, 0]);
+    expect([a.data.ko, a.data.score, a.data.lead, a.data.pend]).toEqual([0, 1, false, 0]);
+    expect([b.data.ko, b.data.lead, b.data.pend, b.data.pendIn]).toEqual([3, true, 2, 46]);
+    tick(w, {}, 50);
+    expect(rd(w).swapped).toEqual({ by: "a", leader: "b", x: centre(11) + 7, y: centre(9) }); // the client can still tell
+  });
+
+  it("a charge ends with the swap, and the leader's bomb stays where it lies", () => {
+    const w = ready({ a: [1, 1], b: [11, 9] }, "b");
+    tick(w, { b: bomb }, 5);
+    expect(pl(w, "b").data.charge).toBe(5);
+    put(w, "a", CX, CY);
+    tick(w, { b: bomb });
+    expect(at(w, "b")).toEqual(cell(CX, CY));
+    expect([pl(w, "b").data.charge, bombs(w).map((b) => [b.data.owner, b.data.cx, b.data.cy, b.data.type])]).toEqual([0, [["b", 11, 9, "normal"]]]);
+    tick(w, { a: right }, 8);
+    expect(at(w, "a")).toEqual(cell(12, 9)); // walks off it
+  });
+
+  it("the taker is safe from blasts for exactly 1 s, the leader not at all", () => {
+    expect(config.swapImmunityTicks).toBe(config.tickHz);
+    const burn = (w: World, cx: number, cy: number) =>
+      spawn<BlastData>(w, { kind: "blast", x: centre(cx), y: centre(cy), r: 1, data: { owner: "", ticksLeft: 99, cx, cy, up: 0, down: 0, left: 0, right: 0 } });
+    const w = ready({ a: [1, 1], b: [11, 9] }, "b");
+    put(w, "a", CX, CY);
+    burn(w, 11, 9);
+    pl(w, "b").data.protect = 1; // runs out in this tick: only the swap saves b from the fire
+    tick(w);
+    for (let t = 1; t < 15; t++) {
+      expect({ t, at: at(w, "a"), dead: pl(w, "a").data.dead }).toEqual({ t, at: cell(11, 9), dead: false });
+      tick(w);
+    }
+    expect([pl(w, "a").data.dead, pl(w, "b").data.dead]).toEqual([false, false]);
+    tick(w);
+    expect(pl(w, "a").data.dead).toBe(true);
+
+    const v = ready({ a: [1, 1], b: [11, 9] }, "b");
+    burn(v, CX, CY);
+    put(v, "a", CX, CY);
+    tick(v);
+    expect([pl(v, "a").data.dead, pl(v, "b").data.dead]).toEqual([false, true]); // the leader lands in the fire a stood in
+  });
+
+  it("longer protection the taker already has is kept", () => {
+    const w = ready({ a: [1, 1], b: [11, 9] }, "b");
+    put(w, "a", CX, CY);
+    pl(w, "a").data.protect = 25;
+    tick(w);
+    expect([rd(w).swapped?.by, pl(w, "a").data.protect]).toEqual(["a", 24]);
+  });
+
+  it("stays for the leader, without a leader, for a ghost leader, one in transit, and for ghosts and players in transit; taken as soon as it can be", () => {
+    const cases: Record<string, { on: string; set: (w: World) => void }> = {
+      "the leader": { on: "b", set: () => {} },
+      "no leader": { on: "a", set: (w) => { pl(w, "b").data.ko = 0; pl(w, "b").data.lead = false; } },
+      "leader is a ghost": { on: "a", set: (w) => { Object.assign(pl(w, "b").data, { dead: true, respawn: 99 }); } },
+      "leader in transit": { on: "a", set: (w) => { pl(w, "b").data.warp = 9; } },
+      "a ghost": { on: "a", set: (w) => { Object.assign(pl(w, "a").data, { dead: true, respawn: 99 }); } },
+      "in transit": { on: "a", set: (w) => { pl(w, "a").data.warp = 9; } },
+    };
+    for (const [name, { on, set }] of Object.entries(cases)) {
+      const w = ready({ a: [1, 1], b: [11, 9] }, "b");
+      put(w, on, CX, CY);
+      set(w);
+      const was = [at(w, "a"), at(w, "b")];
+      tick(w, {}, 5);
+      expect({ name, token: token(w) !== undefined, swapped: rd(w).swapped, at: [at(w, "a"), at(w, "b")] }).toEqual({ name, token: true, swapped: null, at: was });
+      put(w, "b", 11, 9);
+      put(w, "a", CX, CY);
+      for (const id of ["a", "b"]) Object.assign(pl(w, id).data, { dead: false, warp: 0, respawn: 0 });
+      lead(w, "b");
+      tick(w);
+      expect({ name, by: rd(w).swapped?.by, at: at(w, "a") }).toEqual({ name, by: "a", at: cell(11, 9) });
+    }
+  });
+
+  it("of several on the cell the nearest to its middle takes it, then the first to have joined", () => {
+    const by = (offs: number[]): string => {
+      const w = ready({ a: [1, 1], b: [1, 3], c: [1, 5], l: [11, 9] }, "l");
+      ["a", "b", "c"].forEach((id, i) => { put(w, id, CX, CY); pl(w, id).x += offs[i]; });
+      tick(w);
+      return rd(w).swapped!.by;
+    };
+    expect([by([9, -3, 5]), by([9, 5, -5]), by([0, 0, 0])]).toEqual(["b", "b", "a"]);
+  });
+
+  it("put on a warp tile the taker is not whisked away before stepping off it", () => {
+    const w = ready({ a: [1, 1], b: [3, 7] }, "b");
+    rd(w).warps = [idx(3, 7), idx(11, 5)];
+    pl(w, "b").data.onWarp = true;
+    put(w, "a", CX, CY);
+    tick(w);
+    expect([pl(w, "a").data.onWarp, pl(w, "b").data.onWarp]).toEqual([true, false]);
+    tick(w, {}, 5);
+    expect([at(w, "a"), pl(w, "a").data.warp]).toEqual([cell(3, 7), 0]);
+  });
+
+  it("put in the leader's crater the taker starts the sealing anew", () => {
+    const w = ready({ a: [1, 1], b: [11, 9] }, "b");
+    setTile(w, 11, 9, CRATER);
+    tick(w, {}, 10);
+    expect(pl(w, "b").data.seal).toBe(10);
+    put(w, "a", CX, CY);
+    tick(w);
+    expect([pl(w, "a").data.seal, pl(w, "b").data.seal]).toEqual([1, 0]);
+
+    const v = ready({ a: [CX - 1, CY], b: [CX - 1, CY] }, "b"); // both in one crater: a steps out of it and is put back in the same tick
+    setTile(v, CX - 1, CY, CRATER);
+    pl(v, "a").x += 19;
+    tick(v, {}, 10);
+    tick(v, { a: right });
+    expect([rd(v).swapped?.by, pl(v, "a").data.seal, pl(v, "b").data.seal]).toEqual(["a", 1, 0]);
+  });
+
+  it("nobody spawns on its cell and no speed pickup lands there while it lies there", () => {
+    /** Only the plaza is floor: three cells, the token on the middle one. */
+    const narrow = (w: World) => { rd(w).tiles = openTiles().replace(/\./g, "#"); for (const x of [CX - 1, CX, CX + 1]) setTile(w, x, CY, "."); };
+    const w = ready({});
+    narrow(w);
+    const cells = new Set<number>();
+    for (let k = 0; k < 60; k++) cells.add(freeCell(w, rd(w))[0]);
+    expect([...cells].sort()).toEqual([CX - 1, CX + 1]);
+    for (let k = 0; k < 3; k++) { rd(w).speedIn = 1; tick(w); }
+    const speeds = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP);
+    expect(speeds.map((k) => k.data.cx).sort()).toEqual([CX - 1, CX + 1]);
+    delete w.entities[SWAP_ID];
+    for (let k = 0; k < 60; k++) cells.add(freeCell(w, rd(w))[0]);
+    expect(cells.size).toBe(3); // the cell itself is a fine one
+  });
+
+  it("swapPartner is the leader while they are on the field, from any list of entities", () => {
+    const w = ready({ a: [1, 1], b: [11, 9] });
+    const partner = () => swapPartner(Object.values(w.entities))?.id;
+    expect(partner()).toBeUndefined();
+    lead(w, "b");
+    expect(partner()).toBe("b");
+    pl(w, "b").data.warp = 1;
+    expect(partner()).toBeUndefined();
+    Object.assign(pl(w, "b").data, { warp: 0, dead: true });
+    expect(partner()).toBeUndefined();
+  });
+
+  describe("bots", () => {
+    const run = (w: World, n: number, each: () => boolean | void) => {
+      for (let t = 0; t < n; t++) { tick(w, { bot: rules.bot!(w, "bot", 1) }); if (each()) return; }
+    };
+
+    it("walk to it past a brick they could bomb, and swap", () => {
+      const w = ready({ bot: [CX - 4, CY - 1], b: [13, 11] }, "b");
+      setTile(w, CX - 4, CY - 2, "b");
+      run(w, 5 * 8 + 4, () => rd(w).swapped !== null);
+      expect(rd(w).swapped).toMatchObject({ by: "bot", leader: "b" });
+      expect([at(w, "bot"), bombs(w)]).toEqual([cell(13, 11), []]);
+    });
+
+    it("leave it alone when they lead themselves or there is nobody to trade places with", () => {
+      const first = (leader: string): Input => {
+        const w = ready({ bot: [CX - 1, CY], b: [13, 11] }, leader);
+        setTile(w, CX - 1, CY - 1, "b"); // a brick to bomb from where it stands
+        w.tick = 700;
+        return rules.bot!(w, "bot", 0);
+      };
+      expect(first("b")).toEqual(right);
+      expect(first("bot")).toEqual(bomb);
+      expect(first("")).toEqual(bomb);
+    });
+  });
+});
+
 describe("bots and determinism", () => {
   function botRun(seed: number, ticks: number, each: (w: World) => void = () => {}): World {
     const w = createWorld(seed);
@@ -5393,6 +5685,9 @@ describe("bots and determinism", () => {
 
   it("same seed and inputs give the same world", () => {
     expect(JSON.stringify(botRun(9, 600))).toBe(JSON.stringify(botRun(9, 600)));
+    const swapped = botRun(1, 1200); // the swap token included
+    expect(rd(swapped).swapped).not.toBeNull();
+    expect(JSON.stringify(botRun(1, 1200))).toBe(JSON.stringify(swapped));
   });
 
   it("over a whole bot round nothing exists but players, bombs, blasts, pickups and the round", () => {
@@ -5427,7 +5722,7 @@ describe("bots and determinism", () => {
   it("at most one leader at any tick, always with the most knockouts", () => {
     let led = 0;
     const holders = new Set<string>();
-    botRun(14, 1500, (w) => {
+    botRun(3, 1500, (w) => {
       const all = bodies<PlayerData>(w, "player");
       const max = Math.max(...all.map((p) => p.data.ko));
       const leaders = all.filter((p) => p.data.lead);

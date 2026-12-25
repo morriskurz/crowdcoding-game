@@ -90,7 +90,14 @@
 // Reactor: a neutral bomb on the centre cell, with open floor left and right of it. It has no running fuse; its range
 // grows by a cell every 12 s (2 up to 6). A blast sets it off as part of the chain reaction, so its
 // knockouts and shockwaves belong to the player who started that. A revenge bomb does not. A new one appears 25 s later.
+// While the swap token is due or lies on its cell there is none; the next one comes 25 s after the token was taken.
 // Bots set it off on rivals standing in its cross, and only when they can get out of that cross first.
+//
+// Swap token: once per round, 30 s in, it appears on the centre cell; a standing reactor gives way without a blast, any
+// other bomb there is waited for. The first player on the cell trades places with the leader and is safe from blasts for 1 s;
+// the leader gets no protection. It stays until then: the leader cannot take it, and nobody can while there is no leader or
+// the leader is a ghost or in transit. Only the places change: bombs, recharge, pots, chain, lead and points stay with
+// their owners. Blasts do not touch it, and nobody spawns on it. Bots fetch it like a speed pickup while they could use it.
 //
 // The arena lives in the round entity as a tile string (cols x rows, row-major):
 // '#' wall / pillar, '.' floor, '~' water, 'o' crater, 'P' sealed crater, any other char a block from BLOCK_TYPES.
@@ -176,6 +183,11 @@ export const SPEED_PICKUP = "speed";
 /** Dropped by bricks with its own chance (shieldChance). Not in PICKUP_TYPES: it expires, and a carrier leaves it lying. */
 export const SHIELD_PICKUP = "shield";
 
+/** Appears once per round on the centre cell. Not in PICKUP_TYPES: bricks never drop it, and only tickSwap takes it. */
+export const SWAP_PICKUP = "swap";
+/** Entity id of the swap token: there is only one per round. */
+export const SWAP_ID = "swap";
+
 export const BOMB_TYPES: BombType[] = [{ name: "normal", weight: 1, fuse: config.fuseTicks, rangeBonus: 0 }];
 
 /** A normal bomb its owner charged. Not in BOMB_TYPES: it is always dropped as a normal one first. */
@@ -241,7 +253,9 @@ export interface RoundData {
   sinkIn: number; // ticks until the next ring sinks: from SINK_START at the start of a round, then sinkStepTicks per ring (0 once sinkMaxRings have sunk)
   level: number; // steps of longer blasts so far: normal bombs reach level * blastGrowCells further (0 = none yet, or outside play)
   nextIn: number; // ticks until the next step (0 = none left this round, or outside play)
-  reactorIn: number; // ticks until a new reactor appears (0 while one stands, or outside play)
+  reactorIn: number; // ticks until a new reactor appears (0 while one stands or the swap token lies there, or outside play)
+  swapIn: number; // ticks until the swap token appears, held at 1 while a bomb lies on its cell (0 = it has appeared this round, or outside play)
+  swapped: { by: string; leader: string; x: number; y: number } | null; // this round's swap: who took the token, the leader, and the spot in px where the leader stood and the taker landed; the leader landed on the centre cell (null = none yet)
   craterIn: number; // ticks until the next crater opens (0 = none left this round, or outside play)
   crater: number; // cell index of the tile about to fall in, marked for the last craterWarnTicks (-1 = none)
   pillars: Array<{ i: number; left: number }>; // sealed craters: cell index and ticks until each is an open crater again
@@ -488,8 +502,25 @@ function spawnReactor(w: World): void {
   });
 }
 
-/** Grows the standing reactor, or counts down to a new one; a bomb on the centre cell holds it back at 1. */
+/** Counts down to the swap token and puts it on the centre cell in place of the reactor; any other bomb there holds it back. True while it is due or lies there: no reactor appears. */
+function tickSwapToken(w: World, r: RoundData): boolean {
+  if (r.swapIn > 1) {
+    r.swapIn--;
+    return false;
+  }
+  if (r.swapIn !== 1) return get(w, SWAP_ID)?.kind === "pickup";
+  const b = bombMap(w).get(idx(REACTOR_CX, REACTOR_CY));
+  if (b && b.data.type !== REACTOR_BOMB) return true;
+  if (b) despawn(w, b.id);
+  r.swapIn = 0;
+  r.reactorIn = 0;
+  spawn<PickupData>(w, { id: SWAP_ID, kind: "pickup", x: centre(REACTOR_CX), y: centre(REACTOR_CY), r: C * 0.3, data: { type: SWAP_PICKUP, cx: REACTOR_CX, cy: REACTOR_CY } });
+  return true;
+}
+
+/** Grows the standing reactor, or counts down to a new one; a bomb on the centre cell holds it back at 1, the swap token keeps it away. */
 function tickReactor(w: World, r: RoundData): void {
+  if (tickSwapToken(w, r)) return;
   const b = get<BombData>(w, REACTOR_ID)?.data;
   if (b) {
     if (!b.grow || --b.grow > 0) return;
@@ -515,7 +546,7 @@ function round(w: World): Entity<RoundData> {
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: SINK_START, ...blastGrowthAt(0), reactorIn: 0, craterIn: nextCrater(0, CRATER_START), crater: -1, pillars: [], warps: [] },
+      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: SINK_START, ...blastGrowthAt(0), reactorIn: 0, craterIn: nextCrater(0, CRATER_START), crater: -1, pillars: [], warps: [], swapIn: config.swapTokenTicks, swapped: null },
     });
     startWarps(w, r.data);
     spawnReactor(w);
@@ -524,12 +555,13 @@ function round(w: World): Entity<RoundData> {
 }
 
 /**
- * Floor cells without a block, bomb or warp tile that are not about to fall in. ok: any of them; good: also safe from blasts, with room to move;
+ * Floor cells without a block, bomb, warp tile or the swap token that are not about to fall in. ok: any of them; good: also safe from blasts, with room to move;
  * best: also nobody there.
  */
 function freeCells(w: World, r: RoundData): { best: number[]; good: number[]; ok: number[] } {
   const bombs = bombMap(w);
   const danger = dangerCells(w, r);
+  const token = get<PickupData>(w, SWAP_ID)?.kind === "pickup" ? idx(REACTOR_CX, REACTOR_CY) : -1; // open to walk on, but no place to be put on
   const floor = (x: number, y: number) => landable(r, x, y) && !bombs.has(idx(x, y)) && idx(x, y) !== r.crater;
   const taken = new Set<number>();
   for (const p of bodies<PlayerData>(w, "player")) if (!p.data.dead) taken.add(idx(cellOf(p.x), cellOf(p.y)));
@@ -540,6 +572,7 @@ function freeCells(w: World, r: RoundData): { best: number[]; good: number[]; ok
     for (let cx = 1; cx < COLS - 1; cx++) {
       if (!floor(cx, cy)) continue;
       const i = idx(cx, cy);
+      if (i === token) continue;
       ok.push(i);
       if (danger.has(i)) continue;
       let open = 0;
@@ -635,6 +668,8 @@ function startRound(w: World, r: Entity<RoundData>): void {
   r.data.crater = -1;
   r.data.pillars = [];
   r.data.reactorIn = 0;
+  r.data.swapIn = config.swapTokenTicks;
+  r.data.swapped = null;
   spawnReactor(w);
   r.data.round++;
   for (const p of bodies<PlayerData>(w, "player")) {
@@ -681,6 +716,7 @@ function endRound(w: World, r: Entity<RoundData>): void {
   r.data.craterIn = 0;
   r.data.crater = -1;
   r.data.reactorIn = 0; // cleared with the bombs; the next one comes with the new round
+  r.data.swapIn = 0;
   for (const p of bodies<PlayerData>(w, "player")) { p.vx = 0; p.vy = 0; p.data.shoved = 0; p.data.charge = 0; p.data.seal = 0; clearWarp(p.data); }
 }
 
@@ -1264,6 +1300,51 @@ function moveWarps(w: World, r: RoundData): void {
     p.x = centre(i % COLS);
     p.y = centre(Math.floor(i / COLS));
   }
+}
+
+// --- swap token ------------------------------------------------------------------------------------------
+
+/** The leader, if somebody else could trade places with them now: on the field, no ghost and not in transit. Takes any list of entities, for the client too. */
+export function swapPartner(players: readonly Entity<object>[]): Entity<PlayerData> | undefined {
+  return (players as readonly Entity<PlayerData>[]).find((p) => p.kind === "player" && p.data.lead && !p.data.dead && p.data.warp === 0);
+}
+
+/**
+ * The player on the swap token's cell, the nearest to its middle, trades places with the leader. Call it after the moves
+ * and before the blasts burn anybody: the taker's protection starts with this tick's.
+ */
+function tickSwap(w: World, r: RoundData): void {
+  const token = get<PickupData>(w, SWAP_ID);
+  if (token?.kind !== "pickup") return;
+  const players = bodies<PlayerData>(w, "player");
+  const leader = swapPartner(players);
+  if (!leader) return;
+  const cell = idx(token.data.cx, token.data.cy);
+  let by: Entity<PlayerData> | undefined;
+  let nearest = Infinity;
+  for (const p of players) {
+    if (p === leader || p.data.dead || p.data.warp > 0 || cellUnder(p) !== cell) continue;
+    const d = Math.hypot(p.x - token.x, p.y - token.y);
+    if (d < nearest) { nearest = d; by = p; }
+  }
+  if (!by) return;
+  const { x, y } = leader;
+  leader.x = by.x;
+  leader.y = by.y;
+  by.x = x;
+  by.y = y;
+  for (const p of [by, leader]) {
+    p.vx = 0;
+    p.vy = 0;
+    p.data.charge = 0;
+    p.data.seal = 0;
+    p.data.shoved = 0;
+    p.data.onWarp = warpUnder(r, p) >= 0; // put on a warp tile: they have to step off it first
+  }
+  by.data.protect = Math.max(by.data.protect, config.swapImmunityTicks);
+  r.swapped = { by: by.id, leader: leader.id, x, y };
+  r.reactorIn = config.reactorRespawnTicks;
+  despawn(w, token.id);
 }
 
 // --- craters ---------------------------------------------------------------------------------------------
@@ -1883,7 +1964,10 @@ function botInput(w: World, id: string, n: number): Input {
   }
   // A speed pickup, or a shield while the bot has none, close by comes before bombing. The path keeps off every
   // bomb's line: on one the bot would turn back to flee and never arrive.
-  const wanted = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP || (k.data.type === SHIELD_PICKUP && !me.data.shield));
+  // So does the swap token while there is a leader to trade places with.
+  const partner = swapPartner(bodies<PlayerData>(w, "player"));
+  const swaps = partner !== undefined && partner !== me;
+  const wanted = bodies<PickupData>(w, "pickup").filter((k) => k.data.type === SPEED_PICKUP || (k.data.type === SHIELD_PICKUP && !me.data.shield) || (k.data.type === SWAP_PICKUP && swaps));
   if (wanted.length) {
     const { dist, prev } = bfs(start, (i) => walkable(i) && !danger.has(i));
     let goal = -1;
@@ -2022,7 +2106,7 @@ export const rules: GameRules = {
       d.held = action;
       const cx = cellOf(p.x), cy = cellOf(p.y);
       for (const k of bodies<PickupData>(w, "pickup")) {
-        if (k.data.cx !== cx || k.data.cy !== cy) continue;
+        if (k.data.cx !== cx || k.data.cy !== cy || k.data.type === SWAP_PICKUP) continue; // that one: tickSwap
         if (k.data.type === SHIELD_PICKUP) {
           if (d.shield) continue; // one at a time: it stays for others
           d.shield = true;
@@ -2031,6 +2115,7 @@ export const rules: GameRules = {
         despawn(w, k.id);
       }
     }
+    tickSwap(w, r); // after all moves, before sea, craters and blasts take anybody
     moveWarps(w, r); // before tickSink: the pair never goes down
     tickSink(w, r); // after the moves: a player who reached the next ring this tick is safe
     tickCraters(w, r); // likewise: so is one who just left the tile

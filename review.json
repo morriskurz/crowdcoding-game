@@ -1,11 +1,11 @@
 {
-  "intent": "Every arena has two linked warp tiles far apart. A player who steps on one vanishes and comes out of the other a third of a second later, briefly safe from blasts, so warps are an escape route and a way to surprise rivals.",
+  "intent": "30 seconds into every round one swap token appears on the centre cell, in place of the reactor. The first player to step on it trades places with the chain leader (red ring): they stand where the leader stood, safe from blasts for 1 second, and the leader is pulled into the middle without protection.",
   "accept": [
-    "Exactly two warp tiles, drawn 32 px wide and easy to tell from craters, pickups and bombs, are on the field for the whole round, still two after the edge of the island has collapsed",
-    "A living player who steps on one disappears and comes out of the other tile after 0.35 s (5 ticks), and the picture shows them going in and coming out",
-    "For 0.6 s (9 ticks) after coming out, blasts do not hurt that player",
-    "A player cannot warp again until 1.5 s after coming out, each player on their own clock, and standing still on the arrival tile never sends them back",
-    "In the after clip bots use the warp tiles without getting stuck on or around them"
+    "A test shows exactly one token per round, on the centre cell, 30 s into the round (as soon as no bomb lies there), and the reactor neither stands nor returns while the token lies there",
+    "A test shows that a player stepping on the token and the chain leader trade positions, the token is gone, and only the grabber is safe from blasts for 1 s",
+    "The token cannot be used up without effect: it stays, visibly dimmed, for the leader themself and while there is no leader on the field to swap with",
+    "In a recording past 30 s the token is easy to spot in the middle and unlike the other pickups, and a swap visibly links the two places",
+    "Bots go for the token, so swaps happen in ordinary rounds"
   ],
   "rounds": [
     {
@@ -15,38 +15,38 @@
       "visible": true,
       "criteria": [
         {
-          "text": "Exactly two warp tiles, drawn 32 px wide and easy to tell from craters, pickups and bombs, are on the field for the whole round, still two after the edge of the island has collapsed",
+          "text": "A test shows exactly one token per round, on the centre cell, 30 s into the round (as soon as no bomb lies there), and the reactor neither stands nor returns while the token lies there",
           "met": true,
-          "evidence": "after/shot-1..3: two white-rimmed indigo swirl tiles (top right, bottom left), distinct from craters, pickups and bombs; config.warpTilePx = 32. The clip ends before the collapse, so that part rests on passing rules.test.ts tests: 'over whole bot rounds: always two on floor, on the core from the col"
+          "evidence": "rules.test.ts 'swap token': 'appears on the centre cell exactly 30 s into the round, once per round', 'the reactor gives way without a blast, stays away while it lies there...', 'waits for any other bomb on the cell'; suite re-run, 569 passed. after/shot-3: token on the centre cell at 2:29 left."
         },
         {
-          "text": "A living player who steps on one disappears and comes out of the other tile after 0.35 s (5 ticks), and the picture shows them going in and coming out",
+          "text": "A test shows that a player stepping on the token and the chain leader trade positions, the token is gone, and only the grabber is safe from blasts for 1 s",
           "met": true,
-          "evidence": "after/video.mp4 shows it four times (bot10 twice, bot1, bot11): the player spins and shrinks into the tile, both tiles flare, then they pop out of the twin with a ring and sparks. Passing test 'stepping on one takes a player to the other exactly 5 ticks later, both ways'."
+          "evidence": "rules.test.ts 'whoever steps on its cell trades places with the leader, to the pixel' and 'the taker is safe from blasts for exactly 1 s, the leader not at all' pass. After video about 31 s: bot5 takes it, bot9 (red ring) lands in the centre."
         },
         {
-          "text": "For 0.6 s (9 ticks) after coming out, blasts do not hurt that player",
+          "text": "The token cannot be used up without effect: it stays, visibly dimmed, for the leader themself and while there is no leader on the field to swap with",
           "met": true,
-          "evidence": "Passing test 'coming out, a blast on that cell cannot hurt them for exactly 9 ticks' (knocked out on the tick after); the clip shows a dashed shell around players who just came out."
+          "evidence": "rules.test.ts 'stays for the leader, without a leader, for a ghost leader, one in transit...' and assets.test.ts 'is dim and still...' (alpha 0.4) pass. swap-dim.png: greyed token without glow while leader bot2 is a ghost."
         },
         {
-          "text": "A player cannot warp again until 1.5 s after coming out, each player on their own clock, and standing still on the arrival tile never sends them back",
+          "text": "In a recording past 30 s the token is easy to spot in the middle and unlike the other pickups, and a swap visibly links the two places",
           "met": true,
-          "evidence": "Passing tests 'the next warp comes exactly 23 ticks after coming out ... others warp meanwhile' (per-player warpCd) and 'standing still, or shifting about on the tile, never warps back' (120 ticks)."
+          "evidence": "after/shot-3: magenta glowing coin with two white arrows, unlike the orange, green and purple pickups. After video about 31.5 s and swap-beam.png: two thick magenta arrows and rings link the leader's old place and the centre."
         },
         {
-          "text": "In the after clip bots use the warp tiles without getting stuck on or around them",
+          "text": "Bots go for the token, so swaps happen in ordinary rounds",
           "met": true,
-          "evidence": "after/video.mp4: bot10, bot1 and bot11 warp and walk straight off the arrival tile; bot10 warps away from its own bomb, which then knocks out bot11. bot3 waits about 4 s beside the lower tile while bombs lie on its way, then walks on. Passing test 'twelve of them warp all through a round, and none t"
+          "evidence": "rules.test.ts bots 'walk to it past a brick they could bomb, and swap' passes; own simulation of 30 seeded rounds with 8 bots: a swap in all 30, 0.4 to 29.9 s after the token appeared. The recorded round has one too."
         }
       ],
       "findings": [
-        "minor, not blocking: on a player's own screen a player in transit still has a small name at 30% opacity on the entry tile for about 0.15 s (floor in apps/client/src/game/main.ts, nameStyle in assets.ts asks for 0). Read from the code; the clip is the spectator view, where the name vanishes. Fixing it needs an engine task.",
-        "minor, not blocking: bots trigger bombs remotely less often; rules.test.ts lowers the limit from 6 to 4 a minute, and its comments give 7.5 a minute before and 5.9 now. The share of hits and own knockouts is still tested with the old limits.",
-        "older: name stacks (bot9/bot3/bot1 in after/shot-3) and a KO popup beside crowded fights, placed by placeName and the event text in assets.ts; before/shot-2 and shot-3 have the same kind of name stacks (bot3/bot0, bot10/bot4)."
+        "Minor: the 'SWAPPED!' text sits on top of the swap's own upper arc (after video about 31.5 s, swap-beam.png), so both are harder to read: in assets.ts startSwap/offerText, place it clear of the arcs.",
+        "Note, no game-file fix: the token appears at 30 s as the idea asks, but the recording defaults are 12 s (scripts/preview.mjs) and 20 s (scripts/present). A clip that short shows only the HUD line 'Swap token in Ns'; visible was judged on the 35 s recording.",
+        "older: names, recharge bars and second counters of players standing close overlap (before/shot-2: bot10/bot5 and '3s' over a bar), drawn in assets.ts (placeName/nameStyle and the recharge bar)."
       ],
-      "packagesTree": "2f981b37b9652ffd9c1b762cde56368ddbdc0bec+dadbb75bc15f232b309c4ef2c22aefa3b39fe26f",
-      "at": "2026-12-25T08:17:42.340Z"
+      "packagesTree": "0d5cdb44525ef698777f5b0f3468059072bb63e3+dadbb75bc15f232b309c4ef2c22aefa3b39fe26f",
+      "at": "2026-12-25T09:54:58.401Z"
     }
   ]
 }

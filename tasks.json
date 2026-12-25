@@ -1,76 +1,57 @@
 [
   {
     "id": "t1",
-    "title": "config: warp tile numbers (transit, immunity, cooldown, size)",
+    "title": "config: swap token timing and immunity",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 1.5,
+    "actualMin": 1.4,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.5
+        "minutes": 1.4
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: two linked warp tiles per round, transit, blast immunity, cooldown + tests",
+    "title": "rules: swap token on the centre cell trades places with the leader, bots fetch it, tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 8.5,
+    "actualMin": 8,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 8.5
+        "minutes": 8
       }
     ]
   },
   {
     "id": "t3",
-    "title": "rules: bots walk around warp tiles and use them to flee and roam + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 18,
-    "actualMin": 15.8,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 15.8
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: 32px warp tiles, vanish and emerge effect, own cooldown on the tile",
+    "title": "assets: swap token art, swap beam and sound, countdown in the status line",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 18,
-    "actualMin": 15.7,
+    "estMin": 20,
+    "actualMin": 12.3,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 15.7
+        "minutes": 12.3
       }
     ]
   }
