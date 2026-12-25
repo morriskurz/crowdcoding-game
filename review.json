@@ -7,5 +7,47 @@
     "Bots whose bomb recharges seal craters close by, so pillars really appear in late-round play (test, and a late-round capture)",
     "Late-round captures show the crater filling with stone under the player who seals it, and a sealed pillar clearly different from the permanent pillars, bricks and craters, that visibly cracks before it crumbles, with no new text on the field"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "An open crater can be walked into without harm (only the moment it collapses still kills); staying on it for exactly 1 s turns it into a pillar and puts the player on a free cell beside it; leaving early starts over; tests prove it",
+          "met": true,
+          "evidence": "rules.test.ts, all green: 'a stay of exactly 15 ticks seals one, 14 do not; the player ends on the centre of a free cell beside it', 'leaving starts the count anew, also straight into the next crater', 'let walkers through unharmed and take shoved players in'. late/3-sealed: bot11 stands beside the "
+        },
+        {
+          "text": "A sealed pillar blocks players, bombs and every blast arm for exactly 10 s, is not breakable, and then is the same crater again, which can be sealed again; tests prove it",
+          "met": true,
+          "evidence": "rules.test.ts, all green: 'a pillar stops walkers, shoves, arms, shockwaves and the chain reaction; a crater does not', 'stops blasts for exactly 150 ticks, then it is a crater that can be sealed again', 'breaking none: a blast at a pillar shortens no recharge'. late/6-crumbled: the same tile is a c"
+        },
+        {
+          "text": "Sealing takes 5 s off the sealer's running bomb recharge (today's 4 s recharge is then over at once) and never gives a second bomb; tests prove it",
+          "met": true,
+          "evidence": "rules.test.ts, green: 'takes 75 ticks off a running recharge: today's 4 s are done at once, a longer one drops by exactly that'; it also checks that a full slot gains nothing and that a player whose bomb is still out cannot place a second."
+        },
+        {
+          "text": "Bots whose bomb recharges seal craters close by, so pillars really appear in late-round play (test, and a late-round capture)",
+          "met": true,
+          "evidence": "rules.test.ts, green: 'one whose recharge runs walks to a crater three steps away and seals it, then carries on' and 'late in a round pillars do appear'. late.mjs --find: 1 to 4 seals per round in all 8 seeds. late/3-sealed and 4-pillar show one."
+        },
+        {
+          "text": "Late-round captures show the crater filling with stone under the player who seals it, and a sealed pillar clearly different from the permanent pillars, bricks and craters, that visibly cracks before it crumbles, with no new text on the field",
+          "met": true,
+          "evidence": "late/1-filling and 2-almost: stones pile up around bot11 in the crater and a yellow arc closes around the tile. late/3-sealed: beige cobbled block, unlike the purple pillars, orange bricks and black craters. late/4-pillar: first cracks; 5-cracking: cracks reach the edges; 6-crumbled: crater again. N"
+        }
+      ],
+      "findings": [
+        "not blocking: the bomb refund almost never pays in bot play. In 8 seeded bot rounds, 17 of 21 seals came when the recharge was already over, and the best one saved 40 ticks (2.7 s); late/1-filling also shows bot11's bar full before the seal. The pillar carries the feature, not the refund. In rules.ts botInput, let a bot go for a crater only when its extraIn outlasts the walk plus sealTicks, then c",
+        "Note, no code fix: the ship-vote clip covers only the first 12 s, where before and after look the same, because craters open from 90 s on. `visible` is judged on the late-round captures; voters will not see sealing in the clip.",
+        "minor, not blocking: in the first part of the fill the dark track of the arc reads as a black box over the tile and covers the edge of a neighbour (late/6-crumbled, bot1 beside bot2's crater); a thinner or more transparent track in drawSealRim in assets.ts would help.",
+        "older: names and bomb bars of players close together overlap each other and lie over players and tiles (late/1-filling, 5-cracking; bot10/bot11 in before and after shot-1); placeName and drawBars in assets.ts, which this feature does not change."
+      ],
+      "packagesTree": "7164dcc6192a2b067db7b19092226c7d5a490d33+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-25T02:10:56.222Z"
+    }
+  ]
 }
