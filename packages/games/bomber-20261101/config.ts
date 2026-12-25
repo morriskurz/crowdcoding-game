@@ -69,6 +69,10 @@ export const config = {
   reactorMaxRange: 6, // it never grows past this
   reactorRespawnTicks: 375, // a new reactor appears 25 s after the old one blew up
 
+  // Swap token (one per round, on the centre cell; whoever takes it trades places with the chain leader)
+  swapTokenTicks: 450, // 30 s into a round it appears
+  swapImmunityTicks: 15, // 1 s in which blasts do not hurt whoever took it
+
   // Knockout chains (a player's chain = their banked knockouts of this round) and the chain leader (red ring)
   chainBadgePx: 32, // diameter in screen px of the HUD badge showing the player's knockouts of this round
   leaderBountyPoints: 5, // the only leader bonus, paid on top of the knockout's 1 point for knocking out the chain leader (red ring)
