@@ -56,6 +56,7 @@
 // blasts like a wall and cannot be broken; then it is a crater again, which can be sealed again. Everybody in it is
 // put on a free tile next to it (floor or crater); while there is none, the seal waits. Leaving the crater or a knockout
 // starts the 1 s anew. The one player who sealed it gets 5 s off a running recharge; a full slot gains nothing.
+// Bots with a running recharge go and seal a crater close by; otherwise they keep out of craters.
 //
 // Longer blasts: 110 s into a round, and again every 20 s, every normal bomb reaches a cell further. Bombs already
 // lying grow along; revenge and spilled bombs do not, and the reactor grows on its own clock. Fuses stay the same.
@@ -1153,6 +1154,7 @@ function sealCrater(w: World, r: RoundData, sealer: Entity<PlayerData>, living: 
 
 const BOT_SETTLE_TICKS = 15; // bots do not bomb in their first second after a spawn
 const BOT_PICKUP_CELLS = 8; // bots go for a speed pickup or shield up to this many steps away
+const BOT_SEAL_CELLS = 5; // a bot whose recharge runs goes to seal an open crater up to this many steps away
 const BOT_AWAY_TICKS = 45; // ... and do not walk back onto their spawn cell for 3 s
 const BOT_ESCAPE_CELLS = 4; // bots bomb only with a safe cell this many steps away: 32 ticks at normal speed, well within the fuse
 const BOT_HEAVY_ESCAPE_CELLS = 6; // ... and charge one only with such a cell this close: 48 ticks, well within the heavy fuse
@@ -1303,7 +1305,27 @@ function strollStep(me: Entity<PlayerData>, n: number, salt: number, open: (i: n
   return open(back) ? back : start;
 }
 
-/** Bot: flee danger, fetch pickups, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
+/**
+ * The next cell on the way to the nearest crater `good` to seal within BOT_SEAL_CELLS steps, or -1. `dist` and `prev`: the
+ * search over safe floor from `start`; craters are only ever its ends, so the way crosses none. On a tie the first in the grid
+ * wins, which stays the nearest while the bot walks to it.
+ */
+function sealStep(r: RoundData, start: number, dist: Int16Array, prev: Int16Array, good: (i: number) => boolean): number {
+  let step = -1, best = BOT_SEAL_CELLS + 1;
+  for (let i = 0; i < r.tiles.length; i++) {
+    if (r.tiles[i] !== CRATER || !good(i)) continue;
+    for (const [dx, dy] of DIRS) {
+      const x = (i % COLS) + dx, y = Math.floor(i / COLS) + dy;
+      const beside = idx(x, y);
+      if (!inside(x, y) || dist[beside] < 0 || dist[beside] + 1 >= best) continue;
+      best = dist[beside] + 1;
+      step = beside === start ? i : firstStep(prev, start, beside);
+    }
+  }
+  return step;
+}
+
+/** Bot: flee danger, seal the crater it is in, fetch pickups, seal one nearby while its slot recharges, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
   const me = get<PlayerData>(w, id);
@@ -1342,6 +1364,9 @@ function botInput(w: World, id: string, n: number): Input {
     }
     return steer(me, best === start ? start : firstStep(prev, start, best), false);
   }
+
+  // In a crater, by choice or shoved: stay in its middle until it is sealed. No button, for no bomb drops in here.
+  if (r.tiles[start] === CRATER) return steer(me, start, false);
 
   const range = bombRange(r, me.data); // reach of a bomb dropped now
   const reactor = get<BombData>(w, REACTOR_ID)?.data;
@@ -1391,11 +1416,14 @@ function botInput(w: World, id: string, n: number): Input {
   }
 
   const slot = Math.floor((w.tick + n * 11) / 30);
-  // An empty slot: nothing to bomb with, and walking fills it sooner. The step keeps off danger like every other one below.
-  if (me.data.extraIn > 0) return steer(me, strollStep(me, n, slot, (i) => walkable(i) && !danger.has(i)), false);
-
   // Never step into a line of fire or onto land about to sink or fall in: the bot would turn back to flee, over and over.
   const { dist, prev } = bfs(start, (i) => walkable(i) && !danger.has(i));
+  // An empty slot: nothing to bomb with. Sealing a crater fills it soonest, and else walking does.
+  if (me.data.extraIn > 0) {
+    const step = sealStep(r, start, dist, prev, (i) => !danger.has(i) && !rivals.some((p) => cellUnder(p) === i));
+    return steer(me, step >= 0 ? step : strollStep(me, n, slot, (i) => walkable(i) && !danger.has(i)), false);
+  }
+
   let best = -1;
   if (armed) {
     // Nearest first (ties broken by a fixed per-bot order), so every step brings the bot closer and it
