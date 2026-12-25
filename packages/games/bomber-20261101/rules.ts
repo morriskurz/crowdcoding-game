@@ -45,8 +45,9 @@
 // shover has to wait 5 s, as a ghost too. During that, and with nobody there who can be shoved, a press is an ordinary one:
 // ghosts, players in transit or under protection, those already in a burning blast and those with no room behind them cannot be.
 // Bots shove a rival into fire, into a cell that burns within that 1 s or into the cross of their own bomb, which they then
-// blow at once, within half a second, unless the rival's spilled bomb would reach them. For the sea they look only every 2 s, so there is
-// time to get away (a press meant for their bomb may still do it), and without any such gain they do it now and then. They never step into danger for it.
+// blow at once, within a second, unless the rival's spilled bomb would reach them. For the sea they look only every 16 s, and without any
+// such gain they do it now and then. They need a way off their own cell for it, turn away from a rival to press for their
+// bomb, and rather do not stop where a rival could shove them into the sea.
 // Pot: a knockout, however scored, first waits in the scorer's pot. Once they have been alive for 8 s after their latest
 // knockout the whole pot is banked: each knockout in it adds 1 to their KO chain and 1 point. The clock stands still while
 // they are a ghost, and every new knockout restarts it. Knocked out before that, they lose the pot: half of it (rounded up)
@@ -1569,9 +1570,11 @@ const BOT_TRIGGER_SHARE = 0.75; // share of its bombs a bot is ready to blow ear
 const BOT_TRIGGER_TURN = 4; // ... and it looks for the moment on one tick in this many only
 const BOT_TRIGGER_MIN_FUSE = 10; // ... and only with this many ticks left: later, the longer recharge buys next to nothing
 
-const BOT_SHOVE_TURN = 30; // a bot looks for a shove on one tick in this many only, so people beside the sea have a chance to get away
-const BOT_SHOVE_FIRE_TURN = 8; // ... but for one into fire or into the cross of its own bomb on one in this many
-const BOT_SHOVE_SHARE = 0.1; // share of those turns on which it also shoves a rival for the fun of it, wherever they end up
+const BOT_SHOVE_SEA_TURN = 240; // a bot looks for a shove into the sea on one tick in this many only: people on the core must be able to stand beside a bot
+const BOT_SHOVE_FIRE_TURN = 12; // ... for one into fire or into the cross of its own bomb on one in this many
+const BOT_SHOVE_TURN = 30; // ... and for any other on one in this many
+const BOT_REST_LEAD = 15; // a rival who can shove again this soon counts for a bot looking for a place to stop
+const BOT_SHOVE_SHARE = 0.2; // share of those turns on which it also shoves a rival for the fun of it, wherever they end up
 
 const BOT_WARP_CELLS = 6; // a calm bot takes a warp tile up to this many steps away
 const BOT_WARP_REST_TICKS = 60; // ... once it has not warped or spawned for 4 s
@@ -1825,8 +1828,37 @@ function blowHits(w: World, r: RoundData, me: Entity<PlayerData>, own: BombData,
   }));
 }
 
+/** A shove onto cell i drowns: sea, or land that sinks while the shove still counts. */
+const drowns = (r: RoundData, i: number) => r.tiles[i] === WATER || fallsIn(r, i) <= config.shoulderCreditTicks;
+
+/** The cell a bot is on after the few px this input moves it. */
+function cellAfter(r: RoundData, bombs: Map<number, Entity<BombData>>, me: Entity<PlayerData>, inp: Input): number {
+  const moved = { ...me, data: { ...me.data } };
+  movePlayer(r, bombs, moved, inp);
+  return cellUnder(moved);
+}
+
 /**
- * The input with which a bot shoves a rival now, or null. On its turn (BOT_SHOVE_TURN, for fire BOT_SHOVE_FIRE_TURN) always when that takes them into the sea, into fire, onto a cell that
+ * A bot's press for its bomb, to drop or blow it. Standing still, or, where that would shove a rival instead, with a turn
+ * away from them that keeps it on its cell. With neither it shoves, for the bomb comes with a later press; but not into the
+ * sea, which has turns of its own: then it holds the press back, and has done nothing.
+ */
+function bombPress(w: World, r: RoundData, me: Entity<PlayerData>): Input {
+  const press: Input = { dx: 0, dy: 0, action: true };
+  if (me.data.shoveCd > 1) return press;
+  const bombs = bombMap(w);
+  const fire = fireNext(w, r, bombs);
+  const others = bodies<PlayerData>(w, "player").filter((p) => p !== me && !p.data.dead && p.data.warp === 0);
+  const start = cellUnder(me);
+  const ways = [press, ...DIRS.map(([dx, dy]) => ({ dx, dy, action: true }))]
+    .filter((inp) => inp === press || cellAfter(r, bombs, me, inp) === start)
+    .map((inp) => ({ inp, aim: shoveAim(r, bombs, me, inp, others, (i) => fire.has(i)) }));
+  const way = ways.find(({ aim }) => !aim) ?? ways.find(({ aim }) => aim && !drowns(r, cellUnder(aim.to) + (aim.dx + aim.dy * COLS) * aim.cells));
+  return way?.inp ?? { ...press, action: false };
+}
+
+/**
+ * The input with which a bot shoves a rival now, or null. On its turn (BOT_SHOVE_SEA_TURN, BOT_SHOVE_FIRE_TURN) always when that takes them into the sea, into fire, onto a cell that
  * burns or sinks while it still counts for the bot, or into the cross of its own bomb, which it can then blow (`times`:
  * botTimes); otherwise only now and then, and never out of a cell that is about to burn. It turns by a move that way, so only
  * where that move ends on a `calm` cell or the one it is on. Never when the bomb the rival spills in the fire would hit the bot too. `run`: what it does anyway while it flees: only the button may be added to that.
@@ -1836,6 +1868,8 @@ function botShoves(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
   const start = cellUnder(me);
   const near = rivals.filter((p) => Math.abs(cellOf(p.x) - cellOf(me.x)) + Math.abs(cellOf(p.y) - cellOf(me.y)) <= 1);
   if (!near.length) return null;
+  // Whoever burns comes back as a ghost and bombs the bot's cell: only with a way off it.
+  if (!run && !DIRS.some(([dx, dy]) => calm(start + dx + dy * COLS))) return null;
   const bombs = bombMap(w);
   const fire = fireNext(w, r, bombs);
   const own = run ? undefined : blowable(w, me); // a fleeing bot has no time to blow it
@@ -1843,9 +1877,8 @@ function botShoves(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
   /** Still on safe ground after the few px this input moves it. */
   const steady = (inp: Input): boolean => {
     if (!inp.dx && !inp.dy) return true;
-    const moved = { ...me, data: { ...me.data } };
-    movePlayer(r, bombs, moved, inp);
-    return !r.warps.includes(start) && (cellUnder(moved) === start || calm(cellUnder(moved)));
+    const cell = cellAfter(r, bombs, me, inp);
+    return !r.warps.includes(start) && (cell === start || calm(cell));
   };
   /** Burning on cell `end`, this rival spills the bomb in their hand, and that blast would reach the bot, too soon to get away from it. */
   const backfires = (to: Entity<PlayerData>, end: number): boolean => {
@@ -1860,7 +1893,7 @@ function botShoves(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
   ];
   const idle: Input = { dx: 0, dy: 0, action: false };
   const turn = (every: number) => (w.tick + n * 7) % every === 0; // 7: the bots take turns
-  const eager = turn(BOT_SHOVE_FIRE_TURN), looks = turn(BOT_SHOVE_TURN);
+  const eager = turn(BOT_SHOVE_FIRE_TURN);
   let playful: Input | null = null, wait: Input | null = null;
   for (const way of ways) {
     const aim = shoveAim(r, bombs, me, way, near, (i) => fire.has(i));
@@ -1869,8 +1902,8 @@ function botShoves(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
     const end = from + (aim.dx + aim.dy * COLS) * aim.cells;
     const input = { ...way, action: true };
     const soon = times[end] > 0 && times[end] <= config.shoulderCreditTicks && end !== r.crater; // a crater scores for nobody
-    if (r.tiles[end] === WATER || (soon && fallsIn(r, end) <= config.shoulderCreditTicks)) {
-      if (looks) return input;
+    if (drowns(r, end)) {
+      if (turn(BOT_SHOVE_SEA_TURN)) return input;
       continue;
     }
     if (fire.has(end) || soon) {
@@ -1882,7 +1915,23 @@ function botShoves(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
     if (eager && own && blowHits(w, r, me, own, [aim.to], () => end)) return input;
     if (times[from] === Infinity) playful ??= input;
   }
-  return looks && hash(n, w.tick, r.round, 3) % 100 < BOT_SHOVE_SHARE * 100 && playful ? playful : wait;
+  return turn(BOT_SHOVE_TURN) && hash(n, w.tick, r.round, 3) % 100 < BOT_SHOVE_SHARE * 100 && playful ? playful : wait;
+}
+
+/**
+ * Where a bot that would stop on `start` stops instead: there, unless a rival next to it could soon shove it into the sea from there; then
+ * on a neighbouring cell that is `calm` and has no such rival, if there is one.
+ */
+function restCell(r: RoundData, me: Entity<PlayerData>, start: number, bombs: Map<number, Entity<BombData>>, rivals: Entity<PlayerData>[], calm: (i: number) => boolean): number {
+  const ready = new Set(rivals.filter((p) => p.data.shoveCd <= BOT_REST_LEAD).map(cellUnder));
+  const exposed = (i: number): boolean => DIRS.some(([dx, dy]) => {
+    if (!ready.has(i - dx - dy * COLS)) return false;
+    const x = i % COLS, y = Math.floor(i / COLS);
+    const cells = pushReach(r, bombs, { ...me, x: centre(x), y: centre(y) }, dx, dy, config.shoulderCells);
+    return cells > 0 && drowns(r, i + (dx + dy * COLS) * cells);
+  });
+  if (me.data.protect > 0 || !exposed(start)) return start;
+  return DIRS.map(([dx, dy]) => start + dx + dy * COLS).find((i) => calm(i) && !ready.has(i) && !exposed(i)) ?? start;
 }
 
 /**
@@ -1926,18 +1975,20 @@ function sealStep(r: RoundData, start: number, dist: Int16Array, prev: Int16Arra
 }
 
 /**
- * The next cell on the quickest way between the blasts to a core cell where nothing will burn any more; the bot's own cell to
+ * The next cell on the quickest way between the blasts to a cell where nothing will burn any more, once the collapse is near one on the core; the bot's own cell to
  * wait for a blast to pass; -1 without such a way within BOT_CORE_STEPS steps. Unlike the search over cells alone it may
  * stop, and it walks through fire that is out by then.
  */
-function coreStep(w: World, r: RoundData, me: Entity<PlayerData>): number {
+function gapStep(w: World, r: RoundData, me: Entity<PlayerData>): number {
   const start = cellUnder(me);
   const fires: number[][] = Array.from({ length: COLS * ROWS }, () => []);
   burnTimes(w, r, "", fires);
   const bombs = bombMap(w);
   const perStep = C / speedOf(me.data);
+  const leaving = collapsing(r, BOT_CORE_LEAD);
+  const goes = (i: number) => (i === r.crater ? r.craterIn : leaving ? fallsIn(r, i) : Infinity);
   /** Nothing burns on cell i from tick `a` to tick `b`, and it still stands then. */
-  const calm = (i: number, a: number, b: number) => fallsIn(r, i) >= b && fires[i].every((t) => t > b || t + config.blastTicks < a);
+  const calm = (i: number, a: number, b: number) => goes(i) >= b && fires[i].every((t) => t > b || t + config.blastTicks < a);
   /** A bomb closes its cell until it has gone off; warp tiles would take the bot elsewhere. */
   const open = (i: number, a: number) => r.tiles[i] === "." && !r.warps.includes(i) && (!bombs.has(i) || (fires[i].length > 0 && Math.min(...fires[i]) < a));
   const { fx, fy } = me.data;
@@ -1946,7 +1997,7 @@ function coreStep(w: World, r: RoundData, me: Entity<PlayerData>): number {
     let layer = new Map<number, number>([[start, -1]]); // where the bot can be after k steps, and the first cell it goes to for that
     for (let k = 0; k <= BOT_CORE_STEPS; k++) {
       const from = Math.max(0, k * perStep + late), to = (k + 1) * perStep + late;
-      for (const [i, first] of layer) if (k > 0 && fallsIn(r, i) === Infinity && calm(i, from, Infinity)) return { cell: first, at: from };
+      for (const [i, first] of layer) if (k > 0 && calm(i, from, Infinity)) return { cell: first, at: from };
       const next = new Map<number, number>();
       for (const [i, first] of layer) {
         if (!calm(i, from, to - perStep / 2)) continue;
@@ -2043,7 +2094,7 @@ function digIn(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times:
     }
     spots.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
     const spot = spots.slice(0, 12).find(([, i]) => escape(i))?.[1];
-    if (spot === start && (w.tick + n * 5) % 7 === 0 && !me.data.held) return { dx: 0, dy: 0, action: true }; // its turn, as everywhere
+    if (spot === start && (w.tick + n * 5) % 7 === 0 && !me.data.held) return bombPress(w, r, me); // its turn, as everywhere
     if (spot !== undefined) return go(spot);
   }
   return go(front);
@@ -2072,10 +2123,10 @@ function botFlees(w: World, r: RoundData, me: Entity<PlayerData>, n: number, tim
   const rested = best < 0 || r.warps.includes(start) || me.data.warpedAt === 0 || w.tick >= me.data.warpedAt + BOT_WARP_REST_TICKS;
   const { tile, via } = warpWay(dist, start, rested ? Math.min(cost, COLS * ROWS) - 1 : -1, landing);
   if (tile >= 0) return steer(me, via < 0 || via === start ? tile : firstStep(prev, start, via), false);
-  if (best < 0 && leaving) {
-    const step = coreStep(w, r, me);
+  if (best < 0) {
+    const step = gapStep(w, r, me);
     if (step >= 0) return steer(me, step, false);
-    const input = fallsIn(r, start) < Infinity ? digIn(w, r, me, n, times) : null;
+    const input = leaving && fallsIn(r, start) < Infinity ? digIn(w, r, me, n, times) : null;
     if (input) return input;
   }
   if (best < 0) {
@@ -2132,7 +2183,7 @@ function botInput(w: World, id: string, n: number): Input {
   }
 
   // Out of every bomb's cross, its own included. It stands still for the press: the next cell may lie in the fire.
-  if (botTriggers(w, r, me, n, rivals)) return { dx: 0, dy: 0, action: true };
+  if (botTriggers(w, r, me, n, rivals)) return bombPress(w, r, me);
 
   const range = bombRange(r, me.data); // reach of a bomb dropped now
   const reactor = get<BombData>(w, REACTOR_ID)?.data;
@@ -2183,8 +2234,8 @@ function botInput(w: World, id: string, n: number): Input {
   // and bots take turns (each on its own tick of 7), so neighbours never wall each other in at once.
   if (armed && spot(start)) {
     const settling = me.data.protect > config.protectTicks - BOT_SETTLE_TICKS;
-    if (!settling && (w.tick + n * 5) % 7 === 0 && !me.data.held) return { dx: 0, dy: 0, action: true };
-    return steer(me, start, false); // wait here for the turn
+    if (!settling && (w.tick + n * 5) % 7 === 0 && !me.data.held) return bombPress(w, r, me);
+    return steer(me, restCell(r, me, start, bombMap(w), rivals, calm), false); // wait here for the turn
   }
 
   const slot = Math.floor((w.tick + n * 11) / 30);
@@ -2224,7 +2275,7 @@ function botInput(w: World, id: string, n: number): Input {
     for (let i = 0; i < dist.length; i++) if (dist[i] >= 0 && !lingers(i)) reach.push(i);
     best = reach.length ? reach[hash(n, slot, r.round) % reach.length] : start;
   }
-  return steer(me, best === start ? start : firstStep(prev, start, best), false);
+  return steer(me, best === start ? restCell(r, me, start, bombMap(w), rivals, calm) : firstStep(prev, start, best), false);
 }
 
 // --- rules -----------------------------------------------------------------------------------------------

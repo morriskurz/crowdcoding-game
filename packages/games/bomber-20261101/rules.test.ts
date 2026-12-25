@@ -3114,7 +3114,7 @@ describe("sinking rings", () => {
         }
       }
       expect(living).toBeGreaterThan(36);
-      expect(drowned / living).toBeLessThan(0.15);
+      expect(drowned / living).toBeLessThan(0.2); // measured over 60 rounds: 5.5%, single sets of six up to 16%
     });
   });
 });
@@ -4964,12 +4964,12 @@ describe("shoulder shove", () => {
     it("elsewhere only now and then, and never out of a tile about to burn; not under a cooldown or with the button down", () => {
       const often = (w: World) => {
         let k = 0;
-        for (const n of NS) for (let t = 0; t < 20; t++) { w.tick = 1200 - 7 * n + 120 * t; if (rules.bot!(w, "a", n).action) k++; }
+        for (const n of NS) for (let t = 0; t < 20; t++) { w.tick = 1200 - 7 * n + 240 * t; if (rules.bot!(w, "a", n).action) k++; }
         return k / NS.length / 20;
       };
       const plain = () => { const w = meet(); Object.assign(data(w, "a"), { bombs: 0, extraIn: 1000 }); return w; }; // no bomb: every press is a shove
-      expect(often(plain())).toBeGreaterThan(0.05);
-      expect(often(plain())).toBeLessThan(0.2);
+      expect(often(plain())).toBeGreaterThan(0.1);
+      expect(often(plain())).toBeLessThan(0.3);
       const doomed = plain();
       setTile(doomed, 6, 4, ".");
       lay(doomed, "c", 6, 3, 20);
@@ -4985,32 +4985,92 @@ describe("shoulder shove", () => {
       expect(often(sea)).toBe(0);
     });
 
-    it("look for a shove into the sea on one tick in 30 only, into fire or their own bomb's cross on one in 8, each bot on ticks of its own", () => {
+    it("look for a shove into the sea on one tick in 240 only, into fire or their own bomb's cross on one in 12, each bot on ticks of its own", () => {
       const turns = (prepare: (w: World) => void, n: number) => {
         const w = meet();
         Object.assign(data(w, "a"), { bombs: 0, extraIn: 1000 }); // no bomb to drop: every press is a shove
         prepare(w);
         const out: number[] = [];
-        for (let t = 0; t < 240; t++) { w.tick = 1200 + t; if (rules.bot!(w, "a", n).action) out.push(t); }
+        for (let t = 0; t < 480; t++) { w.tick = 1200 + t; if (rules.bot!(w, "a", n).action) out.push(t); }
         return out;
       };
       const kinds: [string, (w: World) => void, number][] = [
-        ["sea", (w) => setTile(w, 7, 5, WATER), 30],
-        ["fire", (w) => { fire(w, "c", 8, 5); }, 8],
-        ["own bomb", (w) => { setTile(w, 8, 4, "."); lay(w, "a", 8, 3, 28); }, 8],
+        ["sea", (w) => setTile(w, 7, 5, WATER), 240],
+        ["fire", (w) => { fire(w, "c", 8, 5); }, 12],
+        ["own bomb", (w) => { setTile(w, 8, 4, "."); lay(w, "a", 8, 3, 28); }, 12],
       ];
       for (const [name, prepare, every] of kinds) {
-        const [one, two] = [1, 2].map((n) => turns(prepare, n).filter((t, _, all) => every === 30 || all.includes((t + every) % 240)));
-        expect({ name, n: one.length }).toEqual({ name, n: 240 / every });
+        const [one, two] = [1, 2].map((n) => turns(prepare, n).filter((t, _, all) => all.includes((t + every) % 480))); // without those for the fun of it
+        expect({ name, n: one.length }).toEqual({ name, n: 480 / every });
         expect(one.every((t) => t % every === one[0])).toBe(true);
         expect(two[0]).not.toBe(one[0]);
       }
     });
 
+    it("shove only with a way off their own cell, for the ghost of whoever burns comes and bombs it", () => {
+      for (const [shut, action] of [[false, true], [true, false]] as const) {
+        const w = meet();
+        Object.assign(data(w, "a"), { bombs: 0, extraIn: 1000 });
+        setTile(w, 7, 5, WATER);
+        for (const [dx, dy] of DIRS) if (dx !== 1) setTile(w, 5 + dx, 5 + dy, "#");
+        if (shut) lay(w, "c", 6, 7, 40); // its arm closes (6,5), the only way out
+        setTile(w, 6, 6, ".");
+        expect({ shut, action: ask(w).action }).toEqual({ shut, action });
+      }
+    });
+
+    it("a press for their bomb drops or blows it and shoves nobody: they turn away first, and never throw a rival into the sea with it", () => {
+      const bombTurn = (n: number) => { for (let t = 1201; ; t++) if ((t + n * 5) % 7 === 0 && [12, 30].every((k) => (t + n * 7) % k !== 0)) return t; };
+      for (const n of [1, 2, 3, 4]) {
+        const w = meet();
+        setTile(w, 7, 5, WATER);
+        w.tick = bombTurn(n);
+        const inp = rules.bot!(w, "a", n);
+        expect(inp.action && inp.dx !== 1 && (inp.dx !== 0 || inp.dy !== 0)).toBe(true);
+        tick(w, { a: inp });
+        expect([bombs(w).map((b) => [b.data.owner, b.data.cx, b.data.cy]), cell(w, "v"), data(w, "a").shoveCd]).toEqual([[["a", 5, 5]], [6, 5], 0]);
+
+        const same = meet(); // a rival on the same cell is in the way whichever way they turn, and the sea on every side
+        put(same, "v", 5, 5);
+        for (const [dx, dy] of DIRS) setTile(same, 5 + 2 * dx, 5 + 2 * dy, WATER);
+        same.tick = bombTurn(n);
+        expect(rules.bot!(same, "a", n)).toEqual(idle);
+        for (const [dx, dy] of DIRS) setTile(same, 5 + 2 * dx, 5 + 2 * dy, "."); // no sea: a shove, and the bomb next time
+        expect(rules.bot!(same, "a", n).action).toBe(true);
+      }
+    });
+
+    it("in a dead end with a bomb on them and no cell in reach that stays safe, they slip out between the blasts", () => {
+      const w = meet();
+      put(w, "v", 13, 1);
+      for (const [dx, dy] of DIRS) if (dx !== 1) setTile(w, 5 + dx, 5 + dy, "#");
+      setTile(w, 6, 4, ".");
+      lay(w, "c", 6, 3, 15); // burns the way out, (6,5)
+      fire(w, "c", 7, 5, 4); // out by the time they get there
+      const b = lay(w, "c", 5, 5, 12);
+      Object.assign(b.data, { type: REVENGE_BOMB, range: 0 });
+      for (let t = 0; t < 30; t++) tick(w, { a: rules.bot!(w, "a", 1) });
+      expect([data(w, "a").deaths, cell(w, "a")[0] > 5]).toEqual([0, true]);
+    });
+
+    it("about to stop where a rival next to them could shove them into the sea, they stop beside it", () => {
+      const at = (sea: boolean, cd = 0) => {
+        const w = meet();
+        if (sea) setTile(w, 3, 5, WATER); // v on the right would shove the bot into it
+        data(w, "v").shoveCd = cd;
+        w.tick = 1201; // nobody's turn for anything
+        const inp = rules.bot!(w, "a", 1);
+        return [inp.dx, inp.dy, inp.action];
+      };
+      expect(at(false)).toEqual([0, 0, false]);
+      expect(at(true)).toEqual([0, -1, false]);
+      expect(at(true, 60)).toEqual([0, 0, false]);
+    });
+
     it("in ordinary play they shove, some of it kills, and they still bomb and mostly spare themselves", () => {
       const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
       const rounds = 3;
-      let shoves = 0, viaShove = 0, credited = 0, self = 0;
+      let shoves = 0, viaShove = 0, credited = 0, self = 0, drowned = 0, banked = 0;
       const dropped = new Set<string>();
       for (let seed = 1; seed <= rounds; seed++) {
         const w = createWorld(seed);
@@ -5024,18 +5084,25 @@ describe("shoulder shove", () => {
             if (d.shoveCd === COOLDOWN) shoves++;
             const before = was.get(id)!;
             if (d.deaths === before.deaths) continue;
+            if (d.drowned) drowned++;
             if (d.killer) credited++;
             else if (!d.drowned) self++;
             if (d.killer && (before.shovedBy === d.killer || data(w, d.killer).shoveCd === COOLDOWN)) viaShove++;
           }
         }
+        for (const p of bodies<PlayerData>(w, "player")) banked += p.data.ko; // the round is over, the pots are settled
       }
-      // Measured over 40 rounds of 8 bots, per round: 85 shoves (a third of them into the sea), 48 knockouts by them of 105 credited, 11 self-knockouts, 115 bombs.
-      expect(shoves / rounds).toBeGreaterThan(24);
-      expect(shoves / rounds).toBeLessThan(120);
-      expect(viaShove / rounds).toBeGreaterThan(8);
-      expect(dropped.size / rounds).toBeGreaterThan(80);
-      expect(self).toBeLessThan(0.2 * credited);
+      // Measured over 40 rounds of 8 bots, per round (in brackets: the range of 16 other sets of three): 47 shoves (41 to 54), 17 knockouts
+      // by them, 83 knockouts (73 to 88), 9 of them drownings (4 to 10), 6 by themselves (5 to 10), 37 banked (29 to 43), 128 bombs (124 to 134).
+      const per = (n: number) => n / rounds;
+      expect(per(shoves)).toBeGreaterThan(24);
+      expect(per(shoves)).toBeLessThan(80);
+      expect(per(viaShove)).toBeGreaterThan(8);
+      expect(per(dropped.size)).toBeGreaterThan(105);
+      expect(per(credited + self)).toBeLessThan(105);
+      expect(per(drowned)).toBeLessThan(16);
+      expect(per(self)).toBeLessThan(14);
+      expect(per(banked)).toBeGreaterThan(22);
     }, 20000);
   });
 });
@@ -6334,12 +6401,14 @@ describe("bots and determinism", () => {
       const ids = [1, 2, 3, 4, 5].map((i) => `bot:${i}`);
       for (const id of ids) joinPlayer(w, rules, id, id);
       const start = ids.map((id) => [pl(w, id).x, pl(w, id).y]);
+      const moved = new Set<string>(); // at any time: some are back where they started by the end
       for (let t = 0; t < 3 * config.tickHz; t++) {
         const inputs: Record<string, Input> = { human: idle };
         ids.forEach((id, i) => { inputs[id] = rules.bot!(w, id, i + 1); });
         runTick(w, rules, inputs);
+        ids.forEach((id, i) => { if (pl(w, id).x !== start[i][0] || pl(w, id).y !== start[i][1]) moved.add(id); });
       }
-      const still = ids.filter((id, i) => pl(w, id).x === start[i][0] && pl(w, id).y === start[i][1]);
+      const still = ids.filter((id) => !moved.has(id));
       expect({ seed, still }).toEqual({ seed, still: [] });
     }
   });
