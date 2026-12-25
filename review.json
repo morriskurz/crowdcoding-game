@@ -48,6 +48,46 @@
       ],
       "packagesTree": "d9594c7becfe3f43d91515f00768544eb9684e1c+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
       "at": "2026-12-25T11:47:33.899Z"
+    },
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A press while facing a rival on the next tile pushes them 2 tiles straight away (less when a wall, brick or bomb is in the way) and drops no bomb; with nobody to shove the button works as before",
+          "met": true,
+          "evidence": "Unchanged since round 1 (only bot code and tests changed). Tests 'pushes the rival right in front 2 tiles straight ahead, and drops no bomb', 'a wall, pillar, brick or bomb behind the first tile stops them after 1' and 'an ordinary press' pass; in round 1 a real Space press in a staged client moved "
+        },
+        {
+          "text": "After a shove the same player cannot shove again for 5 s (75 ticks); presses in that time do the normal bomb actions",
+          "met": true,
+          "evidence": "config.shoulderCooldownTicks 75; test 'the next one is possible exactly 75 ticks later; until then a press is a bomb' passes."
+        },
+        {
+          "text": "A rival who burns in a blast they were just shoved into is credited to the shover, also when the bomb belongs to the victim or a third player",
+          "met": true,
+          "evidence": "creditOf in rules.ts; test 'into a blast ... burn for the shover ... whoever's blast it is' covers a third player's, the victim's and the shover's own blast."
+        },
+        {
+          "text": "Bots shove too, above all when it puts a rival into fire or the sea, and still play and survive as before",
+          "met": true,
+          "evidence": "Re-measured on 24 new seeds, 8 bots, per round, origin/main -> round 1 -> now: knockouts 72.6 -> 118.6 -> 81.3, drownings 3.9 -> 32.8 -> 7.0, self-knockouts 8.4 -> 11.6 -> 7.4, banked points 31.2 -> 27.0 -> 36.8, bombs 124 -> 112 -> 127, shoves 0 -> 86 -> 46. The remaining 12% more knockouts is what"
+        },
+        {
+          "text": "A shove is visible on the board: impact and speed lines at the pushed rival, and the player sees when their own shove is ready or recharging, without any new permanent text",
+          "met": true,
+          "evidence": "After video about 10.6 s: star, side arcs and speed lines behind the sliding bot0. assets.ts is unchanged since round 1, where a staged local player showed white chevrons when ready, larger with a rival in front, dim and filling while recharging. No new text."
+        }
+      ],
+      "findings": [
+        "Not blocking: this clip sells the feature poorly. Only one shove falls inside its 12 s (tick 166, about 10.6 s), by the pale bot8 and partly under a breaking shield; none of the three shots shows it. In normal play a 12-bot round has a median of 10 shoves in the first 30 s (30 seeds, range 3 to 20).",
+        "Not blocking: 'every bot gets moving within 3 s' in rules.test.ts now passes on a move of 1 px. Require one tile (40 px): all 16 of 1500 bots that were back at their start after 3 s had gone at least that far.",
+        "older: names of players close together pile up into a column of three (bot9/bot3/bot1 in before and after shot-3): nameStyle in assets.ts."
+      ],
+      "packagesTree": "584ed6ff53a1949d765caabd3af54c4485f89714+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
+      "at": "2026-12-25T12:03:37.576Z"
     }
   ]
 }
