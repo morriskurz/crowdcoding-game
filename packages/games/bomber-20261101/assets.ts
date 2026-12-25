@@ -123,8 +123,8 @@ const SPLASH_SECS = 1; // a drowned player splashes this long, then only bubbles
 
 const CRATER_HOT = "#ff2414"; // the tile about to fall in: hot red, flashing to white
 const CRATER_CRACK = "#0a0406";
-const CRATER_GRAY = "#5c5c62"; // the marker of a crater, open or sealed: neutral, unlike the blue floor, the violet walls and the orange bricks
-const CRATER_EDGE = "#7d7d84"; // a thin line inside its edge
+const CRATER_GRAY = "#45454b"; // the marker of a crater, open or sealed: dark and neutral, unlike the blue floor, the violet walls and the orange bricks
+const CRATER_EDGE = "#8a8a91"; // a thin line inside its edge: sets the dark tile off from the floor
 const CRATER_ROUND = 4; // px, the radius of its corners
 const CRATER_STONE = "#8d8d94"; // debris
 const CRATER_DUST = "#48484d";

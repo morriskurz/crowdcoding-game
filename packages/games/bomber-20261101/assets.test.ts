@@ -3686,6 +3686,11 @@ describe("craters", () => {
     expect(tile).toMatchObject({ x: edge, y: edge, w: 32, h: 32 });
     const [r, g, b] = [1, 3, 5].map((k) => parseInt(tile.style.slice(k, k + 2), 16));
     expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(10); // neutral
+    expect(Math.max(r, g, b)).toBeLessThan(0x55); // dark
+    const rim = [1, 3, 5].map((k) => parseInt(open.strokes.find((q) => q.style !== CRACK)!.style.slice(k, k + 2), 16));
+    expect(Math.max(...rim) - Math.min(...rim)).toBeLessThan(10); // its thin edge is gray too: clearly lighter than the tile, far from the white rim
+    expect(Math.min(...rim)).toBeGreaterThan(Math.max(r, g, b) + 0x30);
+    expect(Math.max(...rim)).toBeLessThan(0xa0);
     expect(open.strokes.find((q) => q.style === CRACK)!.reach).toBeCloseTo(32, 0); // the cracks reach its edges
     // The rim lies under the marker: 4 px of it show, up to the edges of the cell. Nothing else differs.
     expect(sealed.shapes).toEqual([{ style: "#ffffff", alpha: 1, x: 0, y: 0, w: cell, h: cell }, tile]);
