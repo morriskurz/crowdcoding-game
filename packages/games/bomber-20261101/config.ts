@@ -121,8 +121,13 @@ export const config = {
   sealTicks: 15, // 1 s: a player who stays in an open crater this long seals it into a pillar
   sealedTicks: 150, // 10 s: how long a sealed pillar stands (and stops blasts) before it crumbles back into the crater
   sealRefundTicks: 75, // 5 s come off the sealer's running bomb recharge
-  craterMarkPx: 32, // side in arena px of the cracked dark-gray tile that marks a crater, open or sealed
+  craterMarkPx: 32, // side in arena px of the cracked dark-gray tile that marks a crater, open or sealed; also the crater a knocked pillar leaves
   pillarRimPx: 4, // width in arena px of the white rim around that tile while the crater is sealed (a pillar)
+
+  // Knocked pillars (a blast cracks a standing pillar, the next one knocks it away, crushing players on its path, and leaves a crater)
+  pillarBlocks: 1, // blasts a standing pillar blocks (each cracks it) before the next one knocks it away
+  pillarKnockCells: 2, // tiles a knocked pillar slides along the blast (fewer when the border wall, a bomb, a warp tile, the centre cell or a protected player is in the way)
+  pillarKnockTicks: 8, // about 0.5 s: how long the round keeps a knock for the client's slide animation
 
   // Warp tiles (a linked pair: step on one, come out of its twin)
   warpTransitTicks: 5, // 0.35 s rounded to whole ticks: from stepping on a warp tile until the player comes out of its twin
