@@ -909,6 +909,197 @@ describe("bomb slot", () => {
     });
   });
 
+  describe("walking", () => {
+    const go = (dx: number, dy = 0): Input => ({ dx, dy, action: false });
+    /** [px towards the next tile, ticks cut so far, tiles paid so far] */
+    const walk = (w: World, id = "a") => [pl(w, id).data.walked, pl(w, id).data.walkCut, pl(w, id).data.steps];
+
+    /** a at (1,1) with an empty slot, and nothing coming up that could disturb a long walk. */
+    function recharging(extraIn: number = config.extraBombTicks): World {
+      const w = arena({ a: [1, 1] });
+      noSink(w);
+      noCraters(w);
+      rd(w).speedIn = 1e9;
+      Object.assign(pl(w, "a").data, { bombs: 0, extraIn });
+      return w;
+    }
+
+    /** a walks without a pause, back and forth along the free top row. */
+    function pace(w: World, n: number): void {
+      const a = pl(w, "a");
+      let dir = 1;
+      for (let i = 0; i < n; i++) {
+        if (a.x >= centre(config.cols - 2)) dir = -1;
+        else if (a.x <= centre(1)) dir = 1;
+        tick(w, { a: go(dir) });
+      }
+    }
+
+    it("every tile takes 3 or 4 ticks off at once, so the slot is full after 42 ticks instead of 60", () => {
+      const w = recharging();
+      pace(w, 7);
+      expect([slot(w), walk(w)]).toEqual([[0, 53], [35, 0, 0]]);
+      for (const [left, cut, steps] of [[49, 3, 1], [37, 7, 2], [25, 11, 3], [13, 15, 4], [2, 18, 5]]) {
+        pace(w, steps === 1 ? 1 : 8); // 8 ticks per tile
+        expect([slot(w), walk(w)]).toEqual([[0, left], [0, cut, steps]]);
+      }
+      pace(w, 1);
+      expect([slot(w), walk(w)]).toEqual([[0, 1], [5, 18, 5]]);
+      pace(w, 1);
+      expect([slot(w), walk(w)]).toEqual([[1, 0], [0, 0, 0]]);
+      const still = recharging();
+      tick(still, {}, 59);
+      expect([slot(still), walk(still)]).toEqual([[0, 1], [0, 0, 0]]);
+      expect([config.walkCutTiles, config.walkCutTicks, config.walkCutMaxTicks]).toEqual([4, 15, 150]);
+    });
+
+    it("after a bomb that broke a crate walking fills the slot after 23 ticks, standing still after 30", () => {
+      const ticksToFill = (walks: boolean) => {
+        const w = arena({ a: [1, 1] });
+        noSink(w);
+        noCraters(w);
+        spawn<BombData>(w, { kind: "bomb", x: centre(8), y: centre(1), r: 1, data: { owner: "a", rootOwner: "a", fuse: 1, fuseMax: 1, range: 1, type: "normal", cx: 8, cy: 1 } });
+        setTile(w, 9, 1, "b");
+        tick(w);
+        expect([slot(w), walk(w)]).toEqual([[0, config.extraBombTicks - config.crateCutTicks], [0, 0, 0]]);
+        let n = 0;
+        for (; slot(w)[0] === 0; n++) if (walks) pace(w, 1); else tick(w);
+        return n;
+      };
+      expect([ticksToFill(true), ticksToFill(false)]).toEqual([23, 30]);
+    });
+
+    it("4 tiles take exactly 15 ticks off, 8 tiles exactly 30", () => {
+      const w = recharging(1000);
+      pace(w, 32);
+      expect([slot(w), walk(w)]).toEqual([[0, 1000 - 32 - 15], [0, 15, 4]]);
+      pace(w, 32);
+      expect([slot(w), walk(w)]).toEqual([[0, 1000 - 64 - 30], [0, 30, 8]]);
+    });
+
+    it("a cut that takes the rest fills the slot at once: the next press drops a bomb", () => {
+      const w = recharging(10);
+      pace(w, 7);
+      expect(slot(w)).toEqual([0, 3]);
+      pace(w, 1); // 2 left, and the tile is worth 3
+      expect([slot(w), walk(w)]).toEqual([[1, 0], [0, 0, 0]]);
+      tick(w, { a: bomb });
+      expect(bombs(w).map((b) => b.data.owner)).toEqual(["a"]);
+    });
+
+    it("px beyond a tile count towards the next one, and rounding never costs a step", () => {
+      const fast = recharging(1000);
+      pl(fast, "a").data.boost = 1000;
+      pace(fast, 25); // 6.5 px each
+      expect(walk(fast)[0]).toBeCloseTo(25 * 6.5 - 4 * config.cell);
+      expect([walk(fast).slice(1), slot(fast)]).toEqual([[15, 4], [0, 1000 - 25 - 15]]);
+      const short = recharging(1000);
+      pl(short, "a").data.walked = config.cell - config.moveSpeed - 1e-9;
+      pace(short, 1);
+      expect(walk(short)).toEqual([0, 3, 1]);
+    });
+
+    it("pushing against a wall, a brick or a bomb counts nothing", () => {
+      for (const what of ["wall", "brick", "bomb"]) {
+        const w = recharging(1000);
+        if (what === "brick") setTile(w, 2, 1, "b");
+        if (what === "bomb") spawn<BombData>(w, { kind: "bomb", x: centre(2), y: centre(1), r: 1, data: { owner: "x", rootOwner: "x", fuse: 500, fuseMax: 500, range: 1, type: "normal", cx: 2, cy: 1 } });
+        tick(w, { a: go(what === "wall" ? -1 : 1) }, 100);
+        expect({ what, walk: walk(w), slot: slot(w) }).toEqual({ what, walk: [0, 0, 0], slot: [0, 900] });
+      }
+    });
+
+    it("lining up at a corner counts the px it moves the player", () => {
+      const w = recharging();
+      pl(w, "a").x += 10;
+      tick(w, { a: go(0, 1) }, 3); // 10 px back to the column, then 5 px down
+      expect([pl(w, "a").x, pl(w, "a").y, walk(w)]).toEqual([centre(1), centre(1) + 5, [15, 0, 0]]);
+    });
+
+    it("jitter over a cell border counts only the px moved", () => {
+      const w = recharging(1000);
+      const a = pl(w, "a");
+      a.x = 2 * config.cell - 5;
+      const cells = new Set<number>();
+      for (let i = 0; i < 31; i++) {
+        tick(w, { a: go(i % 2 ? -1 : 1) });
+        cells.add(cellOf(a.x));
+      }
+      expect([[...cells].sort(), walk(w)]).toEqual([[1, 2], [35, 11, 3]]);
+      tick(w, { a: go(-1) });
+      expect(walk(w)).toEqual([0, 15, 4]);
+    });
+
+    it("with a full slot nothing is saved up", () => {
+      const w = recharging();
+      Object.assign(pl(w, "a").data, { bombs: 1, extraIn: 0 });
+      pace(w, 100);
+      expect([slot(w), walk(w)]).toEqual([[1, 0], [0, 0, 0]]);
+      Object.assign(pl(w, "a").data, { bombs: 0, extraIn: 60 });
+      pace(w, 1);
+      expect(walk(w)).toEqual([5, 0, 0]);
+    });
+
+    it("a new recharge starts without progress, and so does every way the slot gets full", () => {
+      const w = arena({ a: [1, 1] });
+      Object.assign(pl(w, "a").data, { walked: 20, walkCut: 30, steps: 8 });
+      blastOnce(w);
+      expect([slot(w), walk(w)]).toEqual([[0, 60], [0, 0, 0]]);
+
+      const ways: Record<string, (w: World) => void> = {
+        time: (w) => { pl(w, "a").data.extraIn = 1; tick(w); },
+        crates: (w) => {
+          pl(w, "a").data.crates = config.cratesPerRefund - 1;
+          setTile(w, 9, 1, "b");
+          spawn<BombData>(w, { kind: "bomb", x: centre(8), y: centre(1), r: 1, data: { owner: "b", rootOwner: "a", fuse: 1, fuseMax: 1, range: 1, type: "normal", cx: 8, cy: 1 } });
+          tick(w);
+        },
+        knockout: (w) => { pl(w, "b").data.bombs = 0; hit(w, "b", "a"); },
+        round: (w) => { rd(w).ticksLeft = 1; tick(w, {}, config.resultsSeconds * config.tickHz + 1); },
+      };
+      for (const [way, fill] of Object.entries(ways)) {
+        const w = arena({ a: [1, 1], b: [13, 11] });
+        Object.assign(pl(w, "a").data, { bombs: 0, extraIn: 500, walked: 20, walkCut: 30, steps: 8 });
+        fill(w);
+        expect({ way, slot: slot(w), walk: walk(w) }).toEqual({ way, slot: [1, 0], walk: [0, 0, 0] });
+      }
+    });
+
+    it("a shove counts nothing", () => {
+      const w = recharging();
+      put(w, "a", 8, 5);
+      spawn<BombData>(w, { kind: "bomb", x: centre(5), y: centre(5), r: 1, data: { owner: "x", rootOwner: "x", fuse: 1, fuseMax: 1, range: 2, type: "normal", cx: 5, cy: 5 } });
+      tick(w);
+      expect([cellOf(pl(w, "a").x), slot(w), walk(w)]).toEqual([9, [0, 59], [0, 0, 0]]);
+    });
+
+    it("the own knockout loses the px but not the tiles and cuts made; drifting as a ghost and the respawn count nothing", () => {
+      const w = recharging(1000);
+      pace(w, 44);
+      expect([slot(w), walk(w)]).toEqual([[0, 938], [20, 18, 5]]);
+      hit(w, "a", "x");
+      expect([slot(w), walk(w)]).toEqual([[0, 937], [0, 18, 5]]);
+      const x = pl(w, "a").x;
+      tick(w, { a: go(-1) }, config.respawnTicks - 1);
+      expect([pl(w, "a").data.dead, pl(w, "a").x < x - 2 * config.cell, walk(w)]).toEqual([true, true, [0, 18, 5]]);
+      tick(w);
+      expect([pl(w, "a").data.dead, slot(w), walk(w)]).toEqual([false, [0, 937 - config.respawnTicks], [0, 18, 5]]);
+      put(w, "a", 1, 1);
+      pace(w, 8);
+      expect(walk(w)).toEqual([0, 22, 6]); // the sum goes on where it was
+    });
+
+    it("takes at most 150 ticks (10 s) off one recharge, then counts no further", () => {
+      const w = recharging(1000);
+      pace(w, 319);
+      expect([slot(w), walk(w)]).toEqual([[0, 1000 - 319 - 146], [35, 146, 39]]);
+      pace(w, 1);
+      expect([slot(w), walk(w)]).toEqual([[0, 1000 - 320 - 150], [0, 150, 40]]);
+      pace(w, 200);
+      expect([slot(w), walk(w)]).toEqual([[0, 1000 - 520 - 150], [0, 150, 40]]);
+    });
+  });
+
   it("over a whole bot round nobody has more than one bomb, and an empty slot always recharges", () => {
     const w = createWorld(5);
     rules.init!(w);
@@ -933,16 +1124,126 @@ describe("bomb slot", () => {
     const w = arena({ a: [1, 1], bot: [5, 5] });
     noSink(w);
     setTile(w, 5, 2, "b"); // worth a bomb, had it one
-    Object.assign(pl(w, "bot").data, { bombs: 0, extraIn: config.extraBombTicks });
+    Object.assign(pl(w, "bot").data, { bombs: 0, extraIn: 90 }); // long enough to recharge through the whole loop
     const seen = new Set<number>();
     for (let t = 1; t < config.extraBombTicks; t++) {
       const inp = rules.bot!(w, "bot", 1);
       expect(inp.action).toBe(false);
       tick(w, { bot: inp, a: t % 60 === 1 ? bomb : idle });
+      expect(pl(w, "bot").data.bombs).toBe(0);
       seen.add(idx(cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)));
     }
     expect(seen.size).toBeGreaterThan(5);
     expect(pl(w, "bot").data.deaths).toBe(0);
+  });
+});
+
+describe("bots walk their recharge shorter", () => {
+  /** A bot alone with an empty slot, and nothing coming up that could disturb it. */
+  function lone(cx: number, cy: number): World {
+    const w = arena({ bot: [cx, cy] });
+    noSink(w);
+    noCraters(w);
+    rd(w).speedIn = 1e9;
+    delete w.entities[REACTOR_ID];
+    rd(w).reactorIn = 1e9;
+    Object.assign(pl(w, "bot").data, { bombs: 0, extraIn: config.extraBombTicks });
+    return w;
+  }
+  /** Lets bot n play until its slot is full; returns the ticks that took and the cells it was on, one entry per change. */
+  function refill(w: World, n: number): { ticks: number; path: number[] } {
+    const at = () => idx(cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y));
+    const path = [at()];
+    let ticks = 0;
+    while (pl(w, "bot").data.bombs === 0) {
+      tick(w, { bot: rules.bot!(w, "bot", n) });
+      ticks++;
+      if (at() !== path[path.length - 1]) path.push(at());
+    }
+    return { ticks, path };
+  }
+  const EARLY = 42; // 5 tiles of 8 ticks take 18 of the 60 off; the 6th would need 48 ticks of walking
+
+  it("in the open they never pause or turn back, so the slot is full 18 ticks early", () => {
+    for (let n = 0; n < 12; n++) {
+      for (const [cx, cy] of [[5, 5], [1, 1], [13, 6], [7, 11]] as const) {
+        const { ticks, path } = refill(lone(cx, cy), n);
+        expect({ n, cx, cy, ticks }).toEqual({ n, cx, cy, ticks: EARLY });
+        expect(path.some((c, i) => i > 1 && c === path[i - 2])).toBe(false);
+      }
+    }
+  });
+
+  it("in a pocket of two cells they go to and fro between the middles, in one of a single cell they stay", () => {
+    const w = lone(1, 1);
+    setTile(w, 1, 2, "#");
+    setTile(w, 3, 1, "#");
+    const xs: number[] = [];
+    for (let t = 0; t < EARLY; t++) {
+      tick(w, { bot: rules.bot!(w, "bot", 1) });
+      xs.push(pl(w, "bot").x);
+    }
+    expect(pl(w, "bot").data.bombs).toBe(1);
+    const turns = xs.filter((x, i) => i > 0 && i < xs.length - 1 && (x - xs[i - 1]) * (xs[i + 1] - x) < 0);
+    expect(turns.length).toBeGreaterThanOrEqual(4);
+    expect(turns.every((x) => x === centre(1) || x === centre(2))).toBe(true);
+
+    const cell = lone(1, 1);
+    setTile(cell, 1, 2, "#");
+    setTile(cell, 2, 1, "#");
+    expect(refill(cell, 1)).toEqual({ ticks: config.extraBombTicks, path: [idx(1, 1)] });
+  });
+
+  it("fleeing without a bomb to drop, they go two steps further for a safe place with room to walk", () => {
+    // The bomb burns the top row up to (6,1). One step down from the bot is a dead end of one cell; right of the fire is room.
+    const flee = (bombsHeld: number) => {
+      const w = lone(5, 1);
+      setTile(w, 5, 2, ".");
+      setTile(w, 5, 3, "#");
+      for (const x of [1, 2, 3]) setTile(w, x, 1, "#");
+      Object.assign(pl(w, "bot").data, bombsHeld ? { bombs: 1, extraIn: 0 } : {});
+      spawn<BombData>(w, { kind: "bomb", x: centre(4), y: centre(1), r: 1, data: { owner: "x", rootOwner: "x", fuse: 45, fuseMax: 45, range: 2, type: "normal", cx: 4, cy: 1 } });
+      const { dx, dy } = rules.bot!(w, "bot", 1);
+      return [dx, dy];
+    };
+    expect(flee(0)).toEqual([1, 0]);
+    expect(flee(1)).toEqual([0, 1]); // armed: the nearest safe cell, as ever
+  });
+
+  it("over whole rounds they walk nearly whenever a safe step exists, and never step from safety into danger", () => {
+    let could = 0, moved = 0;
+    const wrong: unknown[] = [];
+    for (const seed of [1, 2, 3]) {
+      const w = createWorld(seed);
+      rules.init!(w);
+      const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
+      for (const id of ids) joinPlayer(w, rules, id, id);
+      while (rd(w).phase === "play") {
+        const danger = dangerCells(w, rd(w));
+        const laid = new Set(bodies<BombData>(w, "bomb").map((b) => idx(b.data.cx, b.data.cy)));
+        const safe = (i: number) => rd(w).tiles[i] === "." && !laid.has(i) && !danger.has(i);
+        const free = ids.filter((id) => {
+          const { x, y, data: d } = pl(w, id);
+          const c = idx(cellOf(x), cellOf(y));
+          return !d.dead && d.extraIn > 1 && !danger.has(c) && DIRS.some(([dx, dy]) => safe(c + dx + dy * config.cols));
+        });
+        const was = new Map(free.map((id) => [id, idx(cellOf(pl(w, id).x), cellOf(pl(w, id).y))]));
+        const inputs = Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)]));
+        const shoves = new Map(free.map((id) => [id, pl(w, id).data.shoved]));
+        tick(w, inputs);
+        for (const id of free) {
+          const p = pl(w, id);
+          if (p.data.dead || p.data.shoved > shoves.get(id)!) continue; // knocked out or pushed, not walked
+          could++;
+          if (p.vx || p.vy) moved++;
+          const c = idx(cellOf(p.x), cellOf(p.y));
+          if (c !== was.get(id) && danger.has(c)) wrong.push([seed, w.tick, id, c]);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(could).toBeGreaterThan(3000);
+    expect(moved / could).toBeGreaterThan(0.95); // measured 0.99, and 0.79 when they walked to a target and waited there
   });
 });
 
@@ -3408,7 +3709,7 @@ describe("bots and determinism", () => {
     let resets = 0, kept = 0, banked = 0, lost = 0, inherited = 0; // lost: by the victims, inherited shares included
     type Was = Pick<PlayerData, "ko" | "pend" | "pendIn" | "lead" | "deaths"> & { round: number; phase: string };
     const last = new Map<string, Was>();
-    botRun(5, (config.roundSeconds + config.resultsSeconds + 20) * config.tickHz, (w) => {
+    botRun(8, (config.roundSeconds + config.resultsSeconds + 20) * config.tickHz, (w) => {
       const { round, phase } = rd(w);
       const all = bodies<PlayerData>(w, "player");
       const max = Math.max(...all.map((p) => p.data.ko));

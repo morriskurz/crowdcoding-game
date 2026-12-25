@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Camera } from "@tcg/kit";
-import type { Entity } from "@tcg/shared";
+import { createWorld, joinPlayer, runTick, type Entity } from "@tcg/shared";
 import { bombSlot, chargeShare, closeUpFor, drawBackground, drawEntity, drawOverlay, GOAL_TEXT, heavyRing, hudLayout, nameStyle, onSnapshot, placeText, playerColor, reactorCharge, reactorReach, spectateTarget, spillRing, spillScale, statusLine, type Box, type Obstacle } from "./assets.js";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
+import { CRATER, HEAVY_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, rules, SHIELD_PICKUP, SPEED_PICKUP, SPILL_BOMB, WATER } from "./rules.js";
 
 type Ents = Record<string, Entity>;
 
@@ -806,6 +806,319 @@ describe("crate shards", () => {
     expect(overlay(t).shards).toHaveLength(60);
     expect(overlay(t + 1).shards).toEqual([]);
     expect(overlay(breakCrate()).shards).toHaveLength(4);
+  });
+});
+
+describe("footprints", () => {
+  const C = config.cell, T = config.extraBombTicks, STEP = config.moveSpeed, TILE = C / STEP; // TILE: ticks per tile
+  /** Ticks the first n tiles took off. */
+  const cutOf = (n: number) => Math.floor((n * config.walkCutTicks) / config.walkCutTiles);
+  const WHITE = "#ffffff";
+  type Print = { x: number; y: number; turn: number; alpha: number; lit: boolean; long: number };
+  beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recorder().ctx }) }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** Records every shoe print (a sole and a heel in one path), and the white circles around bomb icons. */
+  function recorder() {
+    const prints: Print[] = [], glows: Array<{ x: number; y: number }> = [];
+    let at = { x: 0, y: 0 }, turn = 0, tips: number[] = [], rx = 0;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "translate") return (x: number, y: number) => { at = { x, y }; turn = 0; };
+        if (prop === "rotate") return (a: number) => { turn = a; };
+        if (prop === "beginPath") return () => { tips = []; };
+        if (prop === "ellipse") return (x: number, _y: number, r: number) => { if (!tips.length) rx = r; tips.push(x - r, x + r); };
+        // The last of the layers, without an edge around it.
+        if (prop === "fill") return () => { if (tips.length === 4 && rx === 4.8) prints.push({ ...at, turn, alpha: Number(t.globalAlpha), lit: t.fillStyle === WHITE, long: Math.max(...tips) - Math.min(...tips) }); };
+        if (prop === "arc") return (x: number, y: number, r: number) => { if (t.strokeStyle === WHITE && r >= ICON_R && r < 14) glows.push({ x, y }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return prop in t ? t[prop as string] : () => undefined;
+      },
+    });
+    return { ctx, prints, glows };
+  }
+  const floor = (time: number) => { const c = recorder(); drawBackground(c.ctx, mockFx(time)); return c.prints; };
+  const air = (time: number) => { const c = recorder(); drawOverlay(c.ctx, mockFx(time)); return { prints: c.prints, glows: c.glows }; };
+
+  const round = (tick = 0, more: Record<string, unknown> = {}): Entity => {
+    const e = roundEnt();
+    Object.assign(e.data as object, { ticksLeft: 2000 - tick, ...more });
+    return e;
+  };
+  const walker = (x: number, d: Record<string, unknown>, id = "a", y = 60): Entity => {
+    const e = ent(id, "player", { bombs: 0, extraIn: 0, walked: 0, walkCut: 0, steps: 0, crates: 0, fx: 1, fy: 0, ...d }, x, y);
+    e.vx = config.moveSpeed;
+    return e;
+  };
+  const full = { bombs: 1, extraIn: 0 };
+  /** The data after `tick` ticks of walking since the start of a recharge of T + extra ticks, as in the rules. */
+  const after = (tick: number, extra = 0) => {
+    const steps = Math.floor(tick / TILE), walkCut = cutOf(steps);
+    return { extraIn: T + extra - tick - walkCut, walked: (tick % TILE) * STEP, steps, walkCut };
+  };
+
+  let now = 90000;
+  /** Player "a" walks right along a row from x = 60 while recharging, for `ticks` ticks, `step` per snapshot. */
+  function walk(ticks: number, step = 1, extra = 0, fx: Record<string, unknown> = {}) {
+    now += 10;
+    onSnapshot(null, { round: round() }, mockFx(now)); // nothing left over
+    let tick = 0, last: Ents = { round: round(), a: walker(60, { extraIn: T + extra }) };
+    onSnapshot(null, last, mockFx(now));
+    const go = (d: Record<string, unknown> = after(tick + step, extra), ticks = step, more: Ents = {}, r: Record<string, unknown> = {}) => {
+      tick += ticks;
+      now += ticks / config.tickHz;
+      const next: Ents = { round: round(tick, r), a: walker(60 + tick * config.moveSpeed, d), ...more };
+      const f = Object.assign(mockFx(now), fx);
+      onSnapshot(last, next, f);
+      last = next;
+      return f;
+    };
+    while (tick + step <= ticks) go();
+    return { go, tick: () => tick, last: () => last };
+  }
+
+  it("lie in pairs of 16 px prints in the middle of each tile, across the walking line and pointing along it", () => {
+    walk(3);
+    expect(floor(now + 0.3)).toEqual([]);
+    for (const step of [1, 3]) {
+      walk(6, step);
+      const [l, r, ...more] = floor(now + 0.3);
+      expect(more).toEqual([]);
+      for (const p of [l, r]) expect(p).toMatchObject({ alpha: 1, turn: 0, lit: false });
+      expect(l.long).toBeCloseTo(16);
+      expect((l.x + r.x) / 2).toBeCloseTo(60 + C / 2);
+      expect((l.y + r.y) / 2).toBeCloseTo(60);
+      expect(Math.abs(l.y - r.y)).toBeGreaterThan(12);
+      expect(floor(now + 30)).toHaveLength(2); // they stay until the tile pays
+      expect(air(now + 0.3).prints).toEqual([]);
+    }
+  });
+
+  it("go around a corner, not across the pillar in it", () => {
+    now += 10;
+    const q = walker(100, { extraIn: 50, walked: 0 }), p = walker(110, { extraIn: 45, walked: 35 }, "a", 85);
+    onSnapshot(null, { round: round() }, mockFx(now));
+    onSnapshot({ round: round(), a: q }, { round: round(7), a: p }, mockFx(now));
+    const [l, r] = floor(now + 0.3);
+    expect((l.x + r.x) / 2).toBeCloseTo(110);
+    expect((l.y + r.y) / 2).toBeCloseTo(70);
+  });
+
+  it("are not there with a full slot, standing still, or for a ghost", () => {
+    for (const [name, d] of [["full", full], ["still", { extraIn: 30 }], ["ghost", { extraIn: 30, dead: true }], ["ghost with progress", { extraIn: 30, walked: 30, dead: true }]] as const) {
+      const w = walk(0);
+      for (let i = 0; i < 12; i++) w.go(d);
+      expect(floor(now + 0.3), name).toEqual([]);
+      expect(air(now + 0.3).prints, name).toEqual([]);
+    }
+  });
+
+  it("light up when their tile pays, fly to the icon once, and leave a ghost that fades", () => {
+    for (const step of [1, 3]) {
+      const w = walk(TILE - 1, step);
+      expect(floor(now + 0.1).some((p) => p.lit)).toBe(false);
+      w.go();
+      const t = now, a = w.last().a, icon = { x: a.x, y: a.y - 14 - 3 - ICON_R - 1.4 - 0.6 };
+      expect(floor(t + 0.15).map((p) => [p.lit, p.alpha])).toEqual([[true, 1], [true, 1]]);
+      expect(air(t + 0.15).prints).toEqual([]);
+      expect(air(t + 0.4).prints.map((p) => p.lit)).toEqual([true, true]);
+      const far = (s: number) => { const [p] = air(t + s).prints; return Math.hypot(p.x - icon.x, p.y - icon.y); };
+      expect(far(0.55)).toBeLessThan(far(0.4));
+      const ghosts = floor(t + 0.5);
+      expect(ghosts).toHaveLength(2);
+      expect(ghosts.every((p) => !p.lit && p.alpha > 0.1 && p.alpha < 0.5)).toBe(true);
+      const glow = air(t + 0.7).glows;
+      expect(glow).toHaveLength(1);
+      expect(Math.hypot(glow[0].x - icon.x, glow[0].y - icon.y)).toBeLessThan(1);
+      w.go({ ...after(w.tick()), extraIn: 40 }); // no further tile: no second flight
+      expect(air(t + 0.4).prints).toHaveLength(2);
+      expect(floor(t + 1.2)).toEqual([]);
+      expect(air(t + 1.2)).toEqual({ prints: [], glows: [] });
+    }
+  });
+
+  it("fly once per paid tile, several tiles in one snapshot one after the other", () => {
+    const w = walk(0, 3 * TILE);
+    w.go();
+    const t = now;
+    expect(floor(t + 0.1).filter((p) => p.lit)).toHaveLength(6);
+    expect([...new Set(floor(t + 0.1).map((p) => Math.floor((p.x - 60) / C)))]).toHaveLength(3); // each in its own tile
+    expect(air(t + 0.25).prints).toHaveLength(1);
+    expect(air(t + 0.55).prints).toHaveLength(6);
+    expect(air(t + 0.8).prints.length).toBeLessThan(4);
+    expect(air(t + 1.4)).toEqual({ prints: [], glows: [] });
+  });
+
+  /** As many ticks more or less at the start that `left` remain after `ticks` ticks of walking. */
+  const extraFor = (ticks: number, left: number) => left - after(ticks).extraIn;
+
+  it("fly too when the tile itself fills the slot", () => {
+    for (const step of [1, 3]) {
+      const at = step === 1 ? TILE - 1 : 6;
+      const w = walk(at, step, extraFor(TILE - 1, 3)); // 2 ticks left when the tile pays 3
+      w.go(full);
+      const t = now;
+      w.go(full);
+      expect(floor(t + 0.15).every((p) => p.lit), `${step}`).toBe(true);
+      expect(air(t + 0.4).prints, `${step}`).toHaveLength(2);
+      expect(floor(t + 1.2), `${step}`).toEqual([]);
+      expect(air(t + 1.2).prints, `${step}`).toEqual([]);
+    }
+  });
+
+  it("fly for the tiles paid before the slot filled in the same snapshot, not for the one under way", () => {
+    const w = walk(6, 1, extraFor(6, 10)); // pays 3 at the 8th tick, runs out by time 5 ticks later
+    w.go(full, 8);
+    expect(air(now + 0.4).prints).toHaveLength(2);
+  });
+
+  it("fade without a flight when something else fills the slot, or the player is knocked out", () => {
+    const near = TILE - 1; // one tick before the tile pays
+    for (const [name, extra, next] of [
+      ["time", extraFor(near, 1), full],
+      ["crates", extraFor(near, 25), { ...full, crates: 1 }],
+      ["the 5th crate", 0, { ...full, crates: 5 }],
+      ["a knockout", 0, { ...full, pend: 1 }],
+      ["knocked out", 0, { extraIn: 20, dead: true, deaths: 1 }],
+    ] as Array<[string, number, Record<string, unknown>]>) {
+      const w = walk(near, 1, extra);
+      w.go(next);
+      const fading = floor(now + 0.2);
+      expect(fading, name).toHaveLength(2);
+      expect(fading.every((p) => !p.lit && p.alpha > 0 && p.alpha < 1), name).toBe(true);
+      expect(air(now + 0.4).prints, name).toEqual([]);
+      expect(floor(now + 0.45), name).toEqual([]);
+    }
+  });
+
+  it("drop a flight that has not begun when the player is knocked out or a new round starts", () => {
+    for (const [d, r] of [[{ extraIn: 20, dead: true, deaths: 1 }, {}], [full, { round: 2 }]] as const) {
+      const w = walk(TILE);
+      w.go(d, 1, {}, r);
+      expect(floor(now + 0.1).map((p) => p.lit)).toEqual([false, false]);
+      for (const s of [0.2, 0.4, 0.7]) expect(air(now + s)).toEqual({ prints: [], glows: [] });
+      expect(floor(now + 0.45)).toEqual([]);
+    }
+  });
+
+  it("start anew with every recharge", () => {
+    const w = walk(TILE - 2);
+    w.go({ extraIn: T, walked: 0 }, 1); // left > was: a new one
+    expect(floor(now + 0.1).every((p) => p.alpha < 1)).toBe(true);
+    w.go({ extraIn: T - 5, walked: 25 }, 5);
+    expect(floor(now + 0.3).filter((p) => p.alpha === 1)).toHaveLength(2);
+    expect(air(now + 0.4).prints).toEqual([]);
+  });
+
+  it("are gone at once on water, craters, or when the player left, lit or not", () => {
+    for (const ticks of [TILE - 2, TILE]) {
+      for (const tile of [WATER, CRATER]) {
+        const w = walk(ticks);
+        const tiles = [...".".repeat(config.cols * config.rows)];
+        tiles[config.cols + 1] = tiles[config.cols + 2] = tile;
+        w.go(undefined, 1, {}, { tiles: tiles.join("") });
+        expect(floor(now + 0.1), tile).toEqual([]);
+        expect(air(now + 0.4).prints, tile).toEqual([]);
+      }
+      const w = walk(ticks);
+      onSnapshot(w.last(), { round: round() }, mockFx(now));
+      expect(floor(now)).toEqual([]);
+      expect(air(now + 0.4).prints).toEqual([]);
+    }
+  });
+
+  /** The orange arc and its bright part around the icon of `e`, as shares of the ring. */
+  function arcs(e: Entity, time: number) {
+    const out: Array<{ style: string; share: number }> = [];
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "arc") return (_x: number, _y: number, r: number, from: number, to: number) => { if (r === ICON_R) out.push({ style: String(t.strokeStyle), share: (to - from) / (2 * Math.PI) }); };
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return prop in t ? t[prop as string] : () => undefined;
+      },
+    });
+    drawEntity(ctx, e, mockFx(time));
+    const share = (style: string) => out.filter((a) => a.style === style).map((a) => a.share);
+    return { orange: share("#ff9a1f")[0], flash: share(WHITE) };
+  }
+
+  it("make the icon's arc jump by what the tile paid, with a flash, when they land", () => {
+    const w = walk(TILE);
+    const a = w.last().a, left = after(TILE).extraIn;
+    const before = arcs(a, now + 0.55), landed = arcs(a, now + 0.65);
+    expect(before.orange).toBeCloseTo(1 - (left + 3) / T);
+    expect(before.flash).toEqual([]);
+    expect(landed.orange).toBeCloseTo(1 - left / T);
+    expect(landed.flash).toHaveLength(1);
+    expect(landed.flash[0]).toBeCloseTo(3 / T);
+    expect(arcs(a, now + 1.1).flash).toEqual([]);
+    const two = walk(0, 2 * TILE);
+    two.go(); // two tiles at once: two jumps
+    const b = two.last().a, end = after(2 * TILE).extraIn;
+    expect([0.55, 0.65, 0.75].map((s) => Math.round((1 - arcs(b, now + s).orange) * T))).toEqual([end + 7, end + 4, end]);
+  });
+
+  it("play one soft sound per paid tile, for the local player only", () => {
+    for (const me of ["a", "b"]) {
+      const f = { me, sfx: { play: vi.fn() } };
+      walk(TILE - 1, 1, 0, f);
+      expect(f.sfx.play).not.toHaveBeenCalled();
+      walk(3 * TILE + 2, 1, 0, f);
+      expect(f.sfx.play).toHaveBeenCalledTimes(me === "a" ? 3 : 0);
+      for (const [name, o] of f.sfx.play.mock.calls) expect([name, o.volume < 0.3]).toEqual(["blip", true]);
+    }
+  });
+
+  it("follow the real rules: one flight per tile walked, until the slot is full", () => {
+    for (const [every, extraIn] of [[1, T], [3, T], [1, T - config.crateCutTicks], [3, T - config.crateCutTicks]]) {
+      now += 10;
+      const w = createWorld(7);
+      rules.init!(w);
+      joinPlayer(w, rules, "a", "a");
+      const at = () => w.entities["a"] as unknown as Entity & { data: Record<string, any> };
+      const board = w.entities["round"].data as Record<string, unknown>;
+      const open = [...".".repeat(config.cols * config.rows)];
+      for (let x = 0; x < config.cols; x++) open[x] = open[x + 2 * config.cols] = "#";
+      for (const y of [0, 1, 2]) open[y * config.cols] = open[(y + 1) * config.cols - 1] = "#";
+      Object.assign(board, { tiles: open.join(""), sinkIn: 1e9, craterIn: 1e9, speedIn: 1e9 });
+      Object.assign(at(), { x: 60, y: 60 });
+      Object.assign(at().data, { bombs: 0, extraIn, protect: 0 });
+      const snap = () => structuredClone(w.entities) as unknown as Ents;
+      const f = mockFx(now);
+      f.me = "a";
+      let last = snap(), ticks = 0;
+      onSnapshot(null, last, f);
+      while (at().data.bombs === 0 || ticks % every) {
+        runTick(w, rules, { a: { dx: 1, dy: 0, action: false } });
+        if (++ticks % every) continue;
+        const next = snap();
+        f.time = now + ticks / config.tickHz;
+        onSnapshot(last, next, f);
+        last = next;
+      }
+      const filled = extraIn === T ? 42 : 23, tiles = Math.floor(filled / TILE); // the ticks rules.test.ts expects
+      expect(ticks, `${every}`).toBe(Math.ceil(filled / every) * every);
+      expect(f.sfx.play.mock.calls.filter(([n]: string[]) => n === "blip"), `${every} ${extraIn}`).toHaveLength(tiles);
+      expect(air(f.time + 0.21).prints.length, `${every} ${extraIn}`).toBeGreaterThan(0); // the last pair is on its way
+    }
+  });
+
+  it("are never more than 320 on the floor and 120 in the air", () => {
+    now += 10;
+    const N = 200;
+    const crowd = (tick: number): Ents => ({
+      round: round(tick), ...Object.fromEntries(Array.from({ length: N }, (_, i) => [`p${i}`, walker(60 + tick * STEP, after(tick), `p${i}`, 60 + (i % 11) * C)])),
+    });
+    onSnapshot(null, { round: round() }, mockFx(now));
+    onSnapshot(crowd(0), crowd(TILE - 1), mockFx(now));
+    expect(floor(now + 0.3)).toHaveLength(320);
+    onSnapshot(crowd(TILE - 1), crowd(TILE), mockFx(now + 0.1));
+    expect(floor(now + 0.2).filter((p) => p.lit)).toHaveLength(120);
+    expect(air(now + 0.5).prints).toHaveLength(120);
+    expect(air(now + 3).prints).toEqual([]);
+    walk(TILE);
+    expect(air(now + 0.4).prints).toHaveLength(2);
   });
 });
 

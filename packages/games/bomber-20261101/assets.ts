@@ -27,6 +27,28 @@ const SHARD_SECS = 0.45; // one flight
 const SHARD_STAGGER = 0.05; // s between the pieces of one crate
 const SHARD_GLOW_SECS = 0.12; // the icon's ring lights up this long where one lands
 const SHARD_LIGHT = "#ffe3c2"; // their lit top edge, and that glow
+const FOOT_EDGE = 1.8; // px of dark edge around a print
+const FOOT_SPREAD = 8; // px from the walking line to the middle of a print: clear of the trail on that line
+const FOOT_STRIDE = 5; // px one foot of a pair is ahead of the middle, and the other behind
+const FOOT_DARK = "#0b0e14";
+const FOOT_LIGHT = "#ffffff"; // lit prints, and the pulse where they land
+const FOOT_DELAY = 0.08; // s until a new print shows: the drawn player lags behind the snapshots
+const FOOT_IN_SECS = 0.08;
+const FOOT_OUT_SECS = 0.4; // the prints of a tile that never paid fade this long
+const FOOT_LIT_SECS = 0.2; // the prints of a paid tile light up on the floor this long before they take off
+const FOOT_GHOST_SECS = 0.9; // what they leave on the floor fades this long: the walked path
+const FOOT_GHOST_ALPHA = 0.5;
+const FOOT_STAGGER = 0.08; // s between the two prints of a pair: one step, then the other
+const FOOT_BEND = 0.25; // how far the two swing apart on their way, as a share of its length
+const TILE_STAGGER = 0.12; // s between two tiles paid in one snapshot
+const FOOT_FLY_SECS = 0.4;
+const FOOT_FLY_SCALE = 1.35; // size at take-off, against the floor
+const FOOT_LAND_SCALE = 0.8; // and at the icon
+const FOOT_GLOW_SECS = 0.22;
+const FOOT_PULSE = 9; // px the ring around the icon grows as prints land
+const CUT_FLASH_SECS = 0.4; // the part of the recharge arc that a tile added stays bright this long
+const PRINTS_MAX = 320; // on the floor at once, over all players
+const FOOT_FLIGHTS_MAX = 120; // in the air at once, over all players
 const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player; also the pot of pending knockouts
 const POT_TRACK = "#5a4310"; // under the pot's ring, where its time is used up
 const POT_PULSE = 1.2; // the badge's size at the peak of a beat, against its smallest
@@ -127,8 +149,14 @@ interface Shatter { x: number; y: number; r: number; seq: number; t0: number; sh
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
 const refundPops = new Map<string, number>(); // when (fx.time) a player's bomb came back for their 5th crate
 const popMarks: Array<Point & { t: number }> = []; // those pops at their icons in this frame, t = 0..1; the overlay draws them over fire and particles
-interface Shard { owner: string; x: number; y: number; bend: number; spin: number; t0: number } // bend: how far its path swings out, as a share of its length
-const shards: Shard[] = []; // crate pieces on their way to a bomb icon
+/** Something on its way to a bomb icon. bend: how far its path swings out, as a share of its length; turn: rad, for its look. */
+interface Flight { owner: string; x: number; y: number; bend: number; turn: number; t0: number }
+const shards: Flight[] = []; // crate pieces; turn = how far they spin
+const footFlights: Flight[] = []; // prints of paid tiles; turn = the walking direction. They lie on the floor until t0
+/** lift: when (fx.time) it takes off and leaves a ghost, Infinity until its tile pays. out: when it starts to fade without a flight. */
+interface Footprint { owner: string; x: number; y: number; turn: number; side: number; t0: number; lift: number; out: number }
+const prints: Footprint[] = [];
+const cutJumps = new Map<string, Array<{ t0: number; ticks: number }>>(); // paid tiles by player id: the icon's arc jumps by each at its t0, when its prints land
 const iconSpots = new Map<string, Point>(); // the bomb icons as drawn in this frame, by player id
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
@@ -640,6 +668,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawDoomedFoam(ctx, doomed);
   }
   ctx.restore();
+  drawPrints(ctx, fx.time);
   drawReactorReach(ctx, tiles);
   drawReactorRespawn(ctx, fx);
   drawCraterWarning(ctx, fx.time);
@@ -859,52 +888,231 @@ function throwShards(cx: number, cy: number, x: number, y: number, prev: Readonl
   for (let i = 0; i < SHARDS_PER_CRATE && shards.length < SHARDS_MAX; i++) {
     const a = Math.PI * (0.25 + i / 2); // one from each corner of the crate
     const side = i % 2 ? 1 : -1;
-    shards.push({ owner, x: x + Math.cos(a) * C * 0.3, y: y + Math.sin(a) * C * 0.3, bend: side * (0.12 + 0.05 * i), spin: side * (5 + i), t0: fx.time + i * SHARD_STAGGER });
+    shards.push({ owner, x: x + Math.cos(a) * C * 0.3, y: y + Math.sin(a) * C * 0.3, bend: side * (0.12 + 0.05 * i), turn: side * (5 + i), t0: fx.time + i * SHARD_STAGGER });
   }
 }
 
-/** Crate pieces in flight, over bricks, fire and players. They follow the icon, and its ring lights up as they land. */
-function drawShards(ctx: CanvasRenderingContext2D, fx: Fx): void {
+/** Draws what flies to the bomb icons, over bricks, fire and players. It follows the icon, and its ring lights up as it lands,
+ *  growing by `pulse` px.
+ *  `piece` draws one at (0, 0) in arena px, t = 0..1 of its way; `heading` is the direction to the icon. */
+function drawFlights(ctx: CanvasRenderingContext2D, fx: Fx, list: Flight[], secs: number, glowSecs: number, glowColor: string, pulse: number, piece: (s: Flight, t: number, heading: number) => void): void {
   const glows = new Map<string, number>(); // by player id: one glow each, however many pieces land
   const z = fx.camera.zoom;
-  const size = SHARD_PX + 2 * SHARD_EDGE;
-  for (let i = shards.length - 1; i >= 0; i--) {
-    const s = shards[i];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const s = list[i];
     const age = fx.time - s.t0;
     const e = latest[s.owner];
-    if (!e || age >= SHARD_SECS + SHARD_GLOW_SECS) { shards.splice(i, 1); continue; }
-    if (age >= SHARD_SECS) {
-      glows.set(s.owner, Math.max(glows.get(s.owner) ?? 0, 1 - (age - SHARD_SECS) / SHARD_GLOW_SECS));
+    if (!e || age >= secs + glowSecs) { list.splice(i, 1); continue; }
+    if (age >= secs) {
+      glows.set(s.owner, Math.max(glows.get(s.owner) ?? 0, 1 - (age - secs) / glowSecs));
       continue;
     }
     const to = iconSpots.get(s.owner) ?? bombIconAt(e); // not drawn: off screen
-    const t = clamp(age / SHARD_SECS, 0, 1);
+    const t = clamp(age / secs, 0, 1);
     const k = t * t * (3 - 2 * t);
     const dx = to.x - s.x, dy = to.y - s.y, out = s.bend * Math.sin(k * Math.PI);
     const at = fx.camera.worldToScreen(s.x + dx * k - dy * out, s.y + dy * k + dx * out);
     ctx.save();
     ctx.translate(at.x, at.y);
-    ctx.rotate(s.spin * t);
     ctx.scale(z, z);
-    ctx.fillStyle = "#1a0d06";
-    ctx.fillRect(-size / 2, -size / 2, size, size);
-    ctx.fillStyle = CRATE_COLOR;
-    ctx.fillRect(-SHARD_PX / 2, -SHARD_PX / 2, SHARD_PX, SHARD_PX);
-    ctx.fillStyle = SHARD_LIGHT;
-    ctx.fillRect(-SHARD_PX / 2, -SHARD_PX / 2, SHARD_PX, 2);
+    piece(s, t, Math.atan2(dy, dx));
     ctx.restore();
   }
   for (const [id, glow] of glows) {
     const to = iconSpots.get(id) ?? bombIconAt(latest[id]);
     const at = fx.camera.worldToScreen(to.x, to.y);
     ctx.globalAlpha = glow;
-    ctx.strokeStyle = SHARD_LIGHT;
+    ctx.strokeStyle = glowColor;
     ctx.lineWidth = (ICON_RING_W + 1) * z;
     ctx.beginPath();
-    ctx.arc(at.x, at.y, ICON_R * z, 0, Math.PI * 2);
+    ctx.arc(at.x, at.y, (ICON_R + pulse * (1 - glow)) * z, 0, Math.PI * 2);
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
+}
+
+/** Crate pieces in flight. */
+function drawShards(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const size = SHARD_PX + 2 * SHARD_EDGE;
+  drawFlights(ctx, fx, shards, SHARD_SECS, SHARD_GLOW_SECS, SHARD_LIGHT, 0, (s, t) => {
+    ctx.rotate(s.turn * t);
+    ctx.fillStyle = "#1a0d06";
+    ctx.fillRect(-size / 2, -size / 2, size, size);
+    ctx.fillStyle = CRATE_COLOR;
+    ctx.fillRect(-SHARD_PX / 2, -SHARD_PX / 2, SHARD_PX, SHARD_PX);
+    ctx.fillStyle = SHARD_LIGHT;
+    ctx.fillRect(-SHARD_PX / 2, -SHARD_PX / 2, SHARD_PX, 2);
+  });
+}
+
+/** One shoe print around (0, 0), pointing to +x: 16 px long, a sole and a heel. Lit: white with an edge in `color`. */
+function drawFoot(ctx: CanvasRenderingContext2D, color: string, lit: boolean): void {
+  const layers: Array<[string, number]> = lit ? [[FOOT_DARK, FOOT_EDGE + 1.4], [color, FOOT_EDGE], [FOOT_LIGHT, 0]] : [[FOOT_DARK, FOOT_EDGE], [color, 0]];
+  for (const [fill, grow] of layers) {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.ellipse(3.2, 0, 4.8 + grow, 4 + grow, 0, 0, Math.PI * 2);
+    ctx.moveTo(-5.7 + 2.3 + grow, 0);
+    ctx.ellipse(-5.7, 0, 2.3 + grow, 2.9 + grow, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** The footprints on the floor, in their players' colours: lit from the moment their tile pays until they take off, then a fading ghost. */
+function drawPrints(ctx: CanvasRenderingContext2D, time: number): void {
+  for (const p of prints) {
+    const lit = p.lift < Infinity && time < p.lift;
+    const ghost = time >= p.lift ? FOOT_GHOST_ALPHA * clamp(1 - (time - p.lift) / FOOT_GHOST_SECS, 0, 1) : 1;
+    const shown = lit ? 1 : clamp((time - p.t0 - FOOT_DELAY) / FOOT_IN_SECS, 0, 1);
+    const alpha = shown * ghost * clamp(1 - (time - p.out) / FOOT_OUT_SECS, 0, 1);
+    if (alpha <= 0) continue;
+    const scale = lit ? 1 + (FOOT_FLY_SCALE - 1) * clamp(1 - (p.lift - time) / FOOT_LIT_SECS, 0, 1) : 1;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.turn);
+    ctx.scale(scale, scale);
+    drawFoot(ctx, playerColor(p.owner), lit);
+    ctx.restore();
+  }
+}
+
+/** Prints of paid tiles in the air: light, with a wide edge in the player's colour, turning towards the icon and shrinking into it. */
+function drawFootFlights(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  drawFlights(ctx, fx, footFlights, FOOT_FLY_SECS, FOOT_GLOW_SECS, FOOT_LIGHT, FOOT_PULSE, (s, t, heading) => {
+    if (fx.time < s.t0) return; // still on the floor: drawPrints
+    const by = Math.atan2(Math.sin(heading - s.turn), Math.cos(heading - s.turn)); // the short way round
+    const scale = FOOT_FLY_SCALE + (FOOT_LAND_SCALE - FOOT_FLY_SCALE) * t;
+    ctx.rotate(s.turn + by * Math.min(1, t * 3));
+    ctx.scale(scale, scale);
+    drawFoot(ctx, playerColor(s.owner), true);
+  });
+}
+
+/** Where a player who walked from `q` to `p` was `back` px before `p`, and the direction they walked in there. */
+function stepAt(q: Entity, p: Entity, back: number): { x: number; y: number; turn: number } {
+  const dx = p.x - q.x, dy = p.y - q.y, ax = Math.abs(dx), ay = Math.abs(dy);
+  if (ax + ay === 0) {
+    const f = facing(dataOf(p));
+    return { x: p.x, y: p.y, turn: Math.atan2(f.dy, f.dx) };
+  }
+  const alongX = dx >= 0 ? 0 : Math.PI, alongY = dy >= 0 ? Math.PI / 2 : -Math.PI / 2;
+  if (Math.min(ax, ay) <= config.moveSpeed) { // straight on, give or take lining up at a corner
+    const k = clamp(back / (ax + ay), 0, 1);
+    return { x: p.x - dx * k, y: p.y - dy * k, turn: ax > ay ? alongX : alongY };
+  }
+  // Around a corner, not across the pillar in it: first on in the old direction.
+  const xLast = Math.abs(q.vx) < Math.abs(q.vy);
+  const last = xLast ? ax : ay;
+  const b2 = clamp(back - last, 0, ax + ay - last), b1 = Math.min(back, last);
+  return xLast
+    ? { x: p.x - Math.sign(dx) * b1, y: p.y - Math.sign(dy) * b2, turn: back <= last ? alongX : alongY }
+    : { x: p.x - Math.sign(dx) * b2, y: p.y - Math.sign(dy) * b1, turn: back <= last ? alongY : alongX };
+}
+
+/** Ticks the first `tiles` tiles of a recharge take off it, as in the rules. */
+function walkCutOf(tiles: number): number {
+  return Math.min(Math.floor((tiles * config.walkCutTicks) / config.walkCutTiles), config.walkCutMaxTicks);
+}
+
+/** The slot of `q` was full again in `p`, `ticks` later: how many tiles paid before that, and the px walked since the last of them.
+ *  The slot itself no longer tells (its walking progress is 0 again), so this replays the ticks. No tile if something else filled it. */
+function tilesUntilFull(q: Entity, p: Entity, ticks: number): { paid: number; rest: number } {
+  const a = dataOf(q), b = dataOf(p);
+  const speed = config.moveSpeed * (num(a.boost, 0) > 0 || num(b.boost, 0) > 0 ? config.speedBoostFactor : 1);
+  // One tick: the move is known. More: the way between the two places, as far as legs carry.
+  const moved = ticks <= 1 ? Math.abs(p.vx) + Math.abs(p.vy) : Math.min(ticks * speed, Math.abs(p.x - q.x) + Math.abs(p.y - q.y));
+  const steps = num(a.steps, 0);
+  // Crates count before the walk of a tick, and so does the recharge itself.
+  let left = num(a.extraIn, 0) - Math.max(0, num(b.crates, 0) - num(a.crates, 0)) * config.crateCutTicks;
+  let walked = num(a.walked, 0), paid = 0;
+  for (let t = 1; t <= ticks; t++) {
+    if (--left <= 0) return { paid, rest: walked + (moved * (ticks - t + 1)) / ticks };
+    walked += moved / ticks;
+    if (walked < C - 1e-6) continue;
+    walked = Math.max(0, walked - C);
+    paid++;
+    left -= walkCutOf(steps + paid) - walkCutOf(steps + paid - 1);
+    if (left <= 0) return { paid, rest: walked + (moved * (ticks - t)) / ticks };
+  }
+  return { paid: 0, rest: 0 }; // time was left: a knockout or the 5th crate filled it
+}
+
+/** Leaves the pair of prints of one tile, whose middle the player passed `back` px before `p`. */
+function leavePair(q: Entity, p: Entity, back: number, time: number): void {
+  if (prints.length + 2 > PRINTS_MAX) return;
+  const { x, y, turn } = stepAt(q, p, back);
+  const dx = Math.cos(turn), dy = Math.sin(turn);
+  for (const side of [-1, 1]) {
+    prints.push({ owner: p.id, x: x + dx * FOOT_STRIDE * side - dy * FOOT_SPREAD * side, y: y + dy * FOOT_STRIDE * side + dx * FOOT_SPREAD * side, turn, side, t0: time, lift: Infinity, out: Infinity });
+  }
+}
+
+/** The tile under way of this player paid: its pair lights up now and takes off for the bomb icon at `lift`. */
+function launchPair(id: string, lift: number): void {
+  let n = 0;
+  for (const p of prints) {
+    if (p.owner !== id || p.lift < Infinity || p.out < Infinity) continue;
+    if (footFlights.length >= FOOT_FLIGHTS_MAX) { p.out = lift; continue; } // no room in the air: it just fades
+    p.lift = lift + n++ * FOOT_STAGGER;
+    footFlights.push({ owner: id, x: p.x, y: p.y, turn: p.turn, bend: p.side * FOOT_BEND, t0: p.lift });
+  }
+}
+
+/** Footprints of everyone who walks while their slot recharges, from the change between two snapshots: a pair in the middle of
+ *  each tile, which flies to the bomb icon when the tile pays. */
+function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound: boolean, fx: Fx): void {
+  const time = fx.time;
+  const fade = (id: string) => { for (const p of prints) if (p.owner === id && p.lift === Infinity) p.out = Math.min(p.out, time); };
+  const ticks = Math.max(1, num(dataOf(prev?.["round"]).ticksLeft, 0) - num(dataOf(next["round"]).ticksLeft, 0));
+  for (const p of Object.values(next)) {
+    if (p.kind !== "player") continue;
+    const q = prev?.[p.id];
+    const a = dataOf(q), b = dataOf(p);
+    if (!q || !sameRound || a.dead === true || b.dead === true) {
+      // Prints that wait for their flight stay down: onSnapshot dropped the flight.
+      for (const s of prints) if (s.owner === p.id && time < s.lift) s.lift = Infinity;
+      fade(p.id);
+      cutJumps.delete(p.id);
+      continue;
+    }
+    const was = num(a.extraIn, 0), left = num(b.extraIn, 0);
+    const full = left <= 0;
+    if (full && was <= 0) { // nothing to walk for
+      fade(p.id);
+      continue;
+    }
+    const fresh = !full && (was <= 0 || left > was || num(b.steps, 0) < num(a.steps, 0)); // a new recharge
+    if (fresh) {
+      fade(p.id);
+      cutJumps.delete(p.id);
+    }
+    const from = fresh ? 0 : num(a.walked, 0), first = fresh ? 0 : num(a.steps, 0);
+    const { paid, rest } = full ? tilesUntilFull(q, p, ticks) : { paid: num(b.steps, 0) - first, rest: num(b.walked, 0) };
+    const jumps = (cutJumps.get(p.id) ?? []).filter((j) => time < j.t0 + CUT_FLASH_SECS);
+    for (let i = 0; i <= paid; i++) {
+      const mark = (i + 0.5) * C, end = paid * C + rest;
+      if (mark > from && mark <= end && (i < paid || !full)) leavePair(q, p, end - mark, time);
+      if (i === paid) break; // the tile under way
+      const lift = time + FOOT_LIT_SECS + i * TILE_STAGGER;
+      launchPair(p.id, lift);
+      jumps.push({ t0: lift + FOOT_FLY_SECS, ticks: walkCutOf(first + i + 1) - walkCutOf(first + i) });
+    }
+    if (paid > 0 && p.id === fx.me) fx.sfx.play("blip", { volume: 0.18 }); // soft: it comes with every tile
+    if (full) {
+      fade(p.id);
+      cutJumps.delete(p.id);
+    } else if (jumps.length) cutJumps.set(p.id, jumps);
+    else cutJumps.delete(p.id);
+  }
+  // Gone: faded prints, those of players who left, and whatever lay on a tile that is no floor any more.
+  const tiles = tilesOf(next["round"]);
+  const onFloor = (s: Point) => tiles === "" || tiles[Math.floor(s.y / C) * COLS + Math.floor(s.x / C)] === ".";
+  for (let i = prints.length - 1; i >= 0; i--) {
+    const s = prints[i];
+    if (prev === null || !next[s.owner] || time - s.out >= FOOT_OUT_SECS || time - s.lift >= FOOT_GHOST_SECS || !onFloor(s)) prints.splice(i, 1);
+  }
+  for (let i = footFlights.length - 1; i >= 0; i--) if (time < footFlights[i].t0 && !onFloor(footFlights[i])) footFlights.splice(i, 1);
 }
 
 /** The one bomb icon above a living player's head, at the same place in every state of the bomb, with the crate segments around it. */
@@ -920,11 +1128,11 @@ function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fill();
   };
-  const ring = (color: string, width: number, share = 1) => {
+  const ring = (color: string, width: number, share = 1, from = 0) => {
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
     ctx.beginPath();
-    ctx.arc(x, y, ICON_R, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2);
+    ctx.arc(x, y, ICON_R, -Math.PI / 2 + from * Math.PI * 2, -Math.PI / 2 + share * Math.PI * 2);
     ctx.stroke();
   };
   const lit = crateSegments(e);
@@ -949,7 +1157,18 @@ function drawBombIcon(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string
     ctx.globalAlpha = 0.6;
     disc(x, y, ICON_R * 0.5, "#8b94a8");
     ctx.globalAlpha = 1;
-    if (slot.share > 0) ring("#ff9a1f", ICON_RING_W, slot.share);
+    // What a tile took off is added when its footprints land, at once and bright.
+    const jumps = cutJumps.get(e.id) ?? [];
+    const part = (ticks: number) => ticks / config.extraBombTicks;
+    const share = Math.max(0, slot.share - part(jumps.reduce((n, j) => n + (time < j.t0 ? j.ticks : 0), 0)));
+    if (share > 0) ring("#ff9a1f", ICON_RING_W, share);
+    const landed = jumps.filter((j) => time >= j.t0 && time < j.t0 + CUT_FLASH_SECS).pop();
+    if (landed && share > 0) {
+      ctx.globalAlpha = 1 - ((time - landed.t0) / CUT_FLASH_SECS) ** 2;
+      ring(FOOT_LIGHT, ICON_RING_W + 2, share, Math.max(0, share - part(landed.ticks)));
+      const tip = (share - 0.25) * Math.PI * 2;
+      disc(x + Math.cos(tip) * ICON_R, y + Math.sin(tip) * ICON_R, 3, FOOT_LIGHT);
+    }
   }
   ctx.globalAlpha = 1;
   const t = (time - (refundPops.get(e.id) ?? -Infinity)) / REFUND_POP_SECS;
@@ -2471,12 +2690,15 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, splashStart, shatters, refundPops]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, splashStart, shatters, refundPops, cutJumps]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
-  for (let i = shards.length - 1; i >= 0; i--) {
-    const p = next[shards[i].owner];
-    if (!sameRound || !p || dataOf(p).dead === true) shards.splice(i, 1);
+  for (const list of [shards, footFlights]) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const p = next[list[i].owner];
+      if (!sameRound || !p || dataOf(p).dead === true) list.splice(i, 1);
+    }
   }
+  trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
   for (const e of Object.values(next)) {
     // Revenge and spilled bombs are not out of the owner's slot, and the reactor has no owner.
@@ -2882,6 +3104,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
   chargeMarks.length = 0;
   drawShards(ctx, fx);
+  drawFootFlights(ctx, fx);
   for (const m of popMarks) {
     const s = fx.camera.worldToScreen(m.x, m.y);
     ctx.save();

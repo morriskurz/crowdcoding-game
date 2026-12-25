@@ -1,95 +1,114 @@
 [
   {
     "id": "t1",
-    "title": "config: recharge cut per crate and crates per instant refund",
+    "title": "config: tiles per walking cut, cut size and cap per recharge",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 1.1,
+    "actualMin": 1.5,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.1
+        "minutes": 1.5
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: broken crates cut the recharge, every 5th refunds the bomb + tests",
+    "title": "rules: walking shortens the running bomb recharge + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 1.7,
+    "estMin": 12,
+    "actualMin": 3.2,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 1.7
+        "minutes": 3.2
       }
     ]
   },
   {
     "id": "t3",
-    "title": "assets: five crate pips at the bomb icon and the 5th-crate refund effect",
+    "title": "assets: footprints while recharging that jump into the bomb icon on the 4th tile",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 10.1,
+    "estMin": 18,
+    "actualMin": 6.6,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 10.1
+        "minutes": 6.6
       }
     ]
   },
   {
     "id": "t4",
-    "title": "assets: crate shards fly from broken crates to the breaker's bomb icon",
+    "title": "rules: recharging bots keep walking to reload + test",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
     ],
-    "estMin": 15,
-    "actualMin": 3.4,
+    "estMin": 12,
+    "actualMin": 11.6,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 3.4
+        "minutes": 11.6
       }
     ]
   },
   {
     "id": "t5",
-    "title": "assets: crate progress as five segments around the bomb icon; names stay inside the arena",
+    "title": "rules: walking pays tile by tile, still 1 s per 4 tiles + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 10,
+    "actualMin": 2.6,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 2.6
+      }
+    ]
+  },
+  {
+    "id": "t6",
+    "title": "assets: each footprint pair flies to the bomb icon as its tile pays",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 15,
-    "actualMin": 4,
+    "actualMin": 5.9,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 4
+        "minutes": 5.9
       }
     ]
   }

@@ -1,9 +1,9 @@
 {
-  "id": "64",
-  "spec": "Breaking a crate cuts 2s off the 20s bomb recharge; every 5th crate broken instantly refunds the bomb, removing dead waiting.",
+  "id": "65",
+  "spec": "Every 4 tiles a player moves cuts their bomb recharge by 1s, up to a maximum of 10s per recharge cycle, so moving is the reload and nobody stands idle.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/64-bomber-20261101",
+  "branch": "f/65-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-24T23:38:12.206Z"
+  "updatedAt": "2026-12-25T00:39:59.955Z"
 }

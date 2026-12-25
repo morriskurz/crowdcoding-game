@@ -17,6 +17,9 @@
 // Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included,
 // and every 5th of the round fills an empty slot at once. Like knockouts, crates count for whoever started the chain
 // reaction, ghosts too. With the slot full they only count: never a second bomb. The count starts at 0 each round.
+// Walking: while the slot recharges, every tile the player really walks takes about 1/4 s off it at once (4 tiles: exactly
+// 1 s), at most 10 s per recharge.
+// Pushing against a wall, being shoved and drifting as a ghost do not count, and nothing is saved up while the slot is full.
 // The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
@@ -86,6 +89,9 @@ export interface PlayerData {
   koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // the bomb slot: 1 = full (the bomb is in hand or lies on the field), 0 = empty and recharging; never more
   extraIn: number; // ticks until the empty slot is full again (0 = not recharging)
+  walked: number; // px walked towards the next tile that shortens the recharge, below one cell (0 = slot full, or walking has cut all it can)
+  walkCut: number; // ticks walking has taken off the current recharge, up to walkCutMaxTicks (0 while the slot is full)
+  steps: number; // whole tiles walked and paid for during the current recharge (0 while the slot is full)
   crates: number; // blocks broken this round, kept through an own knockout; every cratesPerRefund-th fills an empty slot
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (a bomb needs a fresh press)
@@ -542,8 +548,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.deaths = 0;
     d.range = config.blastRange;
     d.koRange = 0;
-    d.bombs = config.bombsPerPlayer;
-    d.extraIn = 0;
+    fillSlot(d);
     d.crates = 0;
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
@@ -744,6 +749,18 @@ function startRecharge(w: World, owner: string): void {
   if (!p || p.kind !== "player") return;
   p.data.bombs = 0;
   p.data.extraIn = config.extraBombTicks;
+  p.data.walked = 0;
+  p.data.walkCut = 0;
+  p.data.steps = 0;
+}
+
+/** Ends the recharge, whatever filled the slot: one bomb, and no walking progress left over for the next recharge. */
+function fillSlot(d: PlayerData): void {
+  d.bombs = config.bombsPerPlayer;
+  d.extraIn = 0;
+  d.walked = 0;
+  d.walkCut = 0;
+  d.steps = 0;
 }
 
 /** Counts `n` blocks broken in one tick for a player. An empty slot recharges faster by them, or is full at once. */
@@ -756,14 +773,30 @@ function creditCrates(w: World, owner: string, n: number): void {
   if (d.extraIn <= 0) return; // the slot is full: never a second bomb
   const refund = Math.floor(d.crates / config.cratesPerRefund) > refunds;
   d.extraIn = refund ? 0 : Math.max(0, d.extraIn - n * config.crateCutTicks);
-  if (d.extraIn === 0) d.bombs = config.bombsPerPlayer;
+  if (d.extraIn === 0) fillSlot(d);
+}
+
+/** Counts `px` a living player walked this tick. Every whole tile shortens a running recharge at once.
+ *  The sum is what counts: walkCutTicks per walkCutTiles tiles, rounded down to whole ticks, up to walkCutMaxTicks. */
+function creditWalk(d: PlayerData, px: number): void {
+  if (d.extraIn <= 0 || d.walkCut >= config.walkCutMaxTicks) return;
+  d.walked += px;
+  if (d.walked < C - 1e-6) return; // the margin: sums of fractional steps may fall a hair short
+  d.walked = Math.max(0, d.walked - C);
+  d.steps++;
+  const total = Math.min(Math.floor((d.steps * config.walkCutTicks) / config.walkCutTiles), config.walkCutMaxTicks);
+  const cut = Math.min(total - d.walkCut, d.extraIn);
+  d.walkCut += cut;
+  d.extraIn -= cut;
+  if (d.walkCut >= config.walkCutMaxTicks) d.walked = 0;
+  if (d.extraIn === 0) fillSlot(d);
 }
 
 /** Counts down the recharge of every player, ghosts included, and fills the slot at 0. */
 function tickRecharge(w: World): void {
   for (const p of bodies<PlayerData>(w, "player")) {
     const d = p.data;
-    if (d.extraIn > 0 && --d.extraIn === 0) d.bombs = config.bombsPerPlayer;
+    if (d.extraIn > 0 && --d.extraIn === 0) fillSlot(d);
   }
 }
 
@@ -955,6 +988,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   d.deaths++;
   // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
   d.charge = 0;
+  d.walked = 0; // walkCut and steps stay: they belong to the recharge, and that runs on
   d.boost = 0;
   d.shield = false; // still held when the sea took them
   d.shoved = 0;
@@ -974,8 +1008,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
       k.data.bountySeq++;
     }
     // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
-    k.data.bombs = config.bombsPerPlayer; // a bomb of theirs still on the field is that bomb: no second one
-    k.data.extraIn = 0;
+    fillSlot(k.data); // a bomb of theirs still on the field is that bomb: no second one
     if (k.data.range < config.koRangeMax) {
       k.data.range++;
       k.data.koRange++;
@@ -1055,6 +1088,7 @@ const BOT_PICKUP_CELLS = 8; // bots go for a speed pickup or shield up to this m
 const BOT_AWAY_TICKS = 45; // ... and do not walk back onto their spawn cell for 3 s
 const BOT_ESCAPE_CELLS = 4; // bots bomb only with a safe cell this many steps away: 32 ticks at normal speed, well within the fuse
 const BOT_HEAVY_ESCAPE_CELLS = 6; // ... and charge one only with such a cell this close: 48 ticks, well within the heavy fuse
+const BOT_ROOM_DETOUR = 2; // a fleeing bot without a bomb to drop goes this many steps further for a safe cell with room to walk
 const BOT_HEAVY_SHARE = 0.6; // share of cells on which a bot charges its bomb, if it can get away from it
 
 function hash(...n: number[]): number {
@@ -1181,6 +1215,26 @@ function botHolds(w: World, r: RoundData, me: Entity<PlayerData>, n: number): bo
   return botWays(w, r, me, times).escape(start, own.data.range + config.heavyRangeBonus, BOT_HEAVY_ESCAPE_CELLS, config.heavyChargeTicks - me.data.charge);
 }
 
+/**
+ * A walk that never rests, for a bot whose recharge runs: every tile shortens it. Which way it faces is all it
+ * has to remember, so this needs no target: straight on until the middle of the next cell, there any way but back, and back
+ * only where nothing else is open (in a dead end, or to and fro in a pocket of two cells). `open`: safe to step on now.
+ */
+function strollStep(me: Entity<PlayerData>, n: number, salt: number, open: (i: number) => boolean): number {
+  const cx = cellOf(me.x), cy = cellOf(me.y);
+  const { fx, fy } = me.data;
+  const start = idx(cx, cy);
+  const ahead = idx(cx + fx, cy + fy);
+  const past = (me.x - centre(cx)) * fx + (me.y - centre(cy)) * fy; // px beyond the middle, below 0 on the way to it
+  const near = speedOf(me.data) / 2; // as in steer
+  if (past > near && open(ahead)) return ahead; // on the way out of this cell: go through with it
+  if (past < -near) return start; // to the middle first: a turn shows as facing, and would be chosen anew from there
+  const ways = DIRS.filter(([dx, dy]) => dx !== -fx || dy !== -fy).map(([dx, dy]) => idx(cx + dx, cy + dy)).filter(open);
+  if (ways.length) return ways[hash(n, start, salt) % ways.length];
+  const back = idx(cx - fx, cy - fy);
+  return open(back) ? back : start;
+}
+
 /** Bot: flee danger, fetch pickups, bomb bricks and rivals when it can get away, otherwise walk to the next target. */
 function botInput(w: World, id: string, n: number): Input {
   const idle: Input = { dx: 0, dy: 0, action: false };
@@ -1203,8 +1257,16 @@ function botInput(w: World, id: string, n: number): Input {
 
   if (danger.has(start)) {
     const { dist, prev } = bfs(start, (i, d) => passable(i, d));
-    let best = -1;
-    for (let i = 0; i < dist.length; i++) if (dist[i] > 0 && !danger.has(i) && (best < 0 || dist[i] < dist[best])) best = i;
+    // The nearest safe cell. With the bomb out or the slot empty, one with a safe cell beside it may lie a little further:
+    // there the bot can walk its recharge shorter instead of waiting on the spot.
+    const paces = liveBombs(w, id) >= me.data.bombs;
+    const roomy = (i: number) => DIRS.some(([dx, dy]) => { const c = i + dx + dy * COLS; return walkable(c) && !danger.has(c); });
+    let best = -1, cost = Infinity;
+    for (let i = 0; i < dist.length; i++) {
+      if (dist[i] <= 0 || danger.has(i)) continue;
+      const c = dist[i] + (paces && !roomy(i) ? BOT_ROOM_DETOUR : 0);
+      if (c < cost) { cost = c; best = i; }
+    }
     if (best < 0) {
       // No safe cell in reach: go (or stay) where it burns last, and hope.
       best = start;
@@ -1228,8 +1290,8 @@ function botInput(w: World, id: string, n: number): Input {
 
   // Fresh spawn: first step off the spawn cell to a fixed open neighbour, so a crowd that spawns
   // together spreads out (and visibly starts moving) before anyone bombs. Not when the spawn cell is going or gone:
-  // the bot fled it, and the way to that neighbour may lead back over it.
-  if (me.data.protect > config.protectTicks - BOT_SETTLE_TICKS && me.data.home >= 0 && r.tiles[me.data.home] === "." && stays(me.data.home)) {
+  // the bot fled it, and the way to that neighbour may lead back over it. Nor while the slot recharges: that walk (below) leaves by itself.
+  if (me.data.extraIn <= 0 && me.data.protect > config.protectTicks - BOT_SETTLE_TICKS && me.data.home >= 0 && r.tiles[me.data.home] === "." && stays(me.data.home)) {
     const hx = me.data.home % COLS, hy = Math.floor(me.data.home / COLS);
     const open: number[] = [];
     for (const [dx, dy] of DIRS) {
@@ -1260,9 +1322,12 @@ function botInput(w: World, id: string, n: number): Input {
     return steer(me, start, false); // wait here for the turn
   }
 
+  const slot = Math.floor((w.tick + n * 11) / 30);
+  // An empty slot: nothing to bomb with, and walking fills it sooner. The step keeps off danger like every other one below.
+  if (me.data.extraIn > 0) return steer(me, strollStep(me, n, slot, (i) => walkable(i) && !danger.has(i)), false);
+
   // Never step into a line of fire or onto land about to sink or fall in: the bot would turn back to flee, over and over.
   const { dist, prev } = bfs(start, (i) => walkable(i) && !danger.has(i));
-  const slot = Math.floor((w.tick + n * 11) / 30);
   let best = -1;
   if (armed) {
     // Nearest first (ties broken by a fixed per-bot order), so every step brings the bot closer and it
@@ -1288,7 +1353,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, crates: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, walked: 0, walkCut: 0, steps: 0, crates: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1337,6 +1402,7 @@ export const rules: GameRules = {
       }
       if (d.protect > 0) d.protect--;
       movePlayer(r, bombs, p, inp);
+      creditWalk(d, Math.abs(p.vx) + Math.abs(p.vy)); // the px this move really took them, lining up at a corner included
       if (d.boost > 0) d.boost--; // after the move: a pickup gives exactly speedBoostTicks fast moves
       const action = inp?.action ?? false;
       const [sx, sy] = stick(inp);
