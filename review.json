@@ -7,5 +7,47 @@
     "Bots shove too, above all when it puts a rival into fire or the sea, and still play and survive as before",
     "A shove is visible on the board: impact and speed lines at the pushed rival, and the player sees when their own shove is ready or recharging, without any new permanent text"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "fix",
+      "score": 5,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "A press while facing a rival on the next tile pushes them 2 tiles straight away (less when a wall, brick or bomb is in the way) and drops no bomb; with nobody to shove the button works as before",
+          "met": true,
+          "evidence": "rules.ts shoulderShoves/shoveAim; tests 'pushes the rival right in front 2 tiles straight ahead, and drops no bomb', 'a wall, pillar, brick or bomb behind the first tile stops them after 1', 'a rival elsewhere ...: an ordinary press'. Staged real client with a real Space press: rival slid from colum"
+        },
+        {
+          "text": "After a shove the same player cannot shove again for 5 s (75 ticks); presses in that time do the normal bomb actions",
+          "met": true,
+          "evidence": "config.shoulderCooldownTicks 75; test 'the next one is possible exactly 75 ticks later; until then a press is a bomb' passes."
+        },
+        {
+          "text": "A rival who burns in a blast they were just shoved into is credited to the shover, also when the bomb belongs to the victim or a third player",
+          "met": true,
+          "evidence": "creditOf in rules.ts; test 'into a blast: they stop in the first burning tile and burn for the shover ... whoever's blast it is' covers owner = third player, victim and shover; also 14 ticks (shover) against 15 ticks (owner)."
+        },
+        {
+          "text": "Bots shove too, above all when it puts a rival into fire or the sea, and still play and survive as before",
+          "met": false,
+          "evidence": "Bots shove with purpose (after video 4.8 s and 5.6-5.9 s; bot tests pass) and still bomb (115 per round, before 120). But they do not survive as before: measured over 8 seeded rounds of 8 bots, origin/main against this branch, knockouts per round 68 -> 119 (+75%), drownings 5.4 -> 31.6, self-knockou"
+        },
+        {
+          "text": "A shove is visible on the board: impact and speed lines at the pushed rival, and the player sees when their own shove is ready or recharging, without any new permanent text",
+          "met": true,
+          "evidence": "After video 4.8 s and 5.6-5.9 s: large star in the shover's colour, arcs, lunge and speed lines behind the sliding rival. Staged client as local player: white double chevron when ready, larger with a rival in front, dim and filling during recharge. No new text."
+        }
+      ],
+      "findings": [
+        "Bots shove each other to death too often: per 8-bot round knockouts rise 68 -> 119, drownings 5.4 -> 31.6, and banked points drop 36.6 -> 27.1 because few stay alive for the 8 s a pot needs. In rules.ts make botShoves rarer, first for the sea (raise BOT_SHOVE_TURN from 30, or take a sea shove only on a share of its turns), then for fire (BOT_SHOVE_FIRE_TURN 8). Aim for banked points near the old l",
+        "Bots do not defend themselves against the new shove: in rules.ts let a calm bot avoid stopping on a cell with the sea within 2 tiles behind it while a rival is next to it. Self-knockouts also rose 7.4 -> 10.8 per round; check whether shoving or standing still to blow the bomb causes it.",
+        "The 'in ordinary play they shove' test in rules.test.ts allows up to 120 shoves per round and has no limit on knockouts, so it misses this. Add upper limits for knockouts and drownings per round and a lower limit for banked points.",
+        "older: names of players close together pile up into a column of three (bot9/bot3/bot1 in before and after shot-3), so it is unclear whose is whose: nameStyle in assets.ts."
+      ],
+      "packagesTree": "d9594c7becfe3f43d91515f00768544eb9684e1c+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
+      "at": "2026-12-25T11:47:33.899Z"
+    }
+  ]
 }
