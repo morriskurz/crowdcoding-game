@@ -17,6 +17,8 @@
 // Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included,
 // and every 5th of the round fills an empty slot at once. Like knockouts, crates count for whoever started the chain
 // reaction, ghosts too. With the slot full they only count: never a second bomb. The count starts at 0 each round.
+// Walking: while the slot recharges, every 4 tiles the player really walks take 1 s off it, at most 10 s per recharge.
+// Pushing against a wall, being shoved and drifting as a ghost do not count, and nothing is saved up while the slot is full.
 // The island shrinks: every 25 s the outermost ring of land sinks into the sea for the rest of the round (at
 // most 3 rings) and drowns everyone on it, protected or not. For the last 3 s before that the ring is a warning.
 // Shockwave: a blast arm that reaches its full range over open floor shoves a player standing just beyond its tip
@@ -86,6 +88,8 @@ export interface PlayerData {
   koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // the bomb slot: 1 = full (the bomb is in hand or lies on the field), 0 = empty and recharging; never more
   extraIn: number; // ticks until the empty slot is full again (0 = not recharging)
+  walked: number; // px walked towards the next cut of the recharge, below walkCutTiles cells (0 = slot full, or walking has cut all it can)
+  walkCut: number; // ticks walking has taken off the current recharge, up to walkCutMaxTicks (0 while the slot is full)
   crates: number; // blocks broken this round, kept through an own knockout; every cratesPerRefund-th fills an empty slot
   bomb: string; // bomb type name (BOMB_TYPES)
   held: boolean; // action held last tick (a bomb needs a fresh press)
@@ -542,8 +546,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.deaths = 0;
     d.range = config.blastRange;
     d.koRange = 0;
-    d.bombs = config.bombsPerPlayer;
-    d.extraIn = 0;
+    fillSlot(d);
     d.crates = 0;
     d.bomb = BOMB_TYPES[0].name;
     d.killer = "";
@@ -744,6 +747,16 @@ function startRecharge(w: World, owner: string): void {
   if (!p || p.kind !== "player") return;
   p.data.bombs = 0;
   p.data.extraIn = config.extraBombTicks;
+  p.data.walked = 0;
+  p.data.walkCut = 0;
+}
+
+/** Ends the recharge, whatever filled the slot: one bomb, and no walking progress left over for the next recharge. */
+function fillSlot(d: PlayerData): void {
+  d.bombs = config.bombsPerPlayer;
+  d.extraIn = 0;
+  d.walked = 0;
+  d.walkCut = 0;
 }
 
 /** Counts `n` blocks broken in one tick for a player. An empty slot recharges faster by them, or is full at once. */
@@ -756,14 +769,29 @@ function creditCrates(w: World, owner: string, n: number): void {
   if (d.extraIn <= 0) return; // the slot is full: never a second bomb
   const refund = Math.floor(d.crates / config.cratesPerRefund) > refunds;
   d.extraIn = refund ? 0 : Math.max(0, d.extraIn - n * config.crateCutTicks);
-  if (d.extraIn === 0) d.bombs = config.bombsPerPlayer;
+  if (d.extraIn === 0) fillSlot(d);
+}
+
+const WALK_CUT_PX = config.walkCutTiles * C;
+
+/** Counts `px` a living player walked this tick. Every walkCutTiles tiles shorten a running recharge, up to walkCutMaxTicks. */
+function creditWalk(d: PlayerData, px: number): void {
+  if (d.extraIn <= 0 || d.walkCut >= config.walkCutMaxTicks) return;
+  d.walked += px;
+  if (d.walked < WALK_CUT_PX - 1e-6) return; // the margin: sums of fractional steps may fall a hair short
+  d.walked = Math.max(0, d.walked - WALK_CUT_PX);
+  const cut = Math.min(config.walkCutTicks, config.walkCutMaxTicks - d.walkCut, d.extraIn);
+  d.walkCut += cut;
+  d.extraIn -= cut;
+  if (d.walkCut >= config.walkCutMaxTicks) d.walked = 0;
+  if (d.extraIn === 0) fillSlot(d);
 }
 
 /** Counts down the recharge of every player, ghosts included, and fills the slot at 0. */
 function tickRecharge(w: World): void {
   for (const p of bodies<PlayerData>(w, "player")) {
     const d = p.data;
-    if (d.extraIn > 0 && --d.extraIn === 0) d.bombs = config.bombsPerPlayer;
+    if (d.extraIn > 0 && --d.extraIn === 0) fillSlot(d);
   }
 }
 
@@ -955,6 +983,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   d.deaths++;
   // d.held stays: a button held through the knockout must not waste the revenge bomb on the death cell.
   d.charge = 0;
+  d.walked = 0; // walkCut stays: its cap is per recharge, and that runs on
   d.boost = 0;
   d.shield = false; // still held when the sea took them
   d.shoved = 0;
@@ -974,8 +1003,7 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
       k.data.bountySeq++;
     }
     // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
-    k.data.bombs = config.bombsPerPlayer; // a bomb of theirs still on the field is that bomb: no second one
-    k.data.extraIn = 0;
+    fillSlot(k.data); // a bomb of theirs still on the field is that bomb: no second one
     if (k.data.range < config.koRangeMax) {
       k.data.range++;
       k.data.koRange++;
@@ -1288,7 +1316,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, crates: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, walked: 0, walkCut: 0, crates: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1337,6 +1365,7 @@ export const rules: GameRules = {
       }
       if (d.protect > 0) d.protect--;
       movePlayer(r, bombs, p, inp);
+      creditWalk(d, Math.abs(p.vx) + Math.abs(p.vy)); // the px this move really took them, lining up at a corner included
       if (d.boost > 0) d.boost--; // after the move: a pickup gives exactly speedBoostTicks fast moves
       const action = inp?.action ?? false;
       const [sx, sy] = stick(inp);
