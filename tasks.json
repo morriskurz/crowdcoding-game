@@ -1,38 +1,76 @@
 [
   {
     "id": "t1",
-    "title": "config: crater marker size 32 px and pillar rim 4 px",
+    "title": "config: warp tile numbers (transit, immunity, cooldown, size)",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 2.3,
+    "actualMin": 1.5,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.3
+        "minutes": 1.5
       }
     ]
   },
   {
     "id": "t2",
-    "title": "assets: one cracked-tile marker for craters and pillars, old pit and stone block removed",
+    "title": "rules: two linked warp tiles per round, transit, blast immunity, cooldown + tests",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 5.2,
+    "actualMin": 8.5,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 5.2
+        "minutes": 8.5
+      }
+    ]
+  },
+  {
+    "id": "t3",
+    "title": "rules: bots walk around warp tiles and use them to flee and roam + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "actualMin": 15.8,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 15.8
+      }
+    ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: 32px warp tiles, vanish and emerge effect, own cooldown on the tile",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 18,
+    "actualMin": 15.7,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 15.7
       }
     ]
   }

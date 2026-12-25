@@ -1,4 +1,4 @@
-import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
+import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, ease, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
 import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, warnedRing, WATER, type RoundData } from "./rules.js";
@@ -148,6 +148,25 @@ const SHIELD_GAP = 8; // px between a carrier's body and its bubble; more when i
 const SHIELD_GAP_LEAD = 14;
 const SHATTER_SECS = 0.55; // a broken bubble's ring and shards
 const SHATTER_SHARDS = 9;
+const WARP_COLOR = "#5a35ff"; // warp tiles: electric indigo, for their swirl, their glow and what comes out of them
+const WARP_LIGHT = "#e6deff"; // their rim, and the shell of a player who just came out
+const WARP_DARK = "#0a0520";
+const WARP_RAD = 7; // px, the tile's corners
+const WARP_RIM_W = 3;
+const WARP_ARMS = 3;
+const WARP_TURN = 1.6; // rad/s, the swirl
+const WARP_FLARE_TURN = 9; // on top while somebody is in transit
+const WARP_FLARE_RATE = 16; // how fast the flare comes and goes (higher = faster)
+const WARP_DIM = 0.35; // opacity of the tiles while the local player cannot use them
+const WARP_IN_TICKS = 3; // a player is gone this long after stepping on, before the transit is over
+const WARP_OUT_TICKS = 3; // 0.2 s: they pop out to full size
+const WARP_SPIN = Math.PI * 1.5; // rad they turn meanwhile
+const WARP_BURST_SECS = 0.35; // the ring around the tile they come out of
+const WARP_BURST_R = [12, 34] as const; // px it grows from and to
+const WARP_SPARKS = 15;
+const WARP_SPARK = "#7a5cff"; // lighter: a dot of the tile's own colour is lost on the floor
+const WARP_SHIFT_SECS = 0.35; // the pair unfolds on its new cells, and folds up on the old ones
+const WARP_SOUND_GAP = 0.5; // s between two whooshes of others
 
 export const scene: Scene = {
   width: COLS * C,
@@ -165,7 +184,7 @@ const spillGlows = new Map<string, SpillBlast & { t0: number; shown: boolean }>(
 const spillBlastMarks: Array<{ blast: SpillBlast; t: number }> = []; // spill blasts of this frame without a glow (seen only after joining), t = 0..1
 const spillBombMarks: Entity[] = []; // spilled bombs of this frame; the overlay draws them and their blasts over fire and ghosts
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles
-const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
+const streakMarks: Array<{ x: number; y: number; n: number; size: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
 const bombsOut = new Map<string, { heavy: boolean; cell: number }>(); // the players whose own bomb lies on the field, whether it is a Heavy one, and its cell; rebuilt every snapshot
 /** From (x, y), where the player who pressed stood, to their bomb. seen: when (fx.time) it was last drawn. */
 interface Spark { x: number; y: number; r: number; bx: number; by: number; color: string; t0: number; shown: boolean; seen: number }
@@ -188,7 +207,18 @@ const barJumps = new Map<string, Array<{ t0: number; ticks: number }>>(); // wha
 const barFulls = new Map<string, number>(); // when (fx.time) each player's recharge was over
 const barSaves = new Map<string, { t0: number; from: number; to: number }>(); // the last growth of each player's saved ticks, and when (fx.time)
 const refunds = new Map<string, { t0: number; ticks: number }>(); // the last recharge time each living player got for knockouts, and when (fx.time)
-const barSpots = new Map<string, Point & { e: Entity }>(); // the middle of each bar of this frame, by player id; the overlay draws them over bombs and fire
+const barSpots = new Map<string, Point & { e: Entity; size: number }>(); // the middle of each bar of this frame, by player id; the overlay draws them over bombs and fire
+/** The step of a warp or its cooldown a player was last drawn in, and since when (fx.time): snapshots come 15 times a second,
+ *  and drawn players lag behind them or are predicted. x, y: where. lost: they jumped or are just out, not to be shown in this step. */
+interface WarpStep { warp: number; cd: number; t: number; x: number; y: number; lost: boolean }
+const warpSteps = new Map<string, WarpStep>(); // by player id
+const warpBursts = new Map<string, Point & { t0: number }>(); // the last time each player came out, by player id
+let warpShift: { cells: number[]; t0: number } | null = null; // where the pair was until it moved to the core
+let warpFlare = 0; // 0..1, eased: somebody is in transit
+let warpFlareAt = -1; // fx.time it was last eased
+let warpTransitAt = -Infinity; // fx.time a player in transit was last drawn
+let myWarpWait = { left: 0, at: -Infinity }; // ticks until the local player may warp again, as last drawn
+let warpSoundAt = -Infinity;
 const trails = new Map<string, { x: number; y: number; t: number }[]>();
 
 function num(v: unknown, d: number): number {
@@ -270,12 +300,8 @@ function drawCraterMark(g: CanvasRenderingContext2D, seed: number, sealed: boole
   if (sealed) drawSealRim(g, m, m, 1);
 }
 
-/** The white rim around a crater's mark, built up to `share`: from the top clockwise. Whole, it is a pillar's rim. */
-function drawSealRim(ctx: CanvasRenderingContext2D, x: number, y: number, share: number): void {
-  const h = (config.craterMarkPx + config.pillarRimPx) / 2, r = CRATER_MARK_RAD + config.pillarRimPx / 2; // the middle of the rim
-  const length = 8 * h - (8 - 2 * Math.PI) * r;
-  ctx.save();
-  ctx.globalAlpha = 1; // it does not blink with a protected player
+/** Outline of a rounded square around (x, y), from the middle of its top clockwise. Returns its length. */
+function rimPath(ctx: CanvasRenderingContext2D, x: number, y: number, h: number, r: number): number {
   ctx.beginPath();
   ctx.moveTo(x, y - h);
   ctx.arcTo(x + h, y - h, x + h, y + h, r);
@@ -283,6 +309,15 @@ function drawSealRim(ctx: CanvasRenderingContext2D, x: number, y: number, share:
   ctx.arcTo(x - h, y + h, x - h, y - h, r);
   ctx.arcTo(x - h, y - h, x + h, y - h, r);
   ctx.closePath();
+  return 8 * h - (8 - 2 * Math.PI) * r;
+}
+
+/** The white rim around a crater's mark, built up to `share`: from the top clockwise. Whole, it is a pillar's rim. */
+function drawSealRim(ctx: CanvasRenderingContext2D, x: number, y: number, share: number): void {
+  const h = (config.craterMarkPx + config.pillarRimPx) / 2, r = CRATER_MARK_RAD + config.pillarRimPx / 2; // the middle of the rim
+  ctx.save();
+  ctx.globalAlpha = 1; // it does not blink with a protected player
+  const length = rimPath(ctx, x, y, h, r);
   ctx.lineCap = "butt";
   if (share < 1) {
     ctx.setLineDash([length * share, length]);
@@ -944,6 +979,174 @@ function drawCraterWarning(ctx: CanvasRenderingContext2D, time: number): void {
   ctx.restore();
 }
 
+// --- warp tiles ------------------------------------------------------------------------------------------
+
+let warpSprites: { tile: Sprite; swirl: Sprite } | null = null;
+/** A warp tile without its swirl, and the swirl, which turns: both `config.warpTilePx` wide. */
+function warpArt(): NonNullable<typeof warpSprites> {
+  if (warpSprites) return warpSprites;
+  const side = config.warpTilePx, m = side / 2;
+  const make = (draw: (g: CanvasRenderingContext2D) => void) => makeSprite(side * SPRITE, side * SPRITE, (g) => { g.scale(SPRITE, SPRITE); draw(g as CanvasRenderingContext2D); });
+  const tile = make((g) => {
+    roundRect(g, 0, 0, side, side, WARP_RAD + 1);
+    g.fillStyle = WARP_DARK;
+    g.fill();
+    const glow = g.createRadialGradient(m, m, 5, m, m, m * 1.25);
+    glow.addColorStop(0, "rgba(90,53,255,0)"); // WARP_COLOR
+    glow.addColorStop(1, "rgba(90,53,255,1)");
+    g.fillStyle = glow;
+    g.fill();
+    rimPath(g, m, m, m - 0.5 - WARP_RIM_W / 2, WARP_RAD - WARP_RIM_W / 2);
+    g.strokeStyle = WARP_LIGHT;
+    g.lineWidth = WARP_RIM_W;
+    g.stroke();
+  });
+  const swirl = make((g) => {
+    g.lineCap = "round";
+    for (const [color, width] of [[WARP_SPARK, 5], ["#ffffff", 2.3]] as const) {
+      g.strokeStyle = color;
+      g.lineWidth = width;
+      for (let arm = 0; arm < WARP_ARMS; arm++) {
+        g.beginPath();
+        for (let k = 0; k <= 12; k++) {
+          const a = (arm / WARP_ARMS) * Math.PI * 2 + (k / 12) * 2.6, r = 2 + (k / 12) * 8.5;
+          g.lineTo(m + Math.cos(a) * r, m + Math.sin(a) * r);
+        }
+        g.stroke();
+      }
+    }
+  });
+  warpSprites = { tile, swirl };
+  return warpSprites;
+}
+
+const WHOLE = { size: 1, turn: 0 }; // the look of everyone who is not warping
+
+/** How a player is drawn around a warp: `size` 1 = as always, 0 = not at all, and the angle they are turned by.
+ *  They shrink into the tile, are gone, and grow out of its twin from the second tick on: in the first one the
+ *  renderer still blends between the two tiles. */
+function warpLook(e: Entity, fx: Fx): { size: number; turn: number } {
+  const d = dataOf(e);
+  const warp = num(d.warp, 0), cd = num(d.warpCd, 0);
+  if (d.dead === true || (warp <= 0 && cd <= 0)) {
+    warpSteps.delete(e.id);
+    return WHOLE;
+  }
+  let s = warpSteps.get(e.id);
+  if (!s) warpSteps.set(e.id, s = { warp, cd, t: fx.time, x: e.x, y: e.y, lost: false });
+  else {
+    if (s.warp !== warp || s.cd !== cd) {
+      // Out after a lost snapshot is still the first step out; a jump lasts until they are out.
+      s.lost = warp > 0 ? s.lost && s.warp > 0 : s.warp > 0;
+      s.warp = warp;
+      s.cd = cd;
+      s.t = fx.time;
+    }
+    if (warp > 0 && Math.hypot(e.x - s.x, e.y - s.y) > C / 2) s.lost = true; // their tile moved to the core
+    s.x = e.x;
+    s.y = e.y;
+  }
+  if (s.lost || cd >= config.warpCooldownTicks) return { size: 0, turn: 0 };
+  const since = clamp((fx.time - s.t) * config.tickHz, 0, 1);
+  if (warp > 0) {
+    const t = clamp((config.warpTransitTicks - warp + since) / WARP_IN_TICKS, 0, 1);
+    return { size: 1 - t * t, turn: WARP_SPIN * t * t };
+  }
+  const t = clamp((config.warpCooldownTicks - 1 - cd + since) / WARP_OUT_TICKS, 0, 1);
+  return t < 1 ? { size: Math.max(0, ease.outBack(t)), turn: -WARP_SPIN * (1 - t) ** 2 } : WHOLE;
+}
+
+/** What the drawn players tell the warp tiles, and the burst of one who comes out. Returns their look. */
+function trackWarp(e: Entity, fx: Fx): { size: number; turn: number } {
+  const look = warpLook(e, fx);
+  const d = dataOf(e), s = warpSteps.get(e.id);
+  if (e.id === fx.me) myWarpWait = { left: s && s.cd > 0 ? Math.max(0, s.cd - clamp((fx.time - s.t) * config.tickHz, 0, 1)) : 0, at: fx.time };
+  if (!s) return look;
+  if (s.warp > 0) warpTransitAt = fx.time;
+  if (look.size <= 0) {
+    trails.delete(e.id);
+    return look;
+  }
+  if (s.warp <= 0 && num(d.warpCd, 0) >= config.warpCooldownTicks - WARP_OUT_TICKS && fx.time - (warpBursts.get(e.id)?.t0 ?? -Infinity) > 2 * WARP_BURST_SECS) {
+    const x = centre(Math.floor(e.x / C)), y = centre(Math.floor(e.y / C));
+    warpBursts.set(e.id, { x, y, t0: fx.time });
+    for (let k = 0; k < WARP_SPARKS; k++) { // from around the body: over it they would hide who comes out
+      const angle = (k / WARP_SPARKS) * Math.PI * 2, r = config.warpTilePx / 2;
+      fx.particles.emit({ x: x + Math.cos(angle) * r, y: y + Math.sin(angle) * r, count: 1, angle, spread: 0.3, color: k % 3 ? WARP_SPARK : playerColor(e.id), speed: 130, life: 0.4, size: 4, drag: 3 });
+    }
+  }
+  return look;
+}
+
+/** One warp tile. size: 1 = whole. ready: 0..1 of the local player's cooldown; below 1 it is dim and its rim fills up. */
+function drawWarpTile(ctx: CanvasRenderingContext2D, i: number, turn: number, flare: number, ready: number, size = 1): void {
+  const { tile, swirl } = warpArt();
+  const side = config.warpTilePx, dim = ready < 1 ? WARP_DIM + (1 - WARP_DIM) * flare : 1;
+  ctx.save();
+  ctx.translate(centre(i % COLS), centre(Math.floor(i / COLS)));
+  ctx.scale(size, size);
+  drawGlow(ctx, 0, 0, side * (0.85 + 0.35 * flare), WARP_COLOR, (0.5 + 0.5 * flare) * dim);
+  ctx.globalAlpha = dim;
+  ctx.drawImage(tile as CanvasImageSource, -side / 2, -side / 2, side, side);
+  ctx.save();
+  ctx.rotate(turn);
+  ctx.drawImage(swirl as CanvasImageSource, -side / 2, -side / 2, side, side);
+  ctx.restore();
+  const h = (side - 1 - WARP_RIM_W) / 2, rad = WARP_RAD - WARP_RIM_W / 2;
+  if (flare > 0.01) {
+    ctx.globalAlpha = flare;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = WARP_RIM_W + 1.5 * flare;
+    rimPath(ctx, 0, 0, h, rad);
+    ctx.stroke();
+  }
+  if (ready < 1) {
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = WARP_LIGHT;
+    ctx.lineWidth = WARP_RIM_W;
+    ctx.lineCap = "butt";
+    const length = rimPath(ctx, 0, 0, h, rad);
+    ctx.setLineDash([length * ready, length]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+/** The pair on the floor, the rings of those who came out, and the pair folding up where it was before it moved. */
+function drawWarps(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  const list = dataOf(latest["round"]).warps;
+  const cells = Array.isArray(list) ? (list as number[]) : [];
+  const dt = fx.time - warpFlareAt;
+  const goal = fx.time - warpTransitAt < 0.1 && fx.time >= warpTransitAt ? 1 : 0;
+  warpFlare = warpFlareAt < 0 || dt < 0 || dt > 1 ? goal : damp(warpFlare, goal, WARP_FLARE_RATE, dt);
+  warpFlareAt = fx.time;
+  const age = warpShift ? (fx.time - warpShift.t0) / WARP_SHIFT_SECS : 1;
+  if (warpShift && (age < 0 || age >= 1)) warpShift = null;
+  const wait = Math.abs(fx.time - myWarpWait.at) < 0.3 ? myWarpWait.left : 0;
+  const ready = 1 - wait / config.warpCooldownTicks;
+  const turn = fx.time * WARP_TURN;
+  if (warpShift) for (const i of warpShift.cells) drawWarpTile(ctx, i, turn - age * WARP_FLARE_TURN, 0, 1, (1 - age) ** 2);
+  const size = warpShift ? Math.max(0.01, ease.outBack(age)) : 1;
+  for (const i of cells) drawWarpTile(ctx, i, turn + WARP_FLARE_TURN * 0.1 * warpFlare, warpFlare, ready, size);
+  for (const [id, b] of warpBursts) {
+    const t = (fx.time - b.t0) / WARP_BURST_SECS;
+    if (t < 0 || t >= 2) { warpBursts.delete(id); continue; }
+    if (t >= 1) continue;
+    const out = 1 - (1 - t) ** 2;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, WARP_BURST_R[0] + (WARP_BURST_R[1] - WARP_BURST_R[0]) * out, 0, Math.PI * 2);
+    ctx.globalAlpha = 1 - t;
+    ctx.strokeStyle = WARP_COLOR;
+    ctx.lineWidth = 2 + 6 * (1 - t);
+    ctx.stroke();
+    ctx.strokeStyle = WARP_LIGHT;
+    ctx.lineWidth = 1 + 2 * (1 - t);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
 const ZOOM_SPEED = 2.5; // how fast the camera closes in after a ring sank (higher = faster)
 
 /** How much closer the camera is than at the start of a round, eased. */
@@ -1015,6 +1218,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   drawCraters(ctx, tiles, fx.time);
   const rd = playing();
   if (rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0) drawBreakLine(ctx, rd.sunk + 1, fx.time);
+  drawWarps(ctx, fx); // over that line, which runs along the edge of some
   ctx.restore();
   drawPrints(ctx, fx.time);
   drawReactorReach(ctx, tiles);
@@ -1022,7 +1226,7 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   drawCraterWarning(ctx, fx.time);
 }
 
-function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx, strength = 1): void {
   const id = e.id;
   let pts = trails.get(id);
   if (!pts) {
@@ -1051,7 +1255,7 @@ function drawTrail(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.strokeStyle = playerColor(id);
   for (let i = 0; i < line.length - 1; i++) {
     const age = fx.time - line[i].t;
-    const alpha = Math.max(0, 0.35 * (1 - age / 2));
+    const alpha = Math.max(0, 0.35 * (1 - age / 2)) * strength;
     if (alpha <= 0) continue;
     ctx.globalAlpha = alpha;
     ctx.beginPath();
@@ -1085,7 +1289,7 @@ function potGlow(share: number): Sprite {
 
 /** Gold glow under a living player who carries pending knockouts, around whatever ring they wear. It leaves out the players
  *  and bombs drawn before this one, so it lies under them too. */
-function drawPotGlow(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx): void {
+function drawPotGlow(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string, unknown>, fx: Fx, size: number): void {
   const pend = num(d.pend, 0);
   if (pend <= 0) return;
   const step = clamp(pend, 1, POT_GLOW_STEPS) - 1, beat = potBeat(fx.time);
@@ -1093,6 +1297,7 @@ function drawPotGlow(ctx: CanvasRenderingContext2D, e: Entity, d: Record<string,
   const radius = inner + 10 + 2 * step + 3.5 * beat;
   ctx.save();
   for (const o of discs) {
+    if (size !== 1) break; // the canvas is turned and scaled
     if (o.id === e.id || Math.hypot(o.x - e.x, o.y - e.y) >= radius + o.r) continue;
     ctx.beginPath();
     ctx.rect(e.x - radius, e.y - radius, radius * 2, radius * 2);
@@ -1294,8 +1499,8 @@ function drawRefunds(ctx: CanvasRenderingContext2D, fx: Fx): void {
   for (const [id, f] of refunds) {
     const t = (fx.time - f.t0) / REFUND_SECS;
     if (t >= 1) refunds.delete(id);
-    const e = barSpots.get(id)?.e;
-    if (!e || t < 0 || t >= 1) continue;
+    const spot = barSpots.get(id), e = spot?.e;
+    if (!e || spot.size < 1 || t < 0 || t >= 1) continue;
     const share = refundShare(f.ticks);
     const s = fx.camera.worldToScreen(e.x, e.y);
     const w = REFUND_RING_W * share * (1 - 0.5 * t);
@@ -1335,10 +1540,10 @@ function drawBars(ctx: CanvasRenderingContext2D, fx: Fx): void {
   const alphas = barAlphas(order.map(([, at]) => at).reverse()).reverse();
   for (const [i, [, at]] of order.entries()) {
     if (alphas[i] <= 0) continue;
-    const s = fx.camera.worldToScreen(at.x - BAR_W / 2, at.y - BAR_H / 2);
+    const s = fx.camera.worldToScreen(at.x - (BAR_W / 2) * at.size, at.y - (BAR_H / 2) * at.size);
     ctx.save();
     ctx.translate(Math.round(s.x), Math.round(s.y)); // whole px: marks and label do not shimmer while the player walks
-    ctx.scale(z, z);
+    ctx.scale(z * at.size, z * at.size);
     drawBar(ctx, at.e, fx.time, z, alphas[i]);
     ctx.restore();
   }
@@ -1471,6 +1676,8 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       refunds.delete(p.id);
       continue;
     }
+    const warping = num(a.warp, 0) > 0 || num(b.warp, 0) > 0; // no prints lead from one warp tile to the other
+    if (warping) for (const f of prints) if (f.owner === p.id) f.out = Math.min(f.out, time);
     const was = num(a.extraIn, 0), left = num(b.extraIn, 0);
     const full = left <= 0;
     const refunded = refundTicks(p.id, a, b, prev, next);
@@ -1495,7 +1702,7 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
     const jumps = (barJumps.get(p.id) ?? []).filter((j) => time < j.t0 + CUT_FLASH_SECS);
     for (let i = 0; i <= paid; i++) {
       const mark = (i + 0.5) * C, end = paid * C + rest;
-      if (mark > from && mark <= end && (i < paid || !full)) leavePair(q, p, end - mark, time);
+      if (!warping && mark > from && mark <= end && (i < paid || !full)) leavePair(q, p, end - mark, time);
       if (i === paid) break; // the tile under way
       lightPair(p.id, time);
     }
@@ -1531,9 +1738,9 @@ function streakDrop(d: Record<string, unknown>): number {
 }
 
 /** One hot pip under the player per cell of blast range earned by knockouts; all of them go with the next own knockout. */
-function markStreak(e: Entity, d: Record<string, unknown>): void {
+function markStreak(e: Entity, d: Record<string, unknown>, size: number): void {
   const n = clamp(Math.floor(num(d.koRange, 0)), 0, config.koRangeMax);
-  if (n > 0) streakMarks.push({ x: e.x, y: e.y + e.r + streakDrop(d), n });
+  if (n > 0) streakMarks.push({ x: e.x, y: e.y + (e.r + streakDrop(d)) * size, n, size });
 }
 
 /** A row of `n` streak pips around the screen point (x, y), scaled by the camera's zoom. */
@@ -1988,7 +2195,7 @@ function drawShatters(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.restore();
 }
 
-function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
+function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx, look: { size: number; turn: number }): void {
   const d = dataOf(e);
   const color = playerColor(e.id);
   const r = e.r;
@@ -2001,12 +2208,18 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   }
   splashStart.delete(e.id);
   ctx.save();
-  drawTrail(ctx, e, fx);
+  drawTrail(ctx, e, fx, Math.min(1, look.size));
   if (dead) {
     drawGhost(ctx, e, d, fx);
     if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
     ctx.restore();
     return;
+  }
+  if (look.size !== 1) { // in or out of a warp tile, with everything they wear
+    ctx.translate(e.x, e.y);
+    ctx.rotate(look.turn);
+    ctx.scale(look.size, look.size);
+    ctx.translate(-e.x, -e.y);
   }
   const shoved = num(d.shoved, 0);
   const hop = sealHops.get(e.id);
@@ -2017,12 +2230,14 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     if (t < 1) e = { ...e, y: e.y - SEAL_HOP * Math.sin(Math.max(0, t) * Math.PI) };
   }
   startShatter(e, d, fx);
-  drawPotGlow(ctx, e, d, fx);
+  drawPotGlow(ctx, e, d, fx, look.size);
   const boost = num(d.boost, 0);
   if (boost > 0) drawBoost(ctx, e, boost, fx);
   if (shoved > 0 && hop === undefined) drawShove(ctx, e, shoved);
   if (d.shield === true) drawBubble(ctx, e, d, fx);
-  if (protect > 0) {
+  // Safe because they came out of a warp tile: a steady shell, not the blinking of a respawn.
+  const warped = protect > 0 && protect <= num(d.warpCd, 0) - (config.warpCooldownTicks - config.warpGraceTicks);
+  if (protect > 0 && !warped) {
     ctx.globalAlpha = Math.sin(fx.time * 28) > 0 ? 1 : 0.35;
     drawGlow(ctx, e.x, e.y, r * 2.2, "#9be7ff", 0.5);
   } else drawGlow(ctx, e.x, e.y, r * 2, color, 0.25);
@@ -2054,12 +2269,12 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.lineWidth = e.id === fx.me ? 3 : 2.5;
   ctx.stroke();
   if (protect > 0) {
-    ctx.strokeStyle = "#bdf4ff";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = warped ? WARP_LIGHT : "#bdf4ff";
+    ctx.lineWidth = warped ? 2.5 : 2;
     ctx.setLineDash([4, 4]);
     ctx.lineDashOffset = -fx.time * 20;
     ctx.beginPath();
-    ctx.arc(e.x, e.y, r + 4, 0, Math.PI * 2);
+    ctx.arc(e.x, e.y, r + (warped ? 6.5 : 4), 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -2083,8 +2298,9 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
     if (share !== undefined) drawSealRim(ctx, centre(i % COLS), centre(Math.floor(i / COLS)), share);
   }
   if (d.shield === true) drawBubbleRim(ctx, e, d);
-  barSpots.set(e.id, { ...barAt(e), e });
-  markStreak(e, d);
+  const bar = barAt(e);
+  barSpots.set(e.id, { x: bar.x, y: e.y + (bar.y - e.y) * look.size, e, size: look.size });
+  markStreak(e, d, look.size);
   ctx.restore();
 }
 
@@ -2739,9 +2955,11 @@ function drawShieldPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): voi
 }
 
 export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
-  if (e.kind === "player" || e.kind === "bomb") recordBody(e, fx);
+  const look = e.kind === "player" ? trackWarp(e, fx) : WHOLE;
+  if (look.size <= 0) return; // in a warp tile: nothing of them is left on the field
+  if (e.kind === "player" || e.kind === "bomb") recordBody(e, fx, look.size);
   if (e.kind === "player") measureName(ctx, e, fx);
-  if (e.kind === "player") drawPlayer(ctx, e, fx);
+  if (e.kind === "player") drawPlayer(ctx, e, fx, look);
   else if (e.kind === "bomb") {
     if (dataOf(e).type === REVENGE_BOMB) drawRevengeBomb(ctx, e, fx);
     else if (dataOf(e).type === REACTOR_BOMB) drawReactor(ctx, e, fx);
@@ -2772,6 +2990,7 @@ const NAME_MIN_SCREEN_PX = 12; // the renderer never draws a name smaller than t
 const NAME_ASCENT = 0.95; // of its size, over and under the baseline, with the outline
 const NAME_DESCENT = 0.35;
 const NAME_DY_MIN = -60; // the renderer's limits
+const NAME_WARP_DY = 20; // the renderer's other limit: over the middle of a player who sinks into a warp tile
 const NAME_ALPHA_MIN = 0; // a name without room; a player still sees it at the renderer's 0.3, the stream does not
 const NAME_AIR = 2; // px between the bomb bar and a name at its usual place
 const NAME_STEP = 2; // px between two candidate places
@@ -2870,13 +3089,16 @@ function placeName(e: Entity, name: string, fx: Fx): { dy: number; dim: number }
 
 export function nameStyle(e: Entity, name: string, fx: Fx): NameStyle {
   startFrame(fx);
+  const look = e.kind === "player" ? warpLook(e, fx) : WHOLE;
+  if (look.size <= 0) return { color: "#ffffff", alpha: 0, dy: NAME_WARP_DY, size: NAME_WORLD_MIN_PX }; // the renderer keeps a player's at 0.3
   // The local player's name chooses first, whatever the order.
   const myName = self && fx.names?.[self.id];
   if (self && myName && self.id !== e.id && !nameTags.has(self.id)) placeName(self, myName, fx);
   const { dy, dim } = placeName(e, name, fx);
   const d = dataOf(e);
   const alpha = d.dead !== true ? 1 : num(d.revenge, 0) > 0 ? 0.9 : 0.4;
-  return { color: "#ffffff", alpha: alpha * (1 - dim) + NAME_ALPHA_MIN * dim, dy, size: namePx() };
+  const k = Math.min(1, look.size); // into the tile and out of it with its player
+  return { color: "#ffffff", alpha: (alpha * (1 - dim) + NAME_ALPHA_MIN * dim) * k, dy: NAME_WARP_DY + (dy - NAME_WARP_DY) * k, size: namePx() * k };
 }
 
 // --- event text ------------------------------------------------------------------------------------------
@@ -2936,11 +3158,11 @@ function startFrame(fx: Fx): void {
 }
 
 /** Notes the room a player or bomb takes with all that is drawn around it. */
-function recordBody(e: Entity, fx: Fx): void {
+function recordBody(e: Entity, fx: Fx, size = 1): void {
   startFrame(fx);
   const d = dataOf(e);
   const r = e.r;
-  discs.push({ id: e.id, x: e.x, y: e.y, r: r * 1.12 + 1 });
+  discs.push({ id: e.id, x: e.x, y: e.y, r: (r * 1.12 + 1) * size });
   const still = e.kind === "bomb"; // bombs never move
   const vx = still ? 0 : num(e.vx, 0), vy = still ? 0 : num(e.vy, 0);
   const add = (left: number, top: number, right: number, bottom: number) => {
@@ -3102,14 +3324,37 @@ function refundTicks(id: string, a: Record<string, unknown>, b: Record<string, u
   return (num(a.pend, 0) > 0 ? config.koChainRefundTicks : config.koRefundTicks) + (kos - 1) * config.koChainRefundTicks;
 }
 
+/** The pair moved to the core: a puff where it was; drawWarps folds the old tiles up and unfolds the new ones. */
+function warpsMoved(before: unknown, after: unknown, next: Readonly<Ents>, fx: Fx): void {
+  if (!Array.isArray(before) || !Array.isArray(after) || !before.length || !after.length || before.every((i) => after.includes(i))) return;
+  warpShift = { cells: before as number[], t0: fx.time };
+  for (const i of [...before, ...after] as number[]) {
+    fx.particles.emit({ x: centre(i % COLS), y: centre(Math.floor(i / COLS)), count: 12, color: WARP_COLOR, speed: 110, life: 0.45, size: 4, drag: 3 });
+  }
+  const at = after[0] as number;
+  fx.sfx.play("whoosh", { volume: 0.35 * nearMe(next, centre(at % COLS), centre(Math.floor(at / COLS)), fx), pitch: 0.7 });
+}
+
+/** A whoosh when someone steps on a warp tile, and for the local player a higher one when they come out. Others share one at a time. */
+function warpSound(p: Entity, was: number, warp: number, fx: Fx, next: Readonly<Ents>): void {
+  const mine = p.id === fx.me;
+  if (was <= 0 && warp > 0) {
+    const gap = fx.time - warpSoundAt;
+    if (!mine && gap >= 0 && gap < WARP_SOUND_GAP) return;
+    warpSoundAt = fx.time;
+    fx.sfx.play("whoosh", { volume: mine ? 0.6 : 0.2 * nearMe(next, p.x, p.y, fx), pitch: 1.3 });
+  } else if (mine && was > 0 && warp <= 0) fx.sfx.play("whoosh", { volume: 0.5, pitch: 1.8 });
+}
+
 export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx: Fx): void {
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds, warpSteps, warpBursts]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
   for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
   if (!sameRound || dataOf(next["round"]).phase !== "play") breaking = null;
+  if (!sameRound) { warpSteps.clear(); warpBursts.clear(); warpShift = null; warpTransitAt = -Infinity; warpFlareAt = -1; }
   trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
   for (const e of Object.values(next)) {
@@ -3165,6 +3410,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
   }
 
+  if (sameRound && pr.phase === "play" && nr.phase === "play") warpsMoved(pr.warps, nr.warps, next, fx);
   const marked = num(nr.crater, -1);
   if (pr.round === nr.round && marked >= 0 && marked !== num(pr.crater, -1)) {
     fx.sfx.play("hit", { volume: 0.8 * nearMe(next, centre(marked % COLS), centre(Math.floor(marked / COLS)), fx), pitch: 0.6 }); // it cracks
@@ -3253,6 +3499,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     if (!q) continue;
     const a = dataOf(q), b = dataOf(p);
     const mine = p.id === fx.me;
+    if (sameRound) warpSound(p, num(a.warp, 0), num(b.warp, 0), fx, next);
     // `shoved` only counts down, so a value that did not drop is a new push.
     const push = num(b.shoved, 0);
     if (push > 0 && push >= num(a.shoved, 0)) {
@@ -3510,7 +3757,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   ctx.globalAlpha = 1;
   for (const m of streakMarks) {
     const s = fx.camera.worldToScreen(m.x, m.y);
-    drawStreakPips(ctx, s.x, s.y, m.n, fx.camera.zoom);
+    drawStreakPips(ctx, s.x, s.y, m.n, fx.camera.zoom * m.size);
   }
   streakMarks.length = 0;
   ctx.globalAlpha = 1;

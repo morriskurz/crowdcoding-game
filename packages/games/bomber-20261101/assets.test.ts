@@ -4080,3 +4080,215 @@ describe("heavy bomb", () => {
     expect(spectateTarget([player(), h], {}, mockFx(1))).toEqual({ x: 300, y: 260, focus: "a" });
   });
 });
+
+describe("warp tiles", () => {
+  const C = config.cell, SIDE = config.warpTilePx, CD = config.warpCooldownTicks, HZ = config.tickHz;
+  const A = 3 * config.cols + 3, B = 9 * config.cols + 11, CORE = [5 * config.cols + 5, 7 * config.cols + 9];
+  const mid = (i: number) => ({ x: (i % config.cols) * C + C / 2, y: Math.floor(i / config.cols) * C + C / 2 });
+  let now = 95000;
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+    now += 100;
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** Records every picture with its size, place and opacity, how often anything was painted, and the ends of lines. */
+  function recCtx() {
+    const images: { x: number; y: number; w: number; alpha: number }[] = [];
+    const lines: { x: number; y: number }[] = [];
+    const scales: number[] = [], dashes: number[][] = [], strokes: string[] = [];
+    let painted = 0, at = { x: 0, y: 0 };
+    const saved: { at: typeof at; alpha: unknown }[] = [];
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "save") return () => { saved.push({ at, alpha: t.globalAlpha }); };
+        if (prop === "restore") return () => { const s = saved.pop(); if (s) { at = s.at; t.globalAlpha = s.alpha; } };
+        if (prop === "translate") return (x: number, y: number) => { at = { x: at.x + x, y: at.y + y }; };
+        if (prop === "scale") return (k: number) => { scales.push(k); };
+        if (prop === "setLineDash") return (d: number[]) => { if (d.length) dashes.push(d); };
+        if (prop === "drawImage") return (_i: unknown, _x: number, _y: number, w: number) => { painted++; images.push({ ...at, w, alpha: Number(t.globalAlpha) }); };
+        if (prop === "lineTo") return (x: number, y: number) => { lines.push({ x, y }); };
+        if (prop === "fill" || prop === "stroke" || prop === "fillRect" || prop === "fillText") return () => { painted++; if (prop === "stroke") strokes.push(String(t.strokeStyle)); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return prop in t ? t[prop as string] : () => undefined;
+      },
+    });
+    return { ctx, images, lines, scales, dashes, strokes, painted: () => painted };
+  }
+  const round = (warps: number[], more: Record<string, unknown> = {}): Entity => {
+    const e = roundEnt();
+    Object.assign(e.data as object, { warps, ticksLeft: 2000, ...more });
+    return e;
+  };
+  const player = (cell: number, d: Record<string, unknown> = {}, id = "a"): Entity => {
+    const { x, y } = mid(cell);
+    return ent(id, "player", { bombs: 1, warp: 0, warpCd: 0, ...d }, x, y);
+  };
+  const as = (time: number, me = "") => Object.assign(mockFx(time), { me });
+  /** The pictures of the warp tiles on the floor: a tile and its swirl each. */
+  const floor = (time: number, me = "") => {
+    const c = recCtx();
+    drawBackground(c.ctx, as(time, me));
+    return { ...c, tiles: c.images.filter((m) => m.w === SIDE) };
+  };
+  const draw = (e: Entity, time: number, me = "") => {
+    const c = recCtx(), fx = as(time, me);
+    drawEntity(c.ctx, e, fx);
+    return { ...c, fx };
+  };
+
+  it("draws the same tile, 32 px wide, on both cells and nothing without a pair", () => {
+    expect(SIDE).toBe(32);
+    onSnapshot(null, { round: round([A, B]) }, mockFx(now));
+    const { tiles } = floor(now);
+    expect(tiles.map(({ x, y }) => ({ x, y }))).toEqual([mid(A), mid(A), mid(B), mid(B)]);
+    expect(new Set(tiles.map((t) => t.alpha))).toEqual(new Set([1]));
+    onSnapshot(null, { round: round([]) }, mockFx(now + 1));
+    expect(floor(now + 1).tiles).toEqual([]);
+  });
+
+  it("shrinks a player into the tile, shows nothing of them late in transit and in the first tick out, then lets them grow", () => {
+    onSnapshot(null, { round: round([A, B]), a: player(A) }, mockFx(now));
+    const rich = { shield: true, lead: true, koRange: 3, pend: 2, boost: 40, protect: 9 }; // all a player can wear
+    let t = now;
+    /** The sizes over one tick; what the overlay adds must be gone with the player. */
+    const tick = (cell: number, d: Record<string, unknown>) => {
+      const e = player(cell, { ...rich, ...d }), seen: number[] = [];
+      for (const part of [0.01, 0.5, 0.9]) {
+        const c = draw(e, t + part / HZ);
+        seen.push(c.painted() ? c.scales[0] ?? 1 : 0);
+        const over = recCtx(), none = recCtx();
+        drawOverlay(over.ctx, mockFx(t + part / HZ));
+        drawOverlay(none.ctx, mockFx(t + part / HZ));
+        expect(over.painted() > none.painted()).toBe(c.painted() > 0); // bar and pips
+        const name = nameStyle(e, "ann", mockFx(t + part / HZ))!;
+        if (!c.painted()) expect(name.alpha).toBe(0);
+      }
+      t += 1 / HZ;
+      return seen;
+    };
+    expect(tick(A, {})).toEqual([1, 1, 1]);
+    const going = [5, 4, 3].flatMap((warp) => tick(A, { warp }));
+    for (let i = 1; i < going.length; i++) expect(going[i]).toBeLessThan(going[i - 1]);
+    expect(going[going.length - 1]).toBeLessThan(0.2);
+    for (const warp of [2, 1]) expect(tick(A, { warp })).toEqual([0, 0, 0]);
+    expect(tick(B, { warpCd: CD })).toEqual([0, 0, 0]);
+    const coming = [1, 2, 3].flatMap((k) => tick(B, { warpCd: CD - k }));
+    expect(coming[0]).toBeLessThan(0.2);
+    expect(coming[coming.length - 1]).toBeGreaterThan(0.9);
+    expect(tick(B, { warpCd: CD - 4 })).toEqual([1, 1, 1]);
+  });
+
+  it("stays hidden for its first step out when the snapshot of that tick was lost", () => {
+    draw(player(A, { warp: 1 }), now);
+    expect(draw(player(B, { warpCd: CD - 2 }), now + 0.1).painted()).toBe(0);
+    expect(draw(player(B, { warpCd: CD - 3 }), now + 0.2).painted()).toBeGreaterThan(0);
+    expect(draw(player(B, { warpCd: CD }, "new"), now).painted()).toBe(0); // nor when nothing of the transit was drawn
+  });
+
+  it("links the two tiles with no trail and no footprints", () => {
+    const from = mid(A), to = mid(B);
+    const d = { bombs: 0, extraIn: 40, steps: 1 };
+    const walk = (x: number, walked: number, more: Record<string, unknown> = {}) => {
+      const e = player(A, { ...d, walked, ...more });
+      e.x = x;
+      return e;
+    };
+    /** The ellipses of the footprints on the floor. */
+    const feet = (time: number) => {
+      const c = recCtx();
+      let n = 0;
+      drawBackground(new Proxy(c.ctx, { get: (o, k) => (k === "ellipse" ? () => { n++; } : o[k]), set: (o, k, v) => { o[k] = v; return true; } }), mockFx(time));
+      return n;
+    };
+    const field = (p: Entity, ticksLeft: number): Ents => ({ round: round([A, B], { ticksLeft }), a: p });
+    for (let i = 0; i <= 6; i++) draw(walk(from.x - C + (i * C) / 6, 0), now + i * 0.11);
+    const steps = [field(walk(from.x - 25, 15), 2000), field(walk(from.x - 15, 25), 1998), field(walk(from.x, 15, { warp: 5 }), 1996), field(player(B, { ...d, walked: 25, warpCd: CD - 1 }), 1989)];
+    onSnapshot(null, steps[0], mockFx(now + 0.7));
+    onSnapshot(steps[0], steps[1], mockFx(now + 0.75));
+    expect(feet(now + 0.95)).toBeGreaterThan(0); // the pair of the tile beside
+    onSnapshot(steps[1], steps[2], mockFx(now + 1));
+    expect(feet(now + 1.45)).toBe(0); // gone with their player
+    onSnapshot(steps[2], steps[3], mockFx(now + 1.5)); // the snapshots between were lost
+    expect(feet(now + 1.7)).toBe(0);
+    draw(player(A, { warp: 1 }), now + 1.4);
+    draw(player(B, { warpCd: CD }), now + 1.5);
+    for (const [k, cd] of [CD - 1, CD - 2, CD - 5].entries()) {
+      const { lines } = draw(player(B, { warpCd: cd }), now + 1.6 + k * 0.12);
+      expect(lines.filter((p) => Math.hypot(p.x - to.x, p.y - to.y) > C)).toEqual([]);
+    }
+  });
+
+  it("flares both tiles while somebody is in transit and bursts around the twin once", () => {
+    onSnapshot(null, { round: round([A, B]) }, mockFx(now));
+    const white = (time: number) => floor(time).strokes.filter((s) => s === "#ffffff").length;
+    expect(white(now)).toBe(0);
+    draw(player(A, { warp: 4 }), now + 0.02);
+    expect(white(now + 0.05)).toBe(2);
+    const emits = [CD, CD - 1, CD - 2, CD - 3, CD - 4].flatMap((warpCd, k) =>
+      [0.01, 0.04].flatMap((s) => draw(player(B, { warpCd }), now + 0.4 + k / HZ + s).fx.particles.emit.mock.calls.map(([o]: any[]) => o)));
+    expect(emits.length).toBeGreaterThan(0);
+    expect(emits.length).toBeLessThanOrEqual(20);
+    for (const o of emits) expect(Math.hypot(o.x - mid(B).x, o.y - mid(B).y)).toBeLessThanOrEqual(C / 2);
+    expect(emits.some((o) => o.color === playerColor("a"))).toBe(true);
+    floor(now + 0.8);
+    expect(white(now + 1.7)).toBe(0);
+  });
+
+  it("dims the tiles for the player whose cooldown runs, and only for them, while a rim fills up", () => {
+    onSnapshot(null, { round: round([A, B]) }, mockFx(now));
+    const look = (cd: number, me: string, time: number) => {
+      draw(player(B, { warpCd: cd }), time, me);
+      const { tiles, dashes } = floor(time, me);
+      return { alphas: [...new Set(tiles.map((t) => t.alpha))], filled: dashes.map(([on, off]) => on / off) };
+    };
+    const early = look(15, "a", now), late = look(5, "a", now + 1), over = look(0, "a", now + 2);
+    expect(early.alphas).toHaveLength(1);
+    expect(early.alphas[0]).toBeLessThan(0.5);
+    expect(early.filled).toHaveLength(2);
+    expect(early.filled[0]).toBeCloseTo(1 - 15 / CD);
+    expect(late.filled[0]).toBeCloseTo(1 - 5 / CD);
+    expect(over).toEqual({ alphas: [1], filled: [] });
+    for (const [k, me] of ["z", ""].entries()) expect(look(15, me, now + 3 + k)).toEqual({ alphas: [1], filled: [] });
+  });
+
+  it("wears a steady shell after a warp, which ends with the protection, and still blinks after a respawn", () => {
+    const shell = (d: Record<string, unknown>, k: number) => {
+      const c = draw(player(B, d), now + k);
+      return { ring: c.strokes.includes("#e6deff"), dashed: c.dashes.length > 0 };
+    };
+    expect(shell({ warpCd: CD - 5, protect: config.warpGraceTicks - 5 }, 1)).toEqual({ ring: true, dashed: true });
+    expect(shell({ warpCd: CD - 9, protect: 0 }, 2)).toEqual({ ring: false, dashed: false });
+    expect(shell({ warpCd: CD - 5, protect: 20 }, 3)).toEqual({ ring: false, dashed: true });
+    expect(shell({ protect: 20 }, 4)).toEqual({ ring: false, dashed: true });
+  });
+
+  it("puffs and unfolds when the pair moves to the core, not in a new round", () => {
+    const move = (more: Record<string, unknown>, time: number) => {
+      const fx = mockFx(time);
+      onSnapshot({ round: round([A, B]) }, { round: round(CORE, more) }, fx);
+      return { puffs: fx.particles.emit.mock.calls.map(([o]: any[]) => ({ x: o.x, y: o.y })), sounds: fx.sfx.play.mock.calls.length, cells: new Set(floor(time + 0.1).tiles.map((t) => `${t.x},${t.y}`)).size, later: floor(time + 1).tiles.length };
+    };
+    const moved = move({}, now);
+    expect(moved.puffs).toEqual([A, B, ...CORE].map(mid));
+    expect(moved).toMatchObject({ sounds: 1, cells: 4, later: 4 });
+    expect(move({ round: 2 }, now + 10)).toEqual({ puffs: [], sounds: 0, cells: 2, later: 4 });
+  });
+
+  it("whooshes quietly, louder for the local player, and does not repeat it for a crowd", () => {
+    const step = (id: string, was: number, warp: number, time: number, me: string) => {
+      const fx = as(time, me);
+      onSnapshot({ round: round([A, B]), [id]: player(A, { warp: was }, id) }, { round: round([A, B]), [id]: player(A, { warp }, id) }, fx);
+      return fx.sfx.play.mock.calls.map(([s, o]: any[]) => ({ s, volume: o.volume }));
+    };
+    const [mine] = step("a", 0, 5, now, "a"), [other] = step("b", 0, 5, now + 2, "");
+    expect([mine.s, other.s]).toEqual(["whoosh", "whoosh"]);
+    expect(other.volume).toBeLessThanOrEqual(0.2);
+    expect(mine.volume).toBeGreaterThan(2 * other.volume);
+    expect(step("c", 0, 5, now + 2.2, "")).toEqual([]);
+    expect(step("a", 5, 4, now + 5, "a")).toEqual([]);
+    expect(step("a", 1, 0, now + 6, "a")).toHaveLength(1);
+    expect(step("b", 1, 0, now + 7, "")).toEqual([]);
+  });
+});
