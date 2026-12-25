@@ -4976,3 +4976,178 @@ describe("hot potato", () => {
     expect(heard("s", 8630).pop).toBeLessThanOrEqual(0.5);
   });
 });
+
+describe("knocked pillars", () => {
+  const { cols, rows, cell } = config;
+  const FROM = 4 * cols + 4, MID = FROM + 1, TO = FROM + 2, LANDED = 0.6; // s after the snapshot: any slide is over
+  const CHIP = "#8b90e8", CRATE = "#ff9a4d";
+  type Img = { img: unknown; x: number; y: number; w: number };
+
+  function recCtx() {
+    const images: Img[] = [], scales: number[][] = [], fills: string[] = [], texts: string[] = [];
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "globalAlpha") return t.globalAlpha;
+        if (prop === "drawImage") return (img: unknown, x: number, y: number, w: number) => { images.push({ img, x, y, w }); };
+        if (prop === "scale") return (...k: number[]) => { scales.push(k); };
+        if (prop === "fill") return () => { fills.push(String(t.fillStyle)); };
+        if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, images, scales, fills, texts };
+  }
+  beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const tiles = (put: Record<number, string> = {}) =>
+    Array.from({ length: cols * rows }, (_, i) => put[i] ?? (ringOf(i % cols, Math.floor(i / cols)) === 0 ? "#" : ".")).join("");
+  const round = (put: Record<number, string>, over: Record<string, unknown> = {}) =>
+    ent("round", "round", { phase: "play", round: 1, ticksLeft: 1200, sunk: config.sinkMaxRings, sinkIn: 0, tiles: tiles(put), crater: -1, craterIn: 200, cracked: [], knocks: [], ...over });
+  const knock = (over: Record<string, unknown> = {}) => ({ from: FROM, to: TO, left: config.pillarKnockTicks, by: "k", hit: [] as string[], ...over });
+  const before = (mid = ".") => round({ [FROM]: "#", [MID]: mid }, { cracked: [FROM] });
+  const after = (over: Record<string, unknown> = {}, put: Record<number, string> = {}) => round({ [FROM]: CRATER, [TO]: "#", ...put }, { knocks: [knock(over)] });
+
+  const sounds = (fx: any) => fx.sfx.play.mock.calls.map(([s]: any[]) => s);
+  const colours = (fx: any) => fx.particles.emit.mock.calls.map(([o]: any[]) => o.color);
+  const at = (images: Img[], i: number) => images.filter((m) => m.x === (i % cols) * cell && m.y === Math.floor(i / cols) * cell).map((m) => m.img);
+
+  function snap(prev: Entity | null, next: Entity, time: number, was: Ents = {}, is: Ents = {}) {
+    const fx = mockFx(time);
+    onSnapshot(prev && { round: prev, ...was }, { round: next, ...is }, fx);
+    return fx;
+  }
+  /** One frame: what lies on the floor, what is in the air over everybody, and what it sets off. */
+  function frame(time: number, p?: Entity) {
+    const fx = mockFx(time), floor = recCtx(), body = recCtx(), air = recCtx();
+    drawBackground(floor.ctx, fx);
+    if (p) drawEntity(body.ctx, p, fx);
+    drawOverlay(air.ctx, fx);
+    return { fx, floor, body, air };
+  }
+
+  it("lays the same cracks over a cracked pillar and a cracked sealed crater, and none over a whole one", () => {
+    const look = (tile: string, cracked: number[]) => {
+      snap(null, round({ [FROM]: tile }, { cracked, pillars: [{ i: FROM, left: 100 }] }), 90000);
+      return at(frame(90000).floor.images, FROM);
+    };
+    for (const tile of ["#", PILLAR]) {
+      const whole = look(tile, []), cracked = look(tile, [FROM]);
+      expect(cracked.slice(0, -1)).toEqual(whole);
+      expect(cracked).toHaveLength(whole.length + 1);
+      expect(cracked.at(-1)).toBe(look("#", [FROM]).at(-1));
+    }
+  });
+
+  it("chips and cracks once when a pillar gets its cracks, not for who joins or in a new round", () => {
+    const whole = round({ [FROM]: "#" }), fx = snap(whole, before(), 90100);
+    expect(sounds(fx)).toEqual(["hit"]);
+    expect(colours(fx)).toEqual([CHIP]);
+    for (const prev of [before(), null, round({ [FROM]: "#" }, { round: 0 })]) {
+      const quiet = snap(prev, before(), 90110);
+      expect([sounds(quiet), colours(quiet)]).toEqual([[], []]);
+    }
+  });
+
+  it("slides the pillar over once, and shows it at its place only when it has stopped", () => {
+    const T = 90200;
+    snap(null, before(), T - 1);
+    const pillar = at(frame(T - 1).floor.images, FROM)[0], open = snap(before(), after(), T);
+    expect(sounds(open)).toEqual(["whoosh"]); // no crater's explosion
+    const xs: number[] = [];
+    for (const dt of [0, 0.12, 0.16, 0.22, 0.3, 0.4]) {
+      if (dt === 0.16) snap(after(), after({ left: 6 }), T + dt); // the same knock again
+      const { floor, air } = frame(T + dt);
+      expect(at(floor.images, TO)).not.toContain(pillar);
+      const flying = air.images.filter((m) => m.w >= cell);
+      expect(flying).toHaveLength(2); // the block and its cracks
+      expect(flying[0].x).toBe(flying[1].x);
+      xs.push(flying[0].x + flying[0].w / 2);
+    }
+    expect(xs[0]).toBeCloseTo((FROM % cols + 0.5) * cell);
+    for (let i = 1; i < xs.length; i++) expect(xs[i]).toBeGreaterThan(xs[i - 1]);
+    expect(xs[2] - xs[1]).toBeGreaterThan(xs[5] - xs[4]); // it slows down
+    const end = frame(T + LANDED);
+    expect(at(end.floor.images, TO)).toEqual([pillar]);
+    expect(end.air.images).toEqual([]);
+    expect(sounds(end.fx)).toEqual(["hit", "explode"]); // the thud
+    expect(end.air.texts.filter((s) => /pillar|knock/i.test(s))).toEqual([]);
+    expect(sounds(frame(T + LANDED + 0.05).fx)).toEqual([]);
+  });
+
+  it("slides after lost snapshots, but not for who joins in the middle nor into a new round", () => {
+    const flies = (prev: Entity | null, next: Entity, time: number) => { snap(prev, next, time); return frame(time + 0.2).air.images.length > 0; };
+    expect(flies(before(), after({ left: 2 }), 90300)).toBe(true);
+    expect(flies(null, after(), 90310)).toBe(false);
+    expect(flies(round({ [FROM]: "#" }, { round: 0 }), after(), 90320)).toBe(false);
+    snap(before(), after(), 90330);
+    expect(flies(after(), round({}, { round: 2 }), 90330.1)).toBe(false); // the round ends under it
+    // All of the knock lost: rubble, but no crater's explosion.
+    expect(sounds(snap(before(), round({ [FROM]: CRATER, [TO]: "#" }), 90340))).toEqual(["hit"]);
+  });
+
+  it("smashes what stands on its way as it gets there, in that material's colour", () => {
+    for (const [k, [tile, chip]] of ([["b", CRATE], ["#", CHIP]] as const).entries()) {
+      const T = 90400 + k * 10;
+      snap(null, before(tile), T - 1);
+      const [stood] = at(frame(T - 1).floor.images, MID);
+      const fx = snap(before(tile), after(), T);
+      expect(colours(fx)).toEqual([]);
+      expect(at(frame(T).floor.images, MID)).toEqual([stood]);
+      const hit = frame(T + 0.25);
+      expect(at(hit.floor.images, MID)).not.toContain(stood);
+      expect(colours(hit.fx).filter((c: string) => c === chip)).toHaveLength(tile === "#" ? 2 : 1); // a pillar's own chips too
+      expect(colours(frame(T + 0.26).fx)).not.toContain(CRATE);
+    }
+  });
+
+  it("sinks in the sea with a splash", () => {
+    const T = 90500;
+    snap(round({ [FROM]: "#", [TO]: WATER }, { cracked: [FROM] }), after({}, { [TO]: WATER }), T);
+    frame(T + 0.2);
+    const land = frame(T + 0.45);
+    expect(colours(land.fx)).toContain("#eaf8ff");
+    const sizes = [land, frame(T + 0.6), frame(T + 0.8)].map((f) => f.air.images.at(-1)!.w);
+    expect(sizes[1]).toBeLessThan(sizes[0]);
+    expect(sizes[2]).toBeLessThan(sizes[1]);
+    expect(frame(T + 1.1).air.images).toEqual([]);
+  });
+
+  it("squashes a crushed player flat, with a burst in their colour: no fall into a crater", () => {
+    // On an open crater, where a fall would show.
+    const T = 90600, x = (MID % cols + 0.5) * cell, y = 4.5 * cell;
+    const p = (over: Record<string, unknown> = {}) => ent("v", "player", { deaths: 0, dead: false, drowned: false, ...over }, x, y);
+    const dead = p({ deaths: 1, dead: true, respawn: config.respawnTicks });
+    const fx = snap(before(CRATER), after({ hit: ["v"] }, { [MID]: CRATER }), T, { v: p() }, { v: dead });
+    const colour = playerColor("v");
+    expect(colours(fx)).not.toContain(colour); // it comes with the hit
+    const [still] = frame(T, dead).body.scales; // still standing
+    expect(still[0]).toBeCloseTo(1);
+    expect(still[1]).toBeCloseTo(1);
+    const hit = frame(T + 0.35, dead), [sx, sy] = hit.body.scales[0];
+    expect(colours(hit.fx).filter((c: string) => c === colour)).toHaveLength(1);
+    expect(hit.body.fills).toContain(colour);
+    expect(sx).toBeGreaterThan(1.6);
+    expect(sy).toBeLessThan(0.7);
+    const later = frame(T + 0.5, dead);
+    expect(colours(later.fx)).not.toContain(colour);
+    expect(later.body.scales).toEqual([[sx, sy]]); // flat it stays: a fall gets smaller all the time
+    expect(frame(T + 2, dead).body.scales).toEqual([]); // the ghost
+  });
+
+  it("caps the particles of many pillars at once", () => {
+    const count = (n: number, T: number) => {
+      const rowsOf = Array.from({ length: n }, (_, k) => (1 + k) * cols + 2);
+      const a = Object.fromEntries(rowsOf.map((i) => [i, "#"])), b = Object.fromEntries(rowsOf.flatMap((i) => [[i, CRATER], [i + 2, "#"]]));
+      snap(round(a), round(b, { knocks: rowsOf.map((i) => knock({ from: i, to: i + 2 })) }), T);
+      let sum = 0;
+      for (let k = 0; k < 40; k++) sum += frame(T + k / 60).fx.particles.emit.mock.calls.reduce((s: number, [o]: any[]) => s + o.count, 0);
+      return sum;
+    };
+    const one = count(1, 90700);
+    expect(one).toBeGreaterThan(30);
+    expect(count(10, 90710)).toBeLessThan(6 * one);
+  });
+});
