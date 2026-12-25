@@ -23,6 +23,9 @@ export const config = {
   extraBombTicks: 60, // 4 s from the blast of a player's bomb until their slot is full again
   crateCutTicks: 30, // 2 s come off a player's running recharge for every crate (brick) they break
   cratesPerRefund: 5, // every 5th crate a player breaks in a round fills their empty slot at once
+  walkCutTiles: 4, // tiles a living player has to walk during a recharge for each cut
+  walkCutTicks: 15, // 1 s comes off the running recharge for every walkCutTiles tiles walked
+  walkCutMaxTicks: 150, // walking takes at most 10 s off one recharge
   blastTicks: 8, // how long a blast burns (and kills) after it goes off
   heavyChargeTicks: 15, // 1 s: keep the button held this long, standing still on the bomb just dropped, and it becomes a Heavy bomb
   heavyFuseTicks: 75, // 5 s, counted from the moment the bomb becomes heavy
