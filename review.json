@@ -1,81 +1,10 @@
 {
-  "intent": "Breaking crates gets your bomb back sooner: each crate you break takes 2 s off your bomb's recharge (4 s in today's game), and every 5th crate you break hands the bomb back at once, so blasting crates replaces standing around waiting.",
+  "intent": "Walking reloads your bomb: while the bomb slot recharges, every 4 tiles a living player really walks take 1 s off that recharge, so a player who keeps moving bombs again clearly sooner than one who stands still. Footprints on the ground show the walk paying off.",
   "accept": [
-    "Each crate a player's blast breaks takes 2 s off that player's running recharge, including the recharge started by that very blast; it never goes below ready and never gives a second bomb (rules test)",
-    "Every 5th crate a player breaks in a round refills an empty bomb slot at once, however much recharge is left (rules test)",
-    "A blast that breaks no crate still leaves the full 4 s recharge",
-    "In the after clip a player's progress towards the 5th crate is visible at their bomb icon, and broken crates visibly feed that icon, without any new permanent text on the field"
+    "Every 4 tiles (160 px) of actual walking during a recharge takes 1 s (15 ticks) off it: a constantly walking player has the bomb back after about 3 s, one standing still after the usual 4 s",
+    "Pushing against a wall, being shoved, drifting as a ghost or walking with a full slot cuts nothing, and progress starts at 0 with every recharge",
+    "The walking cut is capped at 10 s in one recharge cycle, however long that recharge is (checked by a test, as today's 4 s recharge ends before the cap)",
+    "A recharging player who walks leaves footprints that build up over 4 tiles and, on the 4th, visibly jump into the bomb icon above their head; no new text on the field"
   ],
-  "rounds": [
-    {
-      "verdict": "fix",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "Each crate a player's blast breaks takes 2 s off that player's running recharge, including the recharge started by that very blast; it never goes below ready and never gives a second bomb (rules test)",
-          "met": true,
-          "evidence": "rules.ts creditCrates runs after every startRecharge in explodeBombs; rules.test.ts 'one crate takes 30 ticks (2 s) off the recharge that its own blast started', 'two crates fill the slot at once', 'broken while the own bomb still lies on the field, they only count: no second bomb' pass (371/371 tes"
-        },
-        {
-          "text": "Every 5th crate a player breaks in a round refills an empty bomb slot at once, however much recharge is left (rules test)",
-          "met": true,
-          "evidence": "rules.test.ts 'every 5th crate fills the slot at once, the others only cut' and 'passing the 5th within one blast is enough' pass. Not seen in the 12 s clip: nobody reaches 5 crates"
-        },
-        {
-          "text": "A blast that breaks no crate still leaves the full 4 s recharge",
-          "met": true,
-          "evidence": "rules.test.ts 'a blast without crates leaves the full recharge' expects 60 ticks at 15 Hz = 4 s; passes"
-        },
-        {
-          "text": "In the after clip a player's progress towards the 5th crate is visible at their bomb icon, and broken crates visibly feed that icon, without any new permanent text on the field",
-          "met": true,
-          "evidence": "after/shot-2: bot4 has 2 of 5 pips lit over its bomb icon; after/shot-3: bot2, bot4, bot6, bot7, bot9 and the olive bot have pips. after/video.mp4 about 5.5-7 s: crate pieces fly from the blasts to the icons of bot6 and the olive bot. No new permanent text"
-        }
-      ],
-      "findings": [
-        "The crate pip row lifts names into the HUD headline: in after/video.mp4 from about 10 s to the end, 'bot9' (top row, shield on, 2 pips) is pressed against 'Blow up rivals. Most points wins!', its outline touching the text; in the before clip the shielded bot9 stays clear below it. In assets.ts placeName, free() skips the top-of-arena check when up <= 0, so the usual place, now CRATE_ROW_H higher t",
-        "The crate pip row is drawn over other players: in after/video.mp4 at about 11.4-12 s the olive bot's row lies across the blue bot's face like a blindfold and seems to belong to it. In assets.ts drawCratePips (called from drawBombIcon) make the marker compact, e.g. five short segments around the bomb icon's ring instead of a 34 px wide row above it, or hide/fade the row while it covers another play",
-        "older: a player's bomb icon is drawn over the player standing directly above, and names of crowded players disappear (bot9 and bot7 have no name in before/shot-2 either): assets.ts drawBombIcon and placeName."
-      ],
-      "packagesTree": "32879c584931375b068670d264b040b2ddc5ee2b+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-24T23:31:29.060Z"
-    },
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "Each crate a player's blast breaks takes 2 s off that player's running recharge, including the recharge started by that very blast; it never goes below ready and never gives a second bomb (rules test)",
-          "met": true,
-          "evidence": "rules.ts creditCrates runs after every startRecharge in explodeBombs; rules.test.ts 'one crate takes 30 ticks (2 s) off the recharge that its own blast started', 'two crates fill the slot at once', 'broken while the own bomb still lies on the field, they only count: no second bomb' pass (372/372 tes"
-        },
-        {
-          "text": "Every 5th crate a player breaks in a round refills an empty bomb slot at once, however much recharge is left (rules test)",
-          "met": true,
-          "evidence": "rules.test.ts 'every 5th crate fills the slot at once, the others only cut' and 'passing the 5th within one blast is enough' pass. Not seen in the 12 s clip: nobody reaches 5 crates"
-        },
-        {
-          "text": "A blast that breaks no crate still leaves the full 4 s recharge",
-          "met": true,
-          "evidence": "rules.test.ts 'a blast without crates leaves the full recharge' expects 60 ticks at 15 Hz = 4 s; passes"
-        },
-        {
-          "text": "In the after clip a player's progress towards the 5th crate is visible at their bomb icon, and broken crates visibly feed that icon, without any new permanent text on the field",
-          "met": true,
-          "evidence": "after/shot-2: bot4 has lit segments around its bomb icon; after/shot-3: bot2, bot4, bot6, bot7, bot9 and the olive bot too. after/video.mp4 about 5.5-9 s: crate pieces fly from the blasts to the icons of bot6, bot7, bot4, bot2, bot9. No new permanent text"
-        }
-      ],
-      "findings": [
-        "minor, not blocking: the segment ring is about 8 px wider than the bare bomb icon, so when a player walks up close behind another it covers more of that player's face (after/video.mp4 at about 11.75-12 s, olive bot's ring over the blue bot's eyes). In assets.ts drawBombIcon / drawCrateSegments, fade the segments while they overlap another player's body",
-        "minor, not blocking: at the arena's top edge the outline of a shielded player's name touches the top of the segment ring (after/video.mp4 from about 10.25 s, bot9); the lit segments and the bomb state stay readable. assets.ts placeName",
-        "older: a player's bomb icon is drawn over the player standing directly above, and names of crowded players disappear (bot9 and bot7 have no name in before/shot-2 either): assets.ts drawBombIcon and placeName."
-      ],
-      "packagesTree": "78343189558b53dd8cbfa88ed1a5a149b17f2177+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-24T23:37:34.966Z"
-    }
-  ]
+  "rounds": []
 }
