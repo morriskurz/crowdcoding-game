@@ -1,51 +1,80 @@
 {
-  "intent": "The bomb recharge reads at a glance: one plain bar over the head with a mark at every whole second and a single countdown label like '3s', instead of 20 tiny segments, a separate gold end and footprints flying into the bar. Every recharge number becomes whole seconds, the extra price of a remote trigger included (1 s). The recharge itself keeps its current 4 s, which the owner set on purpose after the 20 s version, so the bar and label count those real seconds.",
+  "intent": "Every knockout now pays back bomb recharge time: 5 s, or 8 s when the scorer still has unbanked knockouts in the pot (a chain). The owner set the recharge to 4 s on purpose after the 20 s version and a knockout already refilled the slot, so the new part is that the time left over is no longer lost: it is saved for the next recharge, shown as a green part of the bomb bar. A chained knockout can make the next bomb free of any wait.",
   "accept": [
-    "Every living player has one continuous bar without segments or a separate gold end, divided only by thin marks at each whole second of the recharge",
-    "While a player recharges, exactly one short label with the whole seconds left ('4s' ... '1s') sits on their bar and it is gone when the bomb is ready or out; no percent and no other recharge number is on the field",
-    "Label and fill always match the real time left, also right after a crate, a walked tile or a sealed crater shortened it (test)",
-    "Walking still shortens the recharge as before, but no footprints fly to the bar any more: the prints stay on the floor and light up when their tile pays",
-    "A remote trigger adds exactly 1 s to the recharge after it: next bomb 75 ticks after the blast instead of 60 (test), and the label then starts at '5s'"
+    "A knockout takes exactly 75 ticks (5 s) off the scorer's recharge, or 120 ticks (8 s) when they already had a knockout in the pot; several victims in one tick count 5 s for the first and 8 s for each further one (tests)",
+    "What the running recharge does not need is saved, up to one whole recharge (60 ticks), and shortens the next recharge from its first tick: after a single knockout by a bomb the next recharge is 1 s shorter, after a chained one there is none (tests)",
+    "Nobody ever has more than one bomb; crates, walking and sealed craters still save nothing; a new round starts with nothing saved (tests)",
+    "The bomb bar shows the saved time as a green part whose length matches it, also while the bomb is out, with no new text on the field; it is visible after a knockout in play"
   ],
   "rounds": [
     {
+      "verdict": "fix",
+      "score": 3,
+      "playerImpact": true,
+      "visible": false,
+      "criteria": [
+        {
+          "text": "A knockout takes exactly 75 ticks (5 s) off the scorer's recharge, or 120 ticks (8 s) when they already had a knockout in the pot; several victims in one tick count 5 s for the first and 8 s for each further one (tests)",
+          "met": true,
+          "evidence": "rules.ts refundKnockouts + rules.test.ts 'a knockout pays 75, one on top of a waiting pot 120', 'two victims in one tick: the second counts as chained' (full suite run: 468 passed)"
+        },
+        {
+          "text": "What the running recharge does not need is saved, up to one whole recharge (60 ticks), and shortens the next recharge from its first tick: after a single knockout by a bomb the next recharge is 1 s shorter, after a chained one there is none (tests)",
+          "met": true,
+          "evidence": "rules.ts startRecharge + tests 'one knockout by the own bomb ... next recharge 45 ticks' and 'a chained one saves 60, and the next blast by fuse starts no recharge at all'; in the after clip bot11's countdown after its next blast reads 2s where the before clip reads 4s"
+        },
+        {
+          "text": "Nobody ever has more than one bomb; crates, walking and sealed craters still save nothing; a new round starts with nothing saved (tests)",
+          "met": true,
+          "evidence": "Tests 'over a whole bot round nobody has more than one bomb', 'crates and walking save nothing', 'a new round starts with nothing saved'; for craters, cutRecharge never writes saved"
+        },
+        {
+          "text": "The bomb bar shows the saved time as a green part whose length matches it, also while the bomb is out, with no new text on the field; it is visible after a knockout in play",
+          "met": true,
+          "evidence": "after/shot-2: bot11's bar has a green part over two cells while its bomb is out, absent in before/shot-2; no new text. Length checked by assets.test.ts 'shows the saved time in green from the left end'. Met at full size, but too small on a phone (see findings)"
+        }
+      ],
+      "findings": [
+        "Saved time is too small to notice on a phone: in after/shot-2 it is about 28x6 px of a 1280 px picture on one of the bars, and at 844 px width the before and after clips look the same there. In assets.ts drawBar, greenTop halves the green whenever a price or charge is shown, which is the usual state right after a knockout (own bomb still out). Give green the full bar height and draw the red price ",
+        "The moment of the payout is lost: at the knockout the bar flashes white exactly like any full recharge, under the skull and blast effects, and the green glow in assets.ts drawBar appears only when a whole recharge is saved (save.full). Show every payout in green on the board, without text: e.g. a strong green glow around the bar or a short green ring around the scorer for about 0.6 s, scaled by th",
+        "older: name labels stack on each other and lie over bricks (bot3/bot0, bot7/bot8 in before and after shot-2), and the 'SPILL' popup covers the range pickup; same in the before clip."
+      ],
+      "packagesTree": "c61f95e4394c6d47b111dcc440a79e2a91ef9b95+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-25T04:30:20.197Z"
+    },
+    {
       "verdict": "pass",
-      "score": 4,
+      "score": 3,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "Every living player has one continuous bar without segments or a separate gold end, divided only by thin marks at each whole second of the recharge",
+          "text": "A knockout takes exactly 75 ticks (5 s) off the scorer's recharge, or 120 ticks (8 s) when they already had a knockout in the pot; several victims in one tick count 5 s for the first and 8 s for each further one (tests)",
           "met": true,
-          "evidence": "after/shot-1..3: every living player has one bar with three thin marks, no fine segments and no gold end piece (before shots have both); test 'is one plain bar per living player at one place in every state, with a mark at every whole second'"
+          "evidence": "rules.ts refundKnockouts; rules.test.ts 'a knockout pays 75, one on top of a waiting pot 120', 'two victims in one tick: the second counts as chained' (own run: 473 tests passed)"
         },
         {
-          "text": "While a player recharges, exactly one short label with the whole seconds left ('4s' ... '1s') sits on their bar and it is gone when the bomb is ready or out; no percent and no other recharge number is on the field",
+          "text": "What the running recharge does not need is saved, up to one whole recharge (60 ticks), and shortens the next recharge from its first tick: after a single knockout by a bomb the next recharge is 1 s shorter, after a chained one there is none (tests)",
           "met": true,
-          "evidence": "after/video.mp4 from 6 s (bot11): 4s, 3s, 2s, 1s on the bar; about 8.8-10.2 s (bot2): 2s, 1s, then gone as the full bar flashes. No percent or second recharge number; test 'has no label when the bomb is ready, out, being charged or heavy'. The three stills contain no label"
+          "evidence": "rules.ts startRecharge; tests 'one knockout by the own bomb ... makes the next recharge 45 ticks' and 'a chained one saves 60, and the next blast by fuse starts no recharge at all'. In the after clip bot11's countdown after its next blast starts at 2s, before at 4s, and it drops its next bomb earlie"
         },
         {
-          "text": "Label and fill always match the real time left, also right after a crate, a walked tile or a sealed crater shortened it (test)",
+          "text": "Nobody ever has more than one bomb; crates, walking and sealed craters still save nothing; a new round starts with nothing saved (tests)",
           "met": true,
-          "evidence": "tests 'shows the real time left at once after every cut, in fill and label' (crate, tile, both) and 'the bar tells the real time at once when a tile pays'; sealed crater: 'fills the sealer's bar at once: no jump' checks the fill only, the label comes from the same extraIn in barNow"
+          "evidence": "Tests 'over a whole bot round nobody has more than one bomb', 'crates and walking save nothing', 'a new round starts with nothing saved', and the sealed crater test expecting saved: 0"
         },
         {
-          "text": "Walking still shortens the recharge as before, but no footprints fly to the bar any more: the prints stay on the floor and light up when their tile pays",
+          "text": "The bomb bar shows the saved time as a green part whose length matches it, also while the bomb is out, with no new text on the field; it is visible after a knockout in play",
           "met": true,
-          "evidence": "after/video.mp4 about 9.7-10.2 s (bot2): prints light up and fade on the floor, while in the before clip they fly over name and bar; test 'light up where they are when their tile pays, then fade there, and never travel to the bar'; walk-cut rules unchanged in the diff"
-        },
-        {
-          "text": "A remote trigger adds exactly 1 s to the recharge after it: next bomb 75 ticks after the blast instead of 60 (test), and the label then starts at '5s'",
-          "met": true,
-          "evidence": "rules.test 'costs exactly 1 s: the next bomb drops 75 ticks after the blast, 60 after one that went off by itself'; assets.test 'tells the whole seconds left' covers T + COST = 75 ticks, label 5s. Not seen in the clip"
+          "evidence": "after/shot-2: bot11's bar has a green part over two of four cells while its bomb is out, where before/shot-2 shows only the red price. assets.test.ts checks that its length matches the saved ticks in both states. The diff adds no field text; the payout is a green ring and bar glow (after clip, about"
         }
       ],
       "findings": [
-        "older: the 'SPILL!' text lies over the right end of its own bar at about 3 s of both clips (event text drawn in assets.ts)",
-        "older: names of players standing close together stack away from their bodies (bot10/bot11, bot3/bot0 in both clips), so it is unclear whose bar is whose"
+        "older: name labels stack and lie over bricks (bot3/bot0, bot7/bot8 in before and after shot-2; bot10/bot4 in shot-3)",
+        "older: the 'SPILL!' popup covers the range pickup after the knockout, and the skull pickup covers the scorer's body for a moment; same in the before clip"
       ],
-      "packagesTree": "c57ffedfc6f30593109cbe22a7c394cc2c272fb2+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-25T03:44:18.718Z"
+      "packagesTree": "00716779fc81dc047f5ff0109c0522f8dc03668b+7866e83ec389d53937ab89128d78839bb5b733ca",
+      "at": "2026-12-25T04:38:21.553Z"
     }
   ]
 }

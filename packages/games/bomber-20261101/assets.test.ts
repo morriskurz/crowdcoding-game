@@ -398,9 +398,9 @@ describe("shield", () => {
   });
 });
 
-const BAR = { w: 48, h: 13, pad: 1.5, back: "#080b12", dim: "#38445e", lit: "#b4d4ff", gold: "#ffc21a", flash: "#ffffff", price: "#ff5a1f", debt: "#ff1f3d" };
+const BAR = { w: 48, h: 13, pad: 1.5, back: "#080b12", dim: "#38445e", lit: "#b4d4ff", gold: "#ffc21a", flash: "#ffffff", price: "#ff5a1f", debt: "#ff1f3d", saved: "#24e845", refund: "#a6ffb4" };
 const BAR_IN = BAR.w - 2 * BAR.pad;
-type Rect = { style: string; x: number; w: number; alpha: number };
+type Rect = { style: string; x: number; y: number; w: number; h: number; alpha: number };
 type Bar = { x: number; y: number; rects: Rect[]; glows: number[]; labels: string[]; outlines: string[]; textAt: number[]; font: string };
 
 /** The bars the overlay draws for the entities drawn in the same frame; x, y: the upper left corner on screen. */
@@ -413,7 +413,7 @@ function barsOf(list: Entity[], time: number, me = ""): Bar[] {
       if (prop === "restore") return () => { open = null; };
       if (prop === "translate") return (x: number, y: number) => { at = { x, y }; };
       if (prop === "fill") return () => { if (t.fillStyle === BAR.back) bars.push(open = { ...at, rects: [], glows, labels: [], outlines: [], textAt: [], font: "" }); };
-      if (prop === "fillRect") return (x: number, _y: number, w: number) => { open?.rects.push({ style: String(t.fillStyle), x, w, alpha: Number(t.globalAlpha) }); };
+      if (prop === "fillRect") return (x: number, y: number, w: number, h: number) => { open?.rects.push({ style: String(t.fillStyle), x, y, w, h, alpha: Number(t.globalAlpha) }); };
       if (prop === "drawImage") return (_i: unknown, x: number, _y: number, w: number) => { glows.push(x + w / 2); }; // also those under the plate
       if (prop === "strokeText") return (s: string) => { open?.outlines.push(`${s} ${t.strokeStyle}`); };
       if (prop === "fillText") return (s: string, x: number) => { if (open) { open.labels.push(`${s} ${t.fillStyle}`); open.textAt.push(x); open.font = String(t.font); } };
@@ -469,11 +469,15 @@ describe("bomb bar", () => {
   const boom = ent("x", "blast", { owner: "a", ticksLeft: 8, up: 0, down: 0, left: 0, right: 0 }, 380, 380);
 
   it("knows how much of the bar each state fills, and with what", () => {
-    expect(barFill("ready", 1)).toEqual({ lit: 1, gold: 0 });
-    expect(barFill("out", 1)).toEqual({ lit: 0, gold: 0 });
-    expect(barFill("out", 1, 0.4)).toEqual({ lit: 0, gold: 0.4 });
-    expect(barFill("out", 1, 1)).toEqual({ lit: 0, gold: 1 });
-    for (const [share, lit] of [[-1, 0], [0, 0], [0.05, 0.05], [0.975, 0.975], [1, 1], [2, 1]]) expect(barFill("charging", share, 1)).toEqual({ lit, gold: 0 });
+    expect(barFill("ready", 1)).toEqual({ lit: 1, gold: 0, green: 0 });
+    expect(barFill("out", 1)).toEqual({ lit: 0, gold: 0, green: 0 });
+    expect(barFill("out", 1, 0.4)).toEqual({ lit: 0, gold: 0.4, green: 0 });
+    expect(barFill("out", 1, 1)).toEqual({ lit: 0, gold: 1, green: 0 });
+    for (const [share, lit] of [[-1, 0], [0, 0], [0.05, 0.05], [0.975, 0.975], [1, 1], [2, 1]]) expect(barFill("charging", share, 1, 0.5)).toEqual({ lit, gold: 0, green: 0 });
+    for (const [saved, green] of [[-1, 0], [0.25, 0.25], [1, 1], [2, 1]]) {
+      expect(barFill("ready", 1, 0, saved)).toEqual({ lit: 1, gold: 0, green });
+      expect(barFill("out", 1, 0.4, saved)).toEqual({ lit: 0, gold: 0.4, green });
+    }
   });
 
   it("is ready, out or charging", () => {
@@ -661,6 +665,248 @@ describe("bomb bar", () => {
     expect(flash(change(charging(T + 12), charging(T + 9), 3)(0))).toBe(0);
     const paid = change(charging(T + 12), charging(T + 11 - config.crateCutTicks))(0);
     expect([ticksOf(paid, BAR.debt), flash(paid) > 0]).toEqual([0, true]);
+  });
+
+  const FULL_H = BAR.h - 2 * BAR.pad;
+  const SAVED_ALL = config.koSaveMaxTicks;
+  const saving = (saved: number, more = {}) => ({ ...READY, saved, ...more });
+  const onIt = ent("b", "bomb", { owner: "a", type: "normal" }, 100, 100); // no price: its owner stands on it
+  const green = (b: Bar) => ticksOf(b, BAR.saved);
+
+  it("shows the saved time in green from the left end, as long as the head start of the next recharge", () => {
+    for (const saved of [15, SAVED_ALL]) {
+      for (const [name, bombs] of [["ready", []], ["out", [onIt]]] as Array<[string, Entity[]]>) {
+        const b = bar(saving(saved), bombs), parts = painted(b, BAR.saved);
+        expect(green(b), name).toBeCloseTo(saved);
+        expect(parts.map((k) => [k.x, k.y, k.h, k.alpha]), name).toEqual([[BAR.pad, BAR.pad, FULL_H, 1]]);
+        expect(b.rects.slice(b.rects.indexOf(parts[0]) + 1).every((k) => k.style === BAR.back), name).toBe(true); // only the marks lie on it
+        expect([flash(b), b.glows, b.labels], name).toEqual([0, [], []]);
+      }
+      // The blast turns it into as much blue.
+      const spent = bar(charging(T - saved, { saved: 0 }));
+      expect([green(spent), fill(spent)]).toEqual([0, expect.closeTo(saved)]);
+    }
+    expect(green(bar(charging(T, { saved: 30 })))).toBe(0);
+  });
+
+  it("never invents green, and never more than the bar", () => {
+    for (const data of [READY, saving(0), saving(NaN), { ...READY, saved: "9" }, { ...READY, saved: null }]) {
+      for (const bombs of [[], [bomb("b", "a")]]) expect(green(bar(data, bombs)), JSON.stringify(data)).toBe(0);
+    }
+    expect(green(bar(saving(3 * T)))).toBeCloseTo(T);
+  });
+
+  it("takes 70% of the height where the price or the charge need the same place, and all of it beyond them", () => {
+    for (const saved of [15, SAVED_ALL]) {
+      for (const [data, bombs, style, ticks] of [
+        [saving(saved), [bomb("b", "a")], BAR.price, COST], [saving(saved), [bomb("b", "a", HEAVY_BOMB)], BAR.price, COST],
+        [saving(saved), [bomb("b", "a", HEAVY_BOMB)], BAR.gold, T], [saving(saved, { charge: 9 }), [onIt], BAR.gold, (9 / config.heavyChargeTicks) * T],
+      ] as Array<[Record<string, unknown>, Entity[], string, number]>) {
+        const b = bar(data, bombs), [g, beyond] = painted(b, BAR.saved);
+        const over = Math.max(ticksOf(b, BAR.price), ticksOf(b, BAR.gold));
+        expect([green(b), ticksOf(b, style)], style).toEqual([expect.closeTo(saved), expect.closeTo(ticks)]);
+        expect([g.h / FULL_H, g.y + g.h, (g.w / BAR_IN) * T], style).toEqual([expect.closeTo(0.7), expect.closeTo(BAR.h - BAR.pad), expect.closeTo(Math.min(saved, over))]);
+        expect(beyond?.h, style).toBe(saved > over ? FULL_H : undefined);
+        expect(painted(b, style)[0].y, style).toBe(BAR.pad); // seen above the green
+      }
+    }
+  });
+
+  const refund = (b: Bar) => ticksOf(b, BAR.refund);
+  it("flashes the part a knockout saved for a moment, in green-white", () => {
+    for (const bombs of [[], [onIt], [bomb("b", "a")]]) {
+      const some = change(saving(0), saving(15), 1, bombs, bombs);
+      expect(refund(some(0))).toBeCloseTo(15);
+      expect(painted(some(0), BAR.refund)[0]).toMatchObject({ x: BAR.pad, y: painted(some(0), BAR.saved)[0].y });
+      expect(painted(some(0.4), BAR.refund)[0].alpha).toBeLessThan(painted(some(0.1), BAR.refund)[0].alpha);
+      const over = (at: typeof some, saved: number) => expect([refund(at(0.61)), at(0.61).glows, green(at(0.61))]).toEqual([0, [], expect.closeTo(saved)]);
+      over(some, 15);
+      const all = change(saving(15), saving(SAVED_ALL), 1, bombs, bombs);
+      expect(refund(all(0))).toBeCloseTo(SAVED_ALL - 15); // only what is new
+      over(all, SAVED_ALL);
+      expect(refund(change(saving(SAVED_ALL), saving(SAVED_ALL), 1, bombs, bombs)(0))).toBe(0);
+    }
+  });
+
+  it("flashes all that is saved after a blast: the bomb's own knockout refilled the slot in the same step", () => {
+    for (const [was, saved] of [[0, 15], [15, 30], [SAVED_ALL, SAVED_ALL]]) {
+      const at = change(saving(was), saving(saved, { ko: 1 }), 1, [bomb("b", "a")], [boom]);
+      expect([refund(at(0)), flash(at(0))]).toEqual([expect.closeTo(T + saved), 0]); // the full bar, then on it the green part
+      expect(refund(at(0.45))).toBeCloseTo(saved); // which outlasts it
+      expect([fill(at(0.7)), green(at(0.7)), refund(at(0.7))]).toEqual([expect.closeTo(T), expect.closeTo(saved), 0]);
+    }
+    // A knockout with another bomb during the recharge.
+    const later = change(charging(20, { saved: 0 }), saving(55, { ko: 1 }));
+    expect([refund(later(0)), refund(later(0.45))]).toEqual([expect.closeTo(T + 55), expect.closeTo(55)]);
+  });
+
+  it("flashes as a whole when saved time covers the recharge and the slot stays full", () => {
+    const at = change(saving(SAVED_ALL), saving(0), 1, [bomb("b", "a")], [boom]);
+    expect([flash(at(0)), fill(at(0)), green(at(0)), flash(at(0.4))]).toEqual([expect.closeTo(T), expect.closeTo(T), 0, 0]);
+  });
+
+  it("does not take saved time for broken crates when a recharge starts", () => {
+    const start = (was: number, left: number, blast: Entity, more = {}, ticks = 3) => change(saving(was), charging(left, { saved: 0, ...more }), ticks, [bomb("b", "a")], [blast])(0);
+    for (const ran of [0, 2]) {
+      for (const was of [15, 30, 45]) {
+        const quiet = start(was, T - was - ran, boom);
+        expect([flash(quiet), fill(quiet)], `${was}`).toEqual([0, expect.closeTo(was + ran)]);
+        expect(flash(start(was, T + COST - was - ran, shot)), `${was} remote`).toBe(0);
+        expect(flash(start(was, T + COST - was - ran, boom)), `${was} remote, not told`).toBe(0);
+      }
+      expect(flash(start(SAVED_ALL, T + COST - SAVED_ALL - ran, shot))).toBe(0);
+      expect(flash(start(0, T + COST - SAVED_ALL - ran, shot, { ko: 1 })), "saved and spent in one step").toBe(0);
+    }
+    // Crates on top of it still flash, by no more than they paid.
+    expect(flash(start(15, T - 15 - config.crateCutTicks - 2, boom))).toBeCloseTo(config.crateCutTicks);
+  });
+
+  it("follows the real rules: saved time starts the next recharge without a flash", () => {
+    for (const every of [1, 3]) {
+      now += 10;
+      const w = createWorld(7);
+      rules.init!(w);
+      joinPlayer(w, rules, "a", "a");
+      const a = w.entities["a"] as unknown as Entity & { data: Record<string, unknown> };
+      Object.assign(w.entities["round"].data as object, { tiles: ".".repeat(config.cols * config.rows), sinkIn: 1e9, craterIn: 1e9, speedIn: 1e9 });
+      Object.assign(a, { x: 60, y: 60 });
+      Object.assign(a.data, { protect: 1e6, saved: 30 });
+      const snap = () => structuredClone(w.entities) as unknown as Ents;
+      const see = () => barsOf([w.entities["a"] as unknown as Entity], now)[0];
+      let last = snap(), ticks = 0;
+      onSnapshot(null, last, mockFx(now));
+      expect(green(see())).toBeCloseTo(30);
+      while ((a.data.bombs !== 0 || ticks % every) && ticks < 200) {
+        runTick(w, rules, { a: { dx: 0, dy: 0, action: ticks === 0 } });
+        if (++ticks % every) continue;
+        const next = snap();
+        now += every / config.tickHz;
+        onSnapshot(last, next, mockFx(now));
+        last = next;
+        if (a.data.bombs !== 0) expect(green(see())).toBeCloseTo(30);
+      }
+      expect(a.data.bombs).toBe(0);
+      expect([green(see()), flash(see()), fill(see())]).toEqual([0, 0, expect.closeTo(T - Number(a.data.extraIn))]);
+      expect(fill(see())).toBeGreaterThanOrEqual(30 - 1e-6);
+    }
+  });
+
+  it("forgets the flash of saved time once it is spent, and in a new round", () => {
+    const grow = () => change(saving(0), saving(SAVED_ALL));
+    for (const [to, more] of [[saving(0), { round: 2 }], [saving(SAVED_ALL), { round: 2 }], [saving(0), {}], [saving(15), {}]] as const) {
+      grow();
+      onSnapshot({ round: round(), a: player(saving(SAVED_ALL)) }, { round: round(1, more), a: player(to) }, mockFx(now + 0.1));
+      const b = barsOf([player(to)], now + 0.1)[0];
+      expect([flash(b), b.glows, green(b)], JSON.stringify([to, more])).toEqual([0, [], expect.closeTo(to.saved)]);
+    }
+  });
+
+  describe("refund of a knockout", () => {
+    /** As drawn: without the pot, whose glow is kept from its first drawing on and would be one of this stubbed document. */
+    const bare = (data: Record<string, unknown>) => ({ ...data, pend: 0 });
+    /** The green rings the overlay draws `s` seconds after the change, around player "a" drawn at x. */
+    function rings(to: Record<string, unknown>, time: number, x = 100) {
+      const got: Array<{ x: number; y: number; r: number; w: number; alpha: number }> = [];
+      let arc = [0, 0, 0];
+      const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+        get(t, prop) {
+          if (prop === "arc") return (...a: number[]) => { arc = a; };
+          if (prop === "stroke") return () => { if (t.strokeStyle === BAR.saved) got.push({ x: arc[0], y: arc[1], r: arc[2], w: Number(t.lineWidth), alpha: Number(t.globalAlpha) }); };
+          if (prop === "measureText") return () => ({ width: 50 });
+          if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+          return prop in t ? t[prop as string] : () => undefined;
+        },
+      });
+      const sprite: any = new Proxy({}, { get: () => () => ({ addColorStop() {} }), set: () => true });
+      vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => sprite }) });
+      const fx = mockFx(time);
+      drawEntity(ctx, ent("a", "player", bare(to), x), fx);
+      got.length = 0;
+      drawOverlay(ctx, fx);
+      return got;
+    }
+    const victim = (id: string, deaths: number, pend = 0) => ent(id, "player", { deaths, killer: deaths ? "a" : "", dead: deaths > 0, pend: deaths ? 0 : pend }, 300, 300);
+    /** Player "a" knocks out `n` others, whose pots hold `loot`. */
+    function score(from: Record<string, unknown>, to: Record<string, unknown>, n = 1, loot = 0) {
+      now += 10;
+      const ids = Array.from({ length: n }, (_, i) => `v${i}`);
+      onSnapshot({ round: round(), a: player(from), ...byId(ids.map((id) => victim(id, 0, loot))) }, { round: round(1), a: player(to), ...byId(ids.map((id) => victim(id, 1))) }, mockFx(now));
+      const t = now;
+      return (s: number, x?: number) => rings(to, t + s, x);
+    }
+    const FULL = saving(SAVED_ALL);
+
+    it("sends one green ring from the scorer's body outward, which follows them and fades out", () => {
+      const at = score(saving(0, { pend: 0 }), saving(15, { pend: 1 }));
+      const seen = [0, 0.15, 0.3, 0.45, 0.59].map((s) => at(s));
+      expect(seen.map((l) => l.length)).toEqual([1, 1, 1, 1, 1]);
+      const [first, ...later] = seen.map((l) => l[0]);
+      expect([first.x, first.y, first.r, first.alpha]).toEqual([100, 100, 14, 1]);
+      let was = first;
+      for (const k of later) {
+        expect(k.r).toBeGreaterThan(was.r);
+        expect(k.alpha).toBeLessThan(was.alpha);
+        was = k;
+      }
+      expect(was.r).toBeGreaterThan(config.cell);
+      expect(was.alpha).toBeLessThan(0.1);
+      expect(at(0.3, 130)[0].x).toBe(130);
+      expect(at(0.61)).toEqual([]);
+    });
+
+    it("shows a chained refund distinctly bigger than a single one, and several at once as one ring", () => {
+      const single = score(saving(0, { pend: 0 }), saving(15, { pend: 1 }))(0.5)[0];
+      const chained = score(saving(0, { pend: 1 }), saving(SAVED_ALL, { pend: 2 }))(0.5)[0];
+      expect(chained.r / single.r).toBeGreaterThan(1.2);
+      expect(chained.w / single.w).toBeGreaterThan(1.4);
+      const many = score(saving(0, { pend: 0 }), saving(SAVED_ALL, { pend: 3 }), 3)(0.5);
+      expect(many).toHaveLength(1);
+      expect(many[0].r).toBeGreaterThan(chained.r);
+      expect(many[0].r).toBeLessThan(2 * config.cell);
+      // What the victim had in the pot goes to the scorer, but pays nothing.
+      expect(score(saving(0, { pend: 0 }), saving(15, { pend: 3 }), 1, 4)(0.5)[0].r).toBeCloseTo(single.r);
+    });
+
+    it("shows when nothing more can be saved, or the running recharge took all of it", () => {
+      const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+        ["saved is full", { ...FULL, pend: 0 }, { ...FULL, pend: 1 }], ["nothing left to save", charging(T + COST, { saved: 0, pend: 0 }), saving(0, { pend: 1 })],
+        ["spent at once", saving(0, { pend: 0 }), charging(T - 15, { saved: 0, pend: 1 })],
+      ];
+      for (const [name, from, to] of cases) {
+        expect(score(from, to)(0.2), name).toHaveLength(1);
+        const glows = (s: number) => barsOf([player(bare(to))], now + s)[0].glows.length;
+        expect(glows(0.45), name).toBeGreaterThan(glows(0.61)); // around the bar, too
+      }
+    });
+
+    it("does not show for a recharge that ran out, a crate, a sealed crater, a bank or time that was spent", () => {
+      const pot = { pend: 2, pendIn: 1, ko: 0 };
+      const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+        ["ran out", charging(1, pot), { ...READY, ...pot }], ["a crate filled it", charging(20, pot), { ...READY, ...pot }], ["a crate", charging(50, pot), charging(49 - config.crateCutTicks, pot)],
+        ["a sealed crater", charging(50, pot), charging(10, pot)], ["banked", { ...FULL, ...pot }, { ...FULL, pend: 0, ko: 2 }], ["spent", saving(30, pot), charging(T - 30, { saved: 0, ...pot })],
+      ];
+      for (const [name, from, to] of cases) {
+        expect(score(from, to, 0)(0.1), name).toEqual([]);
+        expect(refund(barsOf([player(bare(to))], now)[0]), name).toBe(0);
+      }
+      const ranOut = change(charging(1), READY)(0);
+      expect([flash(ranOut), refund(ranOut)]).toEqual([expect.closeTo(T), 0]);
+    });
+
+    it("is gone in a new round, on the scorer's death and when they left", () => {
+      const to = saving(15, { pend: 1, deaths: 0 });
+      const gone: Array<[string, Ents]> = [
+        ["round", { round: round(2, { round: 2 }), a: player(to) }], ["death", { round: round(2), a: player({ ...to, dead: true, deaths: 1, pend: 0 }) }], ["left", { round: round(2) }],
+      ];
+      for (const [name, next] of gone) {
+        const at = score(saving(0, { pend: 0, deaths: 0 }), to);
+        expect(at(0.1), name).toHaveLength(1);
+        onSnapshot({ round: round(1), a: player(to) }, next, mockFx(now + 0.1));
+        expect(at(0.1), name).toEqual([]); // drawn alive: they lag behind the snapshot
+      }
+      const ghost = score(saving(0, { pend: 0 }), saving(15, { pend: 1, dead: true }));
+      expect(ghost(0.1)).toEqual([]);
+    });
   });
 
   it("lies over a neighbour's bar with its right end, and the local player's over all", () => {

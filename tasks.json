@@ -1,94 +1,76 @@
 [
   {
     "id": "t1",
-    "title": "assets: one plain recharge bar with whole-second marks and a single seconds label",
+    "title": "config: knockout refund 5 s, chained 8 s, saved up to one recharge",
     "tier": "opus",
     "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
+      "packages/games/bomber-20261101/config.ts"
     ],
-    "estMin": 18,
-    "actualMin": 6.7,
+    "estMin": 3,
+    "actualMin": 1.8,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 6.7
+        "minutes": 1.8
       }
     ]
   },
   {
     "id": "t2",
-    "title": "assets: footprints light up on the floor, no more flights into the bar",
+    "title": "rules: knockouts refund recharge time and save the rest for the next one + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 15,
+    "actualMin": 4.7,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 4.7
+      }
+    ]
+  },
+  {
+    "id": "t3",
+    "title": "assets: saved recharge time as a green part of the bomb bar + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 15,
+    "actualMin": 5.9,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 5.9
+      }
+    ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: larger green on the bar and a green ring for every recharge refund",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 12,
-    "actualMin": 3.7,
+    "actualMin": 6,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 3.7
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "config: remote trigger price as whole ticks (1 s)",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 2,
-    "actualMin": 1.5,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.5
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "rules: a remote trigger costs exactly 1 s more recharge + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 6,
-    "actualMin": 1.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.4
-      }
-    ]
-  },
-  {
-    "id": "t5",
-    "title": "config: drop the 20-segment numbers",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 2,
-    "actualMin": 1.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.4
+        "minutes": 6
       }
     ]
   }
