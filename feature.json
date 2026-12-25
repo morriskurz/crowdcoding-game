@@ -1,9 +1,9 @@
 {
-  "id": "66",
-  "spec": "Replace separate pips and crate-break popups with one 20-segment recharge bar per player for the single bomb slot's 20s recharge; walking and crate breaks fill it, and heavy charge is the last gold segment.",
+  "id": "67",
+  "spec": "Standing on a crater for 1s seals it into a blast-blocking pillar for 10s and refunds 5s of bomb recharge; pillars crumble back into craters.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/66-bomber-20261101",
+  "branch": "f/67-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-25T01:19:56.250Z"
+  "updatedAt": "2026-12-25T02:12:04.022Z"
 }

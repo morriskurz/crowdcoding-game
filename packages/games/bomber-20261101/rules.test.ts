@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, leavePlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
-  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, SHOVE_TICKS, SPILL_BOMB, CRATER, WATER, crossCells, dangerCells, ringOf, warnedRing, blastGrowthAt,
+  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, SHOVE_TICKS, SPILL_BOMB, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, blastGrowthAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -2507,17 +2507,19 @@ describe("craters", () => {
     expect([tileAt(rd(w), 5, 5), rd(w).crater]).toEqual([WATER, -1]);
   });
 
-  it("block walkers and shoves like a wall", () => {
+  it("let walkers through unharmed and take shoved players in", () => {
     const w = arena({ a: [5, 5], b: [9, 7] });
     setTile(w, 6, 5, CRATER);
-    tick(w, { a: right }, 20);
-    expect([pl(w, "a").x, pl(w, "a").data.dead]).toEqual([centre(5), false]);
+    tick(w, { a: right }, 8);
+    expect([pl(w, "a").x, pl(w, "a").data.dead]).toEqual([centre(6), false]);
+    tick(w, { a: right }, 8);
+    expect([pl(w, "a").x, pl(w, "a").data.dead, tileAt(rd(w), 6, 5)]).toEqual([centre(7), false, CRATER]);
     // The arm from (6,7) ends at (8,7): b stands just beyond it, with a crater behind.
     const blow = () => { put(w, "b", 9, 7); lay(w, 6, 7, { fuse: 1 }); tick(w); return on(w, "b"); };
     expect(blow()).toBe(idx(10, 7));
     tick(w, {}, config.blastTicks);
     setTile(w, 10, 7, CRATER);
-    expect(blow()).toBe(idx(9, 7));
+    expect(blow()).toBe(idx(10, 7));
     expect(pl(w, "b").data.dead).toBe(false);
   });
 
@@ -2609,7 +2611,7 @@ describe("craters", () => {
     expect([presses(false), presses(true)]).toEqual([false, true]);
   });
 
-  it("in full bot rounds nothing ever lies or stands on one, the land holds, and bots keep moving without jitter", () => {
+  it("in full bot rounds nothing ever lies on one, only a shove or a running recharge brings a bot in, none presses in there, the land holds, and bots keep moving without jitter", () => {
     let alive = 0, back = 0, moving = 0;
     for (const seed of [1, 2, 3, 4]) {
       const w = createWorld(seed);
@@ -2617,30 +2619,383 @@ describe("craters", () => {
       const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
       for (const id of ids) joinPlayer(w, rules, id, id);
       const last = new Map<string, [number, number]>();
+      let before = new Map<string, number>();
       while (rd(w).phase === "play") {
         const n = holes(w).length;
         const inputs: Record<string, Input> = {};
         ids.forEach((id, i) => { inputs[id] = rules.bot!(w, id, i + 1); });
+        for (const id of ids) if (!pl(w, id).data.dead && tileAt(rd(w), cellOf(pl(w, id).x), cellOf(pl(w, id).y)) === CRATER) expect(inputs[id].action).toBe(false);
+        const recharging = new Set(ids.filter((id) => pl(w, id).data.extraIn > 0));
         runTick(w, rules, inputs);
         const now = holes(w);
         if (!now.length) continue;
         if (now.length > n) expect({ seed, pieces: pieces(rd(w).tiles) }).toEqual({ seed, pieces: 1 });
+        const cells = new Map(ids.map((id) => [id, on(w, id)]));
         const things = [...bodies<BombData>(w, "bomb"), ...bodies<PickupData>(w, "pickup")].map((e) => idx(e.data.cx, e.data.cy));
         for (const id of ids) {
           const p = pl(w, id);
           if (p.data.dead) { last.delete(id); continue; }
-          things.push(on(w, id));
+          // Fresh in a crater without a recharge to shorten: thrown there this tick, by a shockwave or out of a crater just sealed.
+          if (now.includes(on(w, id)) && before.get(id) !== on(w, id) && !recharging.has(id)) expect(p.data.shoved).toBeGreaterThanOrEqual(SHOVE_TICKS - 1);
           const [vx, vy] = last.get(id) ?? [0, 0];
           alive++;
           if (p.vx || p.vy) moving++;
           if (vx * p.vx < 0 || vy * p.vy < 0) back++;
           last.set(id, [p.vx, p.vy]);
         }
+        before = cells;
         expect(things.filter((i) => now.includes(i))).toEqual([]);
       }
     }
     expect(back / alive).toBeLessThan(0.03);
     expect(moving / alive).toBeGreaterThan(0.3);
+  });
+});
+
+describe("sealed craters", () => {
+  const { sealTicks, sealedTicks, sealRefundTicks }: Record<string, number> = config;
+  const on = (w: World, id: string) => [cellOf(pl(w, id).x), cellOf(pl(w, id).y)];
+  const seal = (w: World, id = "a") => pl(w, id).data.seal;
+  const slot = (w: World, id = "a") => [pl(w, id).data.bombs, pl(w, id).data.extraIn];
+  const lay = (w: World, cx: number, cy: number, data: Partial<BombData> = {}) => spawn<BombData>(w, {
+    kind: "bomb", x: centre(cx), y: centre(cy), r: 15,
+    data: { owner: "z", rootOwner: "z", fuse: 45, fuseMax: 45, range: 2, type: "normal", cx, cy, ...data },
+  });
+  /** A one-cell fire. */
+  const burn = (w: World, cx: number, cy: number, ticksLeft: number) => spawn<BlastData>(w, {
+    kind: "blast", x: centre(cx), y: centre(cy), r: 1, data: { owner: "z", ticksLeft, cx, cy, up: 0, down: 0, left: 0, right: 0 },
+  });
+
+  /** Players in a crater at (5,5), which has four open neighbours. */
+  function pit(ids: string[] = ["a"]): World {
+    const w = arena(Object.fromEntries(ids.map((id) => [id, [5, 5]])));
+    setTile(w, 5, 5, CRATER);
+    return w;
+  }
+
+  it("a stay of exactly 15 ticks seals one, 14 do not; the player ends on the centre of a free cell beside it", () => {
+    expect([sealTicks, sealedTicks, sealRefundTicks]).toEqual([15, 150, 75]);
+    const w = pit();
+    pl(w, "a").x += 7;
+    for (let t = 1; t < sealTicks; t++) {
+      tick(w);
+      expect([seal(w), tileAt(rd(w), 5, 5), rd(w).pillars]).toEqual([t, CRATER, []]);
+    }
+    tick(w);
+    expect([tileAt(rd(w), 5, 5), rd(w).pillars]).toEqual([PILLAR, [{ i: idx(5, 5), left: sealedTicks }]]);
+    expect([pl(w, "a").x, pl(w, "a").y]).toEqual([centre(5), centre(4)]); // facing down, so they came from above
+    expect(pl(w, "a").data).toMatchObject({ dead: false, seal: 0, shoved: SHOVE_TICKS });
+    tick(w, {}, 30);
+    expect([on(w, "a"), seal(w)]).toEqual([[5, 4], 0]);
+  });
+
+  it("leaving starts the count anew, also straight into the next crater", () => {
+    const w = arena({ a: [5, 5], b: [9, 9] });
+    setTile(w, 6, 5, CRATER);
+    setTile(w, 7, 5, CRATER);
+    tick(w, { a: right }, 3);
+    expect(seal(w)).toBe(0);
+    tick(w, { a: right }); // the first tick inside counts
+    expect([on(w, "a"), seal(w)]).toEqual([[6, 5], 1]);
+    tick(w, { a: right }, 7);
+    expect([on(w, "a"), seal(w)]).toEqual([[6, 5], 8]);
+    tick(w, { a: right });
+    expect([on(w, "a"), seal(w)]).toEqual([[7, 5], 1]);
+    tick(w, { a: right }, 8);
+    expect([on(w, "a"), seal(w)]).toEqual([[8, 5], 0]);
+    tick(w, { a: { dx: -1, dy: 0, action: false } });
+    expect([on(w, "a"), seal(w), rd(w).pillars]).toEqual([[7, 5], 1, []]);
+  });
+
+  it("puts the player on a safe cell before an endangered one, floor before crater, and back to the side they entered by", () => {
+    const end = (prepare: (w: World) => void) => {
+      const w = pit();
+      Object.assign(pl(w, "a").data, { fx: 1, fy: 0 }); // came from (4,5)
+      prepare(w);
+      tick(w, {}, sealTicks);
+      expect(tileAt(rd(w), 5, 5)).toBe(PILLAR);
+      return on(w, "a");
+    };
+    const danger = (w: World, cx: number, cy: number) => lay(w, cx, cy, { range: 0, type: SPILL_BOMB, fuse: 1e6 });
+    expect(end(() => {})).toEqual([4, 5]);
+    expect(end((w) => setTile(w, 4, 5, "b"))).toEqual([5, 4]);
+    expect(end((w) => { danger(w, 4, 5); })).toEqual([5, 4]); // a bomb lies there
+    expect(end((w) => { burn(w, 4, 5, 100); })).toEqual([5, 4]);
+    expect(end((w) => setTile(w, 4, 5, CRATER))).toEqual([5, 4]); // floor first
+    // Only the way back is floor, but it is in the reach of a bomb: the crater is safe.
+    const reach = (w: World) => { lay(w, 3, 5, { range: 1, fuse: 1e6 }); setTile(w, 5, 4, "b"); setTile(w, 5, 6, "b"); };
+    expect(end((w) => { reach(w); setTile(w, 6, 5, CRATER); })).toEqual([6, 5]);
+    expect(end((w) => { reach(w); setTile(w, 6, 5, "b"); })).toEqual([4, 5]); // endangered is better than nothing
+  });
+
+  it("waits while no neighbour is free, and seals as soon as one is", () => {
+    const frees: Record<string, [(w: World) => void, (w: World) => void]> = {
+      brick: [(w) => setTile(w, 7, 3, "b"), (w) => setTile(w, 7, 3, ".")],
+      bomb: [(w) => { lay(w, 7, 3, { fuse: 1e6 }); }, (w) => { for (const b of bombs(w)) if (b.data.cx === 7) delete w.entities[b.id]; }],
+      fire: [(w) => { burn(w, 7, 3, 1e6); }, (w) => { blasts(w)[0].data.ticksLeft = 1; }],
+    };
+    for (const [name, [close, open]] of Object.entries(frees)) {
+      const w = arena({ a: [6, 3] });
+      setTile(w, 6, 3, CRATER);
+      setTile(w, 5, 3, WATER);
+      close(w);
+      tick(w, {}, sealTicks + 10);
+      expect({ name, seal: seal(w), at: on(w, "a"), tile: tileAt(rd(w), 6, 3) }).toEqual({ name, seal: sealTicks, at: [6, 3], tile: CRATER });
+      open(w);
+      tick(w);
+      expect({ name, seal: seal(w), at: on(w, "a"), tile: tileAt(rd(w), 6, 3) }).toEqual({ name, seal: 0, at: [7, 3], tile: PILLAR });
+    }
+  });
+
+  it("knocked out in the last tick, a player seals nothing and spills nothing", () => {
+    const w = pit();
+    tick(w, {}, sealTicks - 1);
+    burn(w, 5, 5, 5);
+    tick(w);
+    expect(pl(w, "a").data).toMatchObject({ dead: true, seal: 0, bombs: 1 });
+    expect([tileAt(rd(w), 5, 5), rd(w).pillars, bombs(w)]).toEqual([CRATER, [], []]);
+    tick(w, {}, 20); // nor does the ghost
+    expect([seal(w), tileAt(rd(w), 5, 5)]).toEqual([0, CRATER]);
+  });
+
+  it("no bomb is dropped inside an open one, and no charge starts", () => {
+    const w = pit();
+    tick(w, { a: bomb }, 5);
+    expect([bombs(w), pl(w, "a").data.charge, slot(w)]).toEqual([[], 0, [1, 0]]);
+    put(w, "a", 9, 9);
+    tick(w);
+    tick(w, { a: bomb });
+    expect(bombs(w).length).toBe(1);
+  });
+
+  it("a pillar stops walkers, shoves, arms, shockwaves and the chain reaction; a crater does not", () => {
+    for (const ch of [CRATER, PILLAR]) {
+      const stops = ch === PILLAR;
+      const w = arena({ a: [5, 9], b: [7, 5], c: [9, 7], z: [1, 11] });
+      setTile(w, 6, 5, ch);
+      lay(w, 4, 5, { fuse: 1, range: 4 });
+      const behind = lay(w, 8, 5, { fuse: 1e6 });
+      tick(w);
+      expect({ ch, arm: blasts(w)[0].data.right }).toEqual({ ch, arm: stops ? 1 : 4 });
+      expect({ ch, dead: pl(w, "b").data.dead, chained: !w.entities[behind.id] }).toEqual({ ch, dead: !stops, chained: !stops });
+      expect(tileAt(rd(w), 6, 5)).toBe(ch);
+      expect(crossCells(rd(w), 4, 5, 2).includes(idx(6, 5))).toBe(!stops);
+
+      const s = arena({ a: [5, 9], c: [9, 7], d: [9, 9], z: [1, 11] });
+      setTile(s, 6, 9, ch);
+      tick(s, { a: right }, 8);
+      expect({ ch, a: on(s, "a") }).toEqual({ ch, a: stops ? [5, 9] : [6, 9] });
+      setTile(s, 10, 7, ch); // behind c
+      setTile(s, 8, 9, ch); // at the tip of the arm that would shove d
+      lay(s, 6, 7, { fuse: 1 });
+      lay(s, 7, 9, { fuse: 1, range: 1 });
+      tick(s);
+      expect({ ch, c: on(s, "c"), d: on(s, "d") }).toEqual({ ch, c: stops ? [9, 7] : [10, 7], d: stops ? [9, 9] : [10, 9] });
+    }
+  });
+
+  it("breaking none: a blast at a pillar shortens no recharge", () => {
+    const w = arena({ a: [1, 11] });
+    setTile(w, 6, 5, PILLAR);
+    lay(w, 5, 5, { owner: "a", rootOwner: "a", fuse: 1 });
+    tick(w);
+    expect([slot(w), tileAt(rd(w), 6, 5)]).toEqual([[0, config.extraBombTicks], PILLAR]);
+  });
+
+  it("nobody is placed on a pillar, no revenge bomb lands on one, and it counts as lost land for the next crater", () => {
+    const w = arena({});
+    rd(w).tiles = "#".repeat(config.cols * config.rows);
+    setTile(w, 5, 5, PILLAR);
+    setTile(w, 6, 5, ".");
+    for (let i = 0; i < 20; i++) expect(freeCell(w, rd(w))).toEqual([6, 5]);
+    // (6,5) and (6,7) touch only through (6,6) or the pillar: were that land, (6,6) could fall in.
+    for (const [cx, cy, ch] of [[6, 6, "."], [6, 7, "."], [5, 6, PILLAR], [5, 7, PILLAR]] as [number, number, string][]) setTile(w, cx, cy, ch);
+    for (let i = 0; i < 20; i++) {
+      Object.assign(rd(w), { craterIn: config.craterWarnTicks + 1, speedIn: 1e9 });
+      tick(w);
+      expect([idx(6, 5), idx(6, 7)]).toContain(rd(w).crater);
+    }
+    const g = arena({ g: [5, 5] });
+    setTile(g, 5, 5, PILLAR);
+    Object.assign(pl(g, "g").data, { dead: true, respawn: 40, revenge: 40 });
+    tick(g, { g: bomb });
+    expect(bombs(g)).toEqual([]);
+  });
+
+  it("stops blasts for exactly 150 ticks, then it is a crater that can be sealed again", () => {
+    for (const [after, arm] of [[1, 0], [sealedTicks, 0], [sealedTicks + 1, 2]]) {
+      const w = pit();
+      tick(w, {}, sealTicks);
+      put(w, "a", 11, 11);
+      lay(w, 4, 5, { fuse: after });
+      tick(w, {}, after - 1);
+      expect({ after, tile: tileAt(rd(w), 5, 5) }).toEqual({ after, tile: after > sealedTicks ? CRATER : PILLAR });
+      tick(w);
+      expect({ after, arm: blasts(w)[0].data.right }).toEqual({ after, arm });
+      if (after < sealedTicks) continue;
+      expect([tileAt(rd(w), 5, 5), rd(w).pillars]).toEqual([CRATER, []]);
+      tick(w, {}, config.blastTicks);
+      put(w, "a", 5, 5);
+      tick(w, {}, sealTicks + 1);
+      expect(rd(w).pillars.length).toBe(1);
+    }
+  });
+
+  it("takes 75 ticks off a running recharge: today's 4 s are done at once, a longer one drops by exactly that", () => {
+    const refund = (data: Partial<PlayerData>, prepare: (w: World) => void = () => {}) => {
+      const w = pit();
+      Object.assign(pl(w, "a").data, data);
+      prepare(w);
+      tick(w, {}, sealTicks);
+      expect(tileAt(rd(w), 5, 5)).toBe(PILLAR);
+      return w;
+    };
+    const full = refund({ bombs: 0, extraIn: config.extraBombTicks, walkCut: 3, steps: 1, walked: 5 });
+    expect(pl(full, "a").data).toMatchObject({ bombs: 1, extraIn: 0, walkCut: 0, steps: 0, walked: 0 });
+    expect(slot(refund({ bombs: 0, extraIn: 120 }))).toEqual([0, 120 - sealTicks - sealRefundTicks]);
+    expect(slot(refund({}))).toEqual([1, 0]);
+    const out = refund({}, (w) => { lay(w, 11, 11, { owner: "a", rootOwner: "a" }); });
+    expect(slot(out)).toEqual([1, 0]);
+    tick(out, { a: bomb }); // the one bomb is still out
+    expect(bombs(out).length).toBe(1);
+  });
+
+  it("two in one crater: both are put out, only who completed it is paid, the first of them on a tie", () => {
+    for (const [ahead, paid] of [["", "a"], ["b", "b"], ["a", "a"]]) {
+      const w = pit(["a", "b"]);
+      for (const id of ["a", "b"]) Object.assign(pl(w, id).data, { bombs: 0, extraIn: 120 });
+      Object.assign(pl(w, "b").data, { fx: -1, fy: 0 });
+      if (ahead) pl(w, ahead).data.seal = 1;
+      const n = ahead ? sealTicks - 1 : sealTicks;
+      tick(w, {}, n);
+      expect(["a", "b"].map((id) => on(w, id))).toEqual([[5, 4], [6, 5]]);
+      for (const id of ["a", "b"]) expect({ ahead, id, left: pl(w, id).data.extraIn, seal: seal(w, id) }).toEqual({ ahead, id, left: 120 - n - (id === paid ? sealRefundTicks : 0), seal: 0 });
+      expect(rd(w).pillars.length).toBe(1);
+    }
+  });
+
+  it("the sea takes a pillar for good", () => {
+    const w = arena({ a: [1, 5] });
+    setTile(w, 1, 5, CRATER);
+    tick(w, {}, sealTicks);
+    expect(tileAt(rd(w), 1, 5)).toBe(PILLAR);
+    rd(w).sinkIn = 1;
+    tick(w);
+    expect([tileAt(rd(w), 1, 5), rd(w).pillars]).toEqual([WATER, []]);
+    tick(w, {}, sealedTicks + 5);
+    expect(tileAt(rd(w), 1, 5)).toBe(WATER);
+  });
+
+  it("stands still in the results; a new round starts clean", () => {
+    const w = arena({ a: [5, 5], b: [9, 5] });
+    setTile(w, 5, 5, CRATER);
+    setTile(w, 9, 5, CRATER);
+    pl(w, "a").data.seal = 5;
+    rd(w).ticksLeft = 12;
+    tick(w, {}, 11);
+    expect([seal(w), seal(w, "b")]).toEqual([0, 11]);
+    tick(w);
+    const [before] = rd(w).pillars;
+    expect([rd(w).phase, seal(w, "b"), before.left]).toEqual(["results", 0, sealedTicks - 2]);
+    tick(w, {}, 20);
+    expect([seal(w, "b"), rd(w).pillars]).toEqual([0, [{ i: idx(5, 5), left: sealedTicks - 2 }]]);
+    tick(w, {}, config.resultsSeconds * config.tickHz - 20);
+    expect([rd(w).phase, rd(w).pillars, rd(w).tiles.includes(PILLAR), rd(w).tiles.includes(CRATER)]).toEqual(["play", [], false, false]);
+  });
+
+  describe("bots", () => {
+    const step = (w: World): Input => { const input = rules.bot!(w, "bot", 1); tick(w, { bot: input }); return input; };
+    /** A bot at (5,5), and a crater three steps to its right. */
+    function near(data: Partial<PlayerData>): World {
+      const w = arena({ bot: [5, 5], far: [13, 11] });
+      setTile(w, 8, 5, CRATER);
+      rd(w).speedIn = 1e9;
+      Object.assign(pl(w, "bot").data, { home: -1, ...data }); // no spawn cell to keep off
+      return w;
+    }
+
+    it("one whose recharge runs walks to a crater three steps away and seals it, then carries on", () => {
+      const w = near({ bombs: 0, extraIn: 200 });
+      let t = 0;
+      while (!rd(w).pillars.length && t < 60) { step(w); t++; }
+      expect([tileAt(rd(w), 8, 5), t]).toEqual([PILLAR, 20 + sealTicks - 1]); // straight there: inside after 20 ticks, and that one counts
+      expect(pl(w, "bot").data.extraIn).toBe(200 - t - sealRefundTicks - pl(w, "bot").data.walkCut);
+      const cells = new Set<string>();
+      for (let k = 0; k < 40; k++) { step(w); cells.add(String(on(w, "bot"))); }
+      expect(cells.size).toBeGreaterThan(3);
+    });
+
+    it("stays in there when the recharge ends meanwhile", () => {
+      const w = near({ bombs: 0, extraIn: 30 });
+      for (let t = 0; t < 45 && !rd(w).pillars.length; t++) step(w);
+      expect(tileAt(rd(w), 8, 5)).toBe(PILLAR);
+      expect(slot(w, "bot")).toEqual([1, 0]);
+    });
+
+    it("does not go there with a full slot, when it is too far, taken, in danger, or only behind another crater", () => {
+      const visits = (prepare: (w: World) => void, data: Partial<PlayerData> = { bombs: 0, extraIn: 1000 }) => {
+        const w = near(data);
+        for (const x of [4, 5, 6, 7]) for (const y of [4, 6]) setTile(w, x, y, "#"); // a corridor
+        prepare(w);
+        let inside = false;
+        for (let t = 0; t < 80; t++) { step(w); if (tileAt(rd(w), ...(on(w, "bot") as [number, number])) === CRATER) inside = true; }
+        return inside;
+      };
+      expect(visits(() => {})).toBe(true);
+      expect(visits(() => {}, {})).toBe(false);
+      expect(visits((w) => { setTile(w, 8, 5, "."); setTile(w, 11, 5, CRATER); setTile(w, 4, 5, "#"); put(w, "bot", 1, 5); })).toBe(false);
+      expect(visits((w) => { put(w, "far", 8, 5); pl(w, "far").data.seal = -1e6; })).toBe(false);
+      expect(visits((w) => { lay(w, 10, 5, { fuse: 1e6 }); })).toBe(false);
+      const w = near({ bombs: 0, extraIn: 1000 });
+      setTile(w, 7, 5, CRATER);
+      step(w);
+      while (rd(w).pillars.length === 0) step(w);
+      expect(rd(w).pillars[0].i).toBe(idx(7, 5)); // the nearer one, not the one behind it
+    });
+
+    it("one in a crater never presses, whatever is in reach, and seals it", () => {
+      for (let n = 0; n < 7; n++) {
+        const w = arena({ bot: [5, 5] });
+        w.tick = n;
+        setTile(w, 5, 5, CRATER);
+        setTile(w, 6, 5, "b");
+        for (let t = 0; t < sealTicks; t++) expect({ n, t, action: step(w).action }).toEqual({ n, t, action: false });
+        expect(tileAt(rd(w), 5, 5)).toBe(PILLAR);
+      }
+    });
+
+    it("one in a crater leaves it when a bomb's cross covers it", () => {
+      const w = arena({ bot: [5, 5] });
+      setTile(w, 5, 5, CRATER);
+      for (let t = 0; t < 5; t++) step(w);
+      expect(on(w, "bot")).toEqual([5, 5]);
+      lay(w, 5, 7, { fuse: 30 });
+      for (let t = 0; t < 31; t++) step(w);
+      expect([pl(w, "bot").data.dead, tileAt(rd(w), 5, 5), blasts(w).length]).toEqual([false, CRATER, 1]);
+    });
+
+    it("late in a round pillars do appear", () => {
+      let seals = 0;
+      for (const seed of [1, 2, 3, 4]) {
+        const w = createWorld(seed);
+        rules.init!(w);
+        const ids = Array.from({ length: 12 }, (_, i) => `bot:${i + 1}`);
+        for (let ring = 0; ring < config.sinkMaxRings; ring++) { rd(w).sinkIn = 1; tick(w); }
+        for (const id of ids) joinPlayer(w, rules, id, id);
+        Object.assign(rd(w), { ticksLeft: 90 * config.tickHz, craterIn: config.craterWarnTicks + 1 });
+        while (rd(w).phase === "play") {
+          runTick(w, rules, Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)])));
+          seals += rd(w).pillars.filter((s) => s.left === sealedTicks).length;
+        }
+      }
+      expect(seals).toBeGreaterThanOrEqual(4);
+    });
+  });
+
+  it("is deterministic and uses no random number", () => {
+    const run = (prepare: (w: World) => void) => { const w = pit(["a", "b"]); prepare(w); tick(w, {}, 30); return w; };
+    expect(JSON.stringify(run(() => {}))).toBe(JSON.stringify(run(() => {})));
+    expect(run(() => {}).rng).toBe(run((w) => setTile(w, 5, 5, ".")).rng);
   });
 });
 

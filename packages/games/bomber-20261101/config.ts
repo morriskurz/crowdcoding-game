@@ -95,6 +95,9 @@ export const config = {
   craterStartSeconds: 90, // seconds into a round when the first crater opens
   craterEveryTicks: 225, // and another one every 15 s until the round ends
   craterWarnTicks: 15, // the tile cracks for the last 1 s before it opens
+  sealTicks: 15, // 1 s: a player who stays in an open crater this long seals it into a pillar
+  sealedTicks: 150, // 10 s: how long a sealed pillar stands (and stops blasts) before it crumbles back into the crater
+  sealRefundTicks: 75, // 5 s come off the sealer's running bomb recharge
 
   // Round loop
   roundSeconds: 180,
