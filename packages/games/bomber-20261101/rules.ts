@@ -100,6 +100,16 @@
 // Bots flee over a tile when that is the shortest or only way out of the fire, bomb where one is their way out, and take one now
 // and then on their walks; they look first whether they can get off its twin safely. Out of a dead end behind one they always do.
 //
+// Conveyor tiles: 6 floor tiles with an arrow, on other cells with other arrows every round; 2 of them lie on the core, the
+// others go down with their ring. Whoever's middle is on one is carried along the arrow to the middle of the next cell, in
+// 0.5 s, protected or not. That adds to walking: along the arrow it is about twice as fast, and against it nobody gets
+// ahead without a speed boost. Walking off sideways is not disturbed. Walls, pillars, bricks, bombs and the sea stop the ride at the
+// middle of the tile, craters do not. Being carried shortens no recharge, walking against the arrow only by the way really
+// made, and nobody turns by it. The tile and the cell its arrow points to start without a brick, and no crater opens in
+// either; no spawn or speed pickup lands on the tile, but bombs do. A Heavy bomb cannot be charged there: its owner is
+// carried off it.
+// Bots walk around them, and get off sideways or ride along when they are on one.
+//
 // Longer blasts: 110 s into a round, and again every 20 s, every normal bomb reaches a cell further, the hot potato too. Bombs already
 // lying grow along; revenge and spilled bombs do not, and the reactor grows on its own clock. Fuses stay the same.
 //
@@ -278,6 +288,13 @@ export interface PickupData {
   ttl?: number; // shields only: ticks until it disappears
 }
 
+/** A conveyor tile: its cell and the way it carries players. */
+export interface Belt {
+  i: number; // cell index
+  dx: number; // unit grid direction of the arrow (exactly one of dx, dy is not 0)
+  dy: number;
+}
+
 export interface RoundData {
   phase: "play" | "results";
   ticksLeft: number;
@@ -299,6 +316,7 @@ export interface RoundData {
   crater: number; // cell index of the tile about to fall in, marked for the last craterWarnTicks (-1 = none)
   pillars: Array<{ i: number; left: number }>; // sealed craters: cell index and ticks until each is an open crater again
   warps: number[]; // the linked warp tiles: cell indices of the pair, [] = none. Their tiles stay "." in `tiles`
+  belts: Belt[]; // the conveyor tiles that have not sunk. Their tiles stay "." in `tiles`, too
 }
 
 export const ROUND_ID = "round";
@@ -361,7 +379,15 @@ export function warpTwin(r: RoundData, i: number): number {
   return k < 0 ? -1 : r.warps[1 - k];
 }
 
-/** Floor that bombs, items and spawns may land on and craters may open in: warp tiles are none. */
+/** The conveyor tile on cell i, if there is one. */
+export function beltAt(r: RoundData, i: number): Belt | undefined {
+  return r.belts.find((b) => b.i === i);
+}
+
+/** The cell a conveyor tile carries to. */
+export const beltExit = (b: Belt): number => b.i + b.dx + b.dy * COLS;
+
+/** Floor that bombs may land on: warp tiles are none. Craters, spawns and speed pickups keep off conveyor tiles as well. */
 const landable = (r: RoundData, cx: number, cy: number) => tileAt(r, cx, cy) === "." && !r.warps.includes(idx(cx, cy));
 
 /** Rings count inward from the border wall (ring 0). */
@@ -634,23 +660,24 @@ function round(w: World): Entity<RoundData> {
       x: ARENA.w / 2,
       y: ARENA.h / 2,
       r: 1,
-      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: SINK_START, ...blastGrowthAt(0), reactorIn: 0, potatoIn: config.potatoFirstTicks, craterIn: nextCrater(0, CRATER_START), crater: -1, pillars: [], warps: [], swapIn: config.swapTokenTicks, swapped: null },
+      data: { phase: "play", ticksLeft: ROUND_TICKS, round: 1, winner: "", cols: COLS, rows: ROWS, tiles: buildTiles(w), speedIn: config.speedPickupFirstTicks, sunk: 0, sinkIn: SINK_START, ...blastGrowthAt(0), reactorIn: 0, potatoIn: config.potatoFirstTicks, craterIn: nextCrater(0, CRATER_START), crater: -1, pillars: [], warps: [], belts: [], swapIn: config.swapTokenTicks, swapped: null },
     });
     startWarps(w, r.data);
+    startBelts(w, r.data);
     spawnReactor(w);
   }
   return r;
 }
 
 /**
- * Floor cells without a block, bomb, warp tile or the swap token that are not about to fall in. ok: any of them; good: also safe from blasts, with room to move;
+ * Floor cells without a block, bomb, warp or conveyor tile or the swap token that are not about to fall in. ok: any of them; good: also safe from blasts, with room to move;
  * best: also nobody there.
  */
 function freeCells(w: World, r: RoundData): { best: number[]; good: number[]; ok: number[] } {
   const bombs = bombMap(w);
   const danger = dangerCells(w, r);
   const token = tokenCell(w); // open to walk on, but no place to be put on
-  const floor = (x: number, y: number) => landable(r, x, y) && !bombs.has(idx(x, y)) && idx(x, y) !== r.crater;
+  const floor = (x: number, y: number) => landable(r, x, y) && !beltAt(r, idx(x, y)) && !bombs.has(idx(x, y)) && idx(x, y) !== r.crater;
   const taken = new Set<number>();
   for (const p of bodies<PlayerData>(w, "player")) if (!p.data.dead) taken.add(idx(cellOf(p.x), cellOf(p.y)));
   const best: number[] = [];
@@ -683,7 +710,7 @@ function lasting(r: RoundData, cells: number[]): number[] {
   return cells.filter((i) => fallsIn(r, i) === last);
 }
 
-/** A random free floor cell: no block, bomb, warp tile, blast or pending danger, with room to move. During the collapse land that stays comes before all of that. */
+/** A random free floor cell: no block, bomb, warp or conveyor tile, blast or pending danger, with room to move. During the collapse land that stays comes before all of that. */
 export function freeCell(w: World, r: RoundData): [number, number] {
   const free = freeCells(w, r);
   const ok = lasting(r, free.ok);
@@ -745,6 +772,7 @@ function startRound(w: World, r: Entity<RoundData>): void {
   clearKind(w, "pickup");
   r.data.tiles = buildTiles(w);
   startWarps(w, r.data);
+  startBelts(w, r.data);
   r.data.phase = "play";
   r.data.ticksLeft = ROUND_TICKS;
   r.data.winner = "";
@@ -1441,6 +1469,7 @@ function tickSink(w: World, r: RoundData): void {
   r.sinkIn = ring < config.sinkMaxRings ? config.sinkStepTicks : 0;
   // "<=": the first sink takes the border wall (ring 0) along.
   r.tiles = [...r.tiles].map((t, i) => (ringOf(i % COLS, Math.floor(i / COLS)) <= ring ? WATER : t)).join("");
+  r.belts = r.belts.filter((b) => r.tiles[b.i] === ".");
   for (const b of bodies<BombData>(w, "bomb")) if (ringOf(b.data.cx, b.data.cy) <= ring) despawn(w, b.id);
   for (const k of bodies<PickupData>(w, "pickup")) if (ringOf(k.data.cx, k.data.cy) <= ring) despawn(w, k.id);
   for (const p of bodies<PlayerData>(w, "player")) {
@@ -1544,6 +1573,105 @@ function moveWarps(w: World, r: RoundData): void {
   }
 }
 
+// --- conveyor tiles --------------------------------------------------------------------------------------
+
+const BELT_SPEED = C / config.conveyorTileTicks; // px per tick
+const BELT_ROOM = 4; // so many cells, or more, can be reached from the cell a conveyor tile carries to, while there are such places
+
+/** Walking from cell `from` to the next cell `to` goes against the arrow of a conveyor tile on `from`. */
+const upBelt = (r: RoundData, from: number, to: number): boolean => {
+  const b = beltAt(r, from);
+  return b !== undefined && from - to === beltExit(b) - b.i;
+};
+
+/** How many cells, counted up to BELT_ROOM, a player carried along `b` can walk to from its exit, neither back over `b` nor against another of `belts`, nor through the reactor. */
+function beltRoom(r: RoundData, belts: readonly Belt[], b: Belt): number {
+  const seen = [beltExit(b)]; // grows while the search runs
+  for (const c of seen) {
+    for (const [dx, dy] of DIRS) {
+      const i = c + dx + dy * COLS;
+      if (r.tiles[i] !== "." || i === b.i || i === idx(REACTOR_CX, REACTOR_CY) || seen.includes(i)) continue;
+      if (belts.some((o) => (o.i === c || o.i === i) && o.dx === -dx && o.dy === -dy)) continue;
+      seen.push(i);
+      if (seen.length > BELT_ROOM) return BELT_ROOM;
+    }
+  }
+  return seen.length - 1;
+}
+
+/** Two conveyor tiles too close to each other: side by side, one where the other carries to, or both carrying to the same cell. */
+function beltsClash(a: Belt, b: Belt): boolean {
+  const apart = Math.abs((a.i % COLS) - (b.i % COLS)) + Math.abs(Math.floor(a.i / COLS) - Math.floor(b.i / COLS));
+  return apart <= 1 || beltExit(a) === b.i || beltExit(b) === a.i || beltExit(a) === beltExit(b);
+}
+
+/**
+ * Lays the conveyor tiles of a new round, after its warp tiles: conveyorCore on the core, which never sinks, along with
+ * the cells they carry to, and the others outside it. Bricks on them and on those cells make way.
+ */
+function startBelts(w: World, r: RoundData): void {
+  r.belts = [];
+  // Nowhere on or into a warp tile, now or after the collapse, or the reactor; nor on a cell where hot potatoes appear.
+  const closed = new Set([idx(REACTOR_CX, REACTOR_CY), ...r.warps, ...CORE_WARPS.flatMap(([cx, cy]) => [idx(cx, cy), idx(COLS - 1 - cx, ROWS - 1 - cy)])]);
+  const potato = new Set(POTATO_CELLS.map(([cx, cy]) => idx(cx, cy)));
+  const all: Belt[] = [];
+  for (let i = 0; i < r.tiles.length; i++) {
+    if (r.tiles[i] === "#" || closed.has(i) || potato.has(i)) continue;
+    for (const [dx, dy] of DIRS) {
+      const b = { i, dx, dy }, exit = beltExit(b);
+      if (r.tiles[exit] !== "#" && r.tiles[2 * i - exit] !== "#" && !closed.has(exit)) all.push(b); // the border wall keeps both inside
+    }
+  }
+  for (let k = all.length - 1; k > 0; k--) {
+    const j = randomInt(w, k + 1);
+    [all[k], all[j]] = [all[j], all[k]];
+  }
+  const onCore = (i: number) => ringAt(i) > config.sinkMaxRings;
+  const core = all.filter((b) => onCore(b.i) && onCore(beltExit(b))), edge = all.filter((b) => !onCore(b.i));
+  while (r.belts.length < config.conveyorCount) {
+    const free = (r.belts.length < config.conveyorCore ? core : edge).filter((b) => !r.belts.some((o) => beltsClash(b, o)));
+    const rooms = r.belts.map((b) => beltRoom(r, r.belts, b));
+    /** b carries to a place with this much room, and takes no more of it away from those already there. */
+    const fits = (b: Belt, room: number) => {
+      const belts = [...r.belts, b];
+      return belts.every((o, k) => beltRoom(r, belts, o) >= Math.min(room, rooms[k] ?? room));
+    };
+    let next: Belt | undefined;
+    for (let room = BELT_ROOM; room >= 0 && !next; room--) next = free.find((b) => fits(b, room));
+    if (!next) return; // never on this arena: there are far more places than tiles
+    r.belts.push(next);
+    for (const i of [next.i, beltExit(next)]) if (blockOf(r.tiles[i])) setTile(r, i, ".");
+  }
+}
+
+/**
+ * Carries a living player whose middle is on a conveyor tile, or on the cell it carries to and not yet at its middle. Call it
+ * right after their own move, before anything looks at their cell. vx and vy stay what they walked themselves, less
+ * what the ride took back of it: the walk that counts for the recharge, and what the client takes for running.
+ */
+function carryPlayer(r: RoundData, bombs: Map<number, Entity<BombData>>, p: Entity<PlayerData>): void {
+  const i = cellUnder(p);
+  const on = beltAt(r, i);
+  const b = on ?? r.belts.find((o) => beltExit(o) === i);
+  if (!b) return;
+  const flatways = b.dx !== 0;
+  // Walking off sideways is left alone, lining up for it included (movePlayer has turned them that way).
+  if ((p.vx || p.vy) && (p.data.fx !== 0) !== flatways) return;
+  const s = b.dx + b.dy;
+  const goal = flatways ? centre(i % COLS) : centre(Math.floor(i / COLS));
+  const x0 = p.x, y0 = p.y;
+  const left = on ? Infinity : (goal - (flatways ? p.x : p.y)) * s; // on the exit cell no further than its middle
+  if (left <= 0) return;
+  slide(r, bombs, p, flatways, s, Math.min(BELT_SPEED, left));
+  if (left <= BELT_SPEED) { // there: exactly on the middle, whatever the rounding
+    if (flatways) p.x = goal;
+    else p.y = goal;
+  }
+  const net = (own: number, ride: number) => (own * ride >= 0 ? own : Math.abs(own) > Math.abs(ride) ? own + ride : 0);
+  p.vx = net(p.vx, p.x - x0);
+  p.vy = net(p.vy, p.y - y0);
+}
+
 // --- swap token ------------------------------------------------------------------------------------------
 
 /** The leader, if somebody else could trade places with them now: on the field, no ghost and not in transit. Takes any list of entities, for the client too. */
@@ -1609,6 +1737,7 @@ function landHolds(r: RoundData, gone: number): boolean {
 function pickCrater(w: World, r: RoundData): number {
   const taken = new Set(bombMap(w).keys());
   taken.add(idx(REACTOR_CX, REACTOR_CY));
+  for (const b of r.belts) taken.add(b.i).add(beltExit(b));
   const sinking = warnedRing(r);
   const list: number[] = [];
   for (let i = 0; i < r.tiles.length; i++) {
@@ -1738,8 +1867,8 @@ function hash(...n: number[]): number {
   return h;
 }
 
-/** Breadth-first search over cells (`open` gets a cell and its distance); returns distances (-1 = unreachable) and the previous cell on the path. */
-function bfs(start: number, open: (i: number, dist: number) => boolean): { dist: Int16Array; prev: Int16Array } {
+/** Breadth-first search over cells (`open` gets a cell, its distance and the cell before it); returns distances (-1 = unreachable) and the previous cell on the path. */
+function bfs(start: number, open: (i: number, dist: number, from: number) => boolean): { dist: Int16Array; prev: Int16Array } {
   const dist = new Int16Array(COLS * ROWS).fill(-1);
   const prev = new Int16Array(COLS * ROWS).fill(-1);
   dist[start] = 0;
@@ -1751,7 +1880,7 @@ function bfs(start: number, open: (i: number, dist: number) => boolean): { dist:
       const nx = cx + dx, ny = cy + dy;
       if (!inside(nx, ny)) continue;
       const n = idx(nx, ny);
-      if (dist[n] >= 0 || !open(n, dist[c] + 1)) continue;
+      if (dist[n] >= 0 || !open(n, dist[c] + 1, c)) continue;
       dist[n] = dist[c] + 1;
       prev[n] = c;
       q.push(n);
@@ -1840,7 +1969,7 @@ function botWays(w: World, r: RoundData, me: Entity<PlayerData>, times: Float64A
   // For 3 s after a spawn a bot does not go back to its spawn cell: it spreads out from the crowd.
   const away = w.tick - me.data.born < BOT_AWAY_TICKS && me.data.home !== idx(cellOf(me.x), cellOf(me.y)) ? me.data.home : -1;
   const perStep = C / speedOf(me.data);
-  const walkable = (i: number) => r.tiles[i] === "." && !r.warps.includes(i) && !bombs.has(i) && times[i] > 0 && i !== away;
+  const walkable = (i: number) => r.tiles[i] === "." && !r.warps.includes(i) && !beltAt(r, i) && !bombs.has(i) && times[i] > 0 && i !== away;
   /** Open for a walk that starts in `wait` ticks and gets here after `d` steps: it leaves the cell again before it burns. */
   const passable = (i: number, d: number, wait = 0) => walkable(i) && times[i] > wait + (d + 1) * perStep;
   /** A cell within `cells` steps of i stays safe when a bomb of this reach lies on i, without crossing that bomb again. */
@@ -1886,13 +2015,13 @@ function botWays(w: World, r: RoundData, me: Entity<PlayerData>, times: Float64A
   return { walkable, passable, escape, warpWay, landing };
 }
 
-/** Cell i lies in a dead end of up to BOT_POCKET_CELLS cells, which only a warp tile, a brick or a crater shuts off. Bombs do not count: they go. */
+/** Cell i lies in a dead end of up to BOT_POCKET_CELLS cells, which only a warp or conveyor tile, a brick or a crater shuts off. Bombs do not count: they go. */
 function inPocket(r: RoundData, i: number): boolean {
   const pocket = [i]; // grows while the search runs
   for (const c of pocket) {
     for (const [dx, dy] of DIRS) {
       const j = c + dx + dy * COLS;
-      if (r.tiles[j] === "." && !r.warps.includes(j) && !pocket.includes(j)) pocket.push(j);
+      if (r.tiles[j] === "." && !r.warps.includes(j) && !beltAt(r, j) && !pocket.includes(j)) pocket.push(j);
     }
     if (pocket.length > BOT_POCKET_CELLS) return false;
   }
@@ -2138,8 +2267,8 @@ function gapStep(w: World, r: RoundData, me: Entity<PlayerData>): number {
   const goes = (i: number) => (i === r.crater ? r.craterIn : leaving ? fallsIn(r, i) : Infinity);
   /** Nothing burns on cell i from tick `a` to tick `b`, and it still stands then. */
   const calm = (i: number, a: number, b: number) => goes(i) >= b && fires[i].every((t) => t > b || t + config.blastTicks < a);
-  /** A bomb closes its cell until it has gone off; warp tiles would take the bot elsewhere. */
-  const open = (i: number, a: number) => r.tiles[i] === "." && !r.warps.includes(i) && (!bombs.has(i) || (fires[i].length > 0 && Math.min(...fires[i]) < a));
+  /** A bomb closes its cell until it has gone off; warp and conveyor tiles would take the bot elsewhere. */
+  const open = (i: number, a: number) => r.tiles[i] === "." && !r.warps.includes(i) && !beltAt(r, i) && (!bombs.has(i) || (fires[i].length > 0 && Math.min(...fires[i]) < a));
   const { fx, fy } = me.data;
   /** The search, for a bot that is in the middle of its cell in `late` ticks (below 0: it left there that long ago): first cell and ticks until it is there. */
   const search = (late: number, ways: ReadonlyArray<ReadonlyArray<number>>): { cell: number; at: number } => {
@@ -2152,6 +2281,7 @@ function gapStep(w: World, r: RoundData, me: Entity<PlayerData>): number {
         if (!calm(i, from, to - perStep / 2)) continue;
         for (const [dx, dy] of k > 0 ? [...DIRS, [0, 0]] : ways) {
           const j = i + dx + dy * COLS;
+          if (k === 0 && beltAt(r, start) && (j === i || upBelt(r, i, j))) continue; // it can neither wait there nor go back
           if (next.has(j) || (j !== i && !open(j, from)) || !calm(j, k === 0 && dx === -fx && dy === -fy ? 0 : from, to)) continue; // 0: it has only just come from there
           next.set(j, first < 0 ? j : first);
         }
@@ -2168,9 +2298,9 @@ function gapStep(w: World, r: RoundData, me: Entity<PlayerData>): number {
   return on.at <= any.at ? on.cell : any.cell;
 }
 
-/** For every cell the length of the way from there to the core, in steps; bricks and bombs in the way count as several (Infinity = no way), and none leads over a warp tile other than `start`. */
+/** For every cell the length of the way from there to the core, in steps; bricks and bombs in the way count as several (Infinity = no way), and none leads over a warp or conveyor tile other than `start`. */
 function stepsToCore(r: RoundData, bombs: Map<number, unknown>, start: number): { cost: Float64Array; enter: (i: number) => number } {
-  const enter = (i: number) => (i !== start && r.warps.includes(i) ? Infinity : bombs.has(i) ? BOT_BOMB_STEPS : flat(r.tiles[i]) ? 1 : blockOf(r.tiles[i])?.breakable ? BOT_BRICK_STEPS : Infinity);
+  const enter = (i: number) => (i !== start && (r.warps.includes(i) || beltAt(r, i)) ? Infinity : bombs.has(i) ? BOT_BOMB_STEPS : flat(r.tiles[i]) ? 1 : blockOf(r.tiles[i])?.breakable ? BOT_BRICK_STEPS : Infinity);
   const cost = new Float64Array(COLS * ROWS).fill(Infinity);
   const queue: number[] = [];
   for (let i = 0; i < cost.length; i++) if (fallsIn(r, i) === Infinity && enter(i) < Infinity) { cost[i] = 0; queue.push(i); }
@@ -2197,7 +2327,7 @@ function digIn(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times:
   const fire = burnTimes(w, r); // the warned ring included
   const { cost, enter } = stepsToCore(r, bombs, start);
   const { passable } = botWays(w, r, me, times);
-  const { dist, prev } = bfs(start, (i, d) => passable(i, d));
+  const { dist, prev } = bfs(start, (i, d, from) => passable(i, d) && !upBelt(r, from, i));
   const go = (i: number) => steer(me, i === start ? start : firstStep(prev, start, i), false);
 
   if (fire[start] < Infinity) {
@@ -2237,7 +2367,7 @@ function digIn(w: World, r: RoundData, me: Entity<PlayerData>, n: number, times:
     // The nearest cells to bomb from; those that only hit another brick, which makes room, come after those that hit this one.
     const spots: Array<[number, number]> = [];
     for (let i = 0; i < dist.length; i++) {
-      if (dist[i] < 0 || fire[i] < Infinity || r.warps.includes(i)) continue; // no bomb lands on a warp tile
+      if (dist[i] < 0 || fire[i] < Infinity || r.warps.includes(i) || beltAt(r, i)) continue; // no bomb lands on a warp tile, and a conveyor tile is no place to wait
       const hit = crossOf(i).filter((c) => !flat(r.tiles[c]));
       if (hit.length) spots.push([dist[i] + (hit.includes(brick) ? 0 : BOT_BRICK_STEPS), i]);
     }
@@ -2255,7 +2385,7 @@ function botFlees(w: World, r: RoundData, me: Entity<PlayerData>, n: number, tim
   const danger = dangerOf(times);
   const { walkable, passable, warpWay, landing } = botWays(w, r, me, times);
   const leaving = collapsing(r, BOT_CORE_LEAD);
-  const { dist, prev } = bfs(start, (i, d) => passable(i, d));
+  const { dist, prev } = bfs(start, (i, d, from) => passable(i, d) && !upBelt(r, from, i));
   // The nearest safe cell. With the bomb out or the slot empty, one with a safe cell beside it may lie a little further:
   // there the bot can walk its recharge shorter instead of waiting on the spot.
   const paces = liveBombs(w, me.id) >= me.data.bombs;
@@ -2298,7 +2428,7 @@ function botPotato(w: World, r: RoundData, me: Entity<PlayerData>, n: number, ti
     && hash(n, w.tick + b.fuse - b.fuseMax, r.round, 4) % 100 < BOT_POTATO_SHARE * 100;
   // Cheap checks first, for this runs for every bot. 1: the last tick of a fuse comes before the press counts.
   const near = bodies<BombData>(w, "bomb").filter(({ data: b }) => b.type === POTATO_BOMB && b.fuse > 1 && (steps(b, start) === 1 || (steps(b, start) <= BOT_POTATO_CELLS + 1 && drawn(b))));
-  if (!near.length || r.warps.includes(start) || r.tiles[start] !== ".") return null;
+  if (!near.length || r.warps.includes(start) || beltAt(r, start) || r.tiles[start] !== ".") return null;
 
   const bombs = bombMap(w);
   const fire = fireNext(w, r, bombs);
@@ -2414,6 +2544,13 @@ function botInput(w: World, id: string, n: number): Input {
     const open = off.filter((i) => !inPocket(r, i));
     const ways = open.length ? open : off;
     if (ways.length) return steer(me, ways[hash(n, me.data.warpedAt, start) % ways.length], false);
+  }
+
+  // On a conveyor tile: ride along, or off it sideways when that end is not safe.
+  const belt = beltAt(r, start);
+  if (belt) {
+    const off = [[belt.dx, belt.dy], [belt.dy, belt.dx], [-belt.dy, -belt.dx]].map(([dx, dy]) => start + dx + dy * COLS).find(calm);
+    return off === undefined || off === beltExit(belt) ? idle : steer(me, off, false);
   }
 
   // Out of every bomb's cross, its own included. It stands still for the press: the next cell may lie in the fire.
@@ -2578,7 +2715,8 @@ export const rules: GameRules = {
         continue;
       }
       movePlayer(r, bombs, p, inp);
-      creditWalk(d, Math.abs(p.vx) + Math.abs(p.vy)); // the px this move really took them, lining up at a corner included
+      carryPlayer(r, bombs, p);
+      creditWalk(d, Math.abs(p.vx) + Math.abs(p.vy)); // the px their own walking really took them, lining up at a corner included
       if (d.boost > 0) d.boost--; // after the move: a pickup gives exactly speedBoostTicks fast moves
       if (enterWarp(r, p)) { // after creditWalk: the jump is no walking
         d.held = action;
