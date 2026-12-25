@@ -1,52 +1,11 @@
 {
-  "intent": "Each living player carries one recharge bar of 20 segments over the head as the only sign of their bomb: it empties when the bomb blasts, visibly jumps ahead with every tile walked and every crate broken, and its last segment is gold and fills while the player holds to make a heavy bomb. The bomb icon with its ring, the crate pips, the flying crate pieces, the crate and bomb-ready texts, the charge ring around the player and the hidden every-5th-crate refill are gone. The recharge keeps its current length of 4 s, so one segment is 1/20 of it.",
+  "intent": "Craters stop being dead ground: a player can step into an open crater and, by staying in it for 1 s, seal it into a stone pillar. The pillar stops blasts for 10 s, sealing it takes 5 s off the player's bomb recharge, and then it crumbles back into the crater, so late in a round players can build cover and get their bomb back at the price of one risky second.",
   "accept": [
-    "Every living player has exactly one straight bar of 20 segments above the head, 19 in one colour and the last one gold and wider; no bomb icon, recharge ring, crate pips or pink charge ring around a player remain",
-    "While the slot recharges the segments fill from left to right with time, and a walked tile or a broken crate makes the bar jump ahead by what it really took off, with a short flash of the added part",
-    "While the bomb lies on the field the bar is empty; holding the button for a heavy bomb fills the gold segment, and it stays gold until that bomb blasts",
-    "Breaking crates shows no text, no pop and no pieces flying to the player; the bar alone tells it. A refilled bomb shows as a full bar, without a text",
-    "Every crate takes the same 2 s off a running recharge, and the 5th crate of a round is no longer special (test in rules.test.ts)"
+    "An open crater can be walked into without harm (only the moment it collapses still kills); staying on it for exactly 1 s turns it into a pillar and puts the player on a free cell beside it; leaving early starts over; tests prove it",
+    "A sealed pillar blocks players, bombs and every blast arm for exactly 10 s, is not breakable, and then is the same crater again, which can be sealed again; tests prove it",
+    "Sealing takes 5 s off the sealer's running bomb recharge (today's 4 s recharge is then over at once) and never gives a second bomb; tests prove it",
+    "Bots whose bomb recharges seal craters close by, so pillars really appear in late-round play (test, and a late-round capture)",
+    "Late-round captures show the crater filling with stone under the player who seals it, and a sealed pillar clearly different from the permanent pillars, bricks and craters, that visibly cracks before it crumbles, with no new text on the field"
   ],
-  "rounds": [
-    {
-      "verdict": "pass",
-      "score": 4,
-      "playerImpact": true,
-      "visible": true,
-      "criteria": [
-        {
-          "text": "Every living player has exactly one straight bar of 20 segments above the head, 19 in one colour and the last one gold and wider; no bomb icon, recharge ring, crate pips or pink charge ring around a player remain",
-          "met": true,
-          "evidence": "after/shot-1..3: a segmented bar with a wider gold end over every visible living player; bomb icons, recharge rings, crate pips and bot7's pink charge ring from before/shot-1 are gone (remaining pink rings belong to heavy bombs). Diff removes drawBombIcon, drawCrateSegments, drawChargeRing; test 'is"
-        },
-        {
-          "text": "While the slot recharges the segments fill from left to right with time, and a walked tile or a broken crate makes the bar jump ahead by what it really took off, with a short flash of the added part",
-          "met": true,
-          "evidence": "after/video 6-9 s: bot10's bar starts about half full with a white flash when its blast breaks a crate, then fills left to right, gold last. 7.6-9 s: bot4's bar gains a flashing part as footprints land. Tests 'jumps and flashes at once by what crates took off, and by no more' and 'make the bar jump "
-        },
-        {
-          "text": "While the bomb lies on the field the bar is empty; holding the button for a heavy bomb fills the gold segment, and it stays gold until that bomb blasts",
-          "met": true,
-          "evidence": "after/shot-2 and shot-3: bot4's bar is dark while its normal bomb lies; bot7, bot8 and bot9 have a dark bar with a glowing gold end while their heavy bombs lie. after/video 6-7 s: bot10's gold goes out at the blast. Test 'fills only the gold segment while the bomb is charged, keeps it lit while it i"
-        },
-        {
-          "text": "Breaking crates shows no text, no pop and no pieces flying to the player; the bar alone tells it. A refilled bomb shows as a full bar, without a text",
-          "met": true,
-          "evidence": "after/video 3.4 s: bot4's blast breaks crates, only debris on the crates and a full bar with a white flash. Diff removes throwShards, drawRefundPop and the 'CRATES: BOMB!' and 'BOMB READY' texts (these showed to the local player only, so the spectator clip cannot show their removal); tests 'a crate "
-        },
-        {
-          "text": "Every crate takes the same 2 s off a running recharge, and the 5th crate of a round is no longer special (test in rules.test.ts)",
-          "met": true,
-          "evidence": "rules.ts creditCrates subtracts n * crateCutTicks (30 ticks = 2 s) and cratesPerRefund is deleted; test 'each crate takes exactly 30 ticks off, however many the player broke before' covers 12 crates in a row. I ran the game's tests: 392 passed."
-        }
-      ],
-      "findings": [
-        "minor, not blocking: a bar crosses a bomb when its player stands on or just below it (after/shot-3: bot7's bar hides the lower fuse of its heavy bomb, bot8's lies over the bottom of its bomb's ring); drawBars in assets.ts draws bars over bombs",
-        "minor, not blocking: the bars of two players side by side join into one long strip (after/shot-2: bot10 and bot11); drawBars / BAR_W in assets.ts",
-        "older: a name can lie over a pickup (after/video about 9 s: bot4 over the blast pickup); placeName in assets.ts does not avoid pickups"
-      ],
-      "packagesTree": "c04502fbd3daa27866a4e9cbdbeb7b4630b6adcd+7866e83ec389d53937ab89128d78839bb5b733ca",
-      "at": "2026-12-25T01:18:58.703Z"
-    }
-  ]
+  "rounds": []
 }

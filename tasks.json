@@ -1,77 +1,45 @@
 [
   {
     "id": "t1",
-    "title": "assets: remove crate pips, crate texts, refund pop and flying crate pieces",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 10,
-    "actualMin": 4.9,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 4.9
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "assets: one 20-segment recharge bar per player with a gold heavy-charge segment",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/assets.ts",
-      "packages/games/bomber-20261101/assets.test.ts"
-    ],
-    "estMin": 20,
-    "actualMin": 9.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 9.7
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "rules: every crate fills the recharge alike, no 5th-crate refill + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 10,
-    "actualMin": 2.2,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.2
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "config: drop the crate refund number, describe the bar's sources",
+    "title": "config: seal time, pillar lifetime and recharge refund",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 1.6,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.6
-      }
-    ]
+    "done": false
+  },
+  {
+    "id": "t2",
+    "title": "rules: standing 1 s in a crater seals it into a blast-proof pillar for 10 s + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "done": false
+  },
+  {
+    "id": "t3",
+    "title": "rules: recharging bots seal nearby craters + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 12,
+    "done": false
+  },
+  {
+    "id": "t4",
+    "title": "assets: crater fills with stone, sealed pillar, cracks and crumble + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 18,
+    "done": false
   }
 ]
