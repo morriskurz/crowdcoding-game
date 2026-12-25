@@ -7,5 +7,46 @@
     "The tiles of the ring about to fall no longer tremble: they stay exactly in place until they fall, still cracked so that it is clear which ones go (test)",
     "The bar adds no other text or marker on the field, and the rules (falls at 60, 64 and 68 s) are unchanged"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 3,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "Exactly one bar appears at the top of the screen 10 s before the first ring falls, runs down smoothly to empty at the fall, starts again for the next two rings (4 s each on the same scale, so 40% full) and is gone once the last ring has fallen and in the results (test)",
+          "met": true,
+          "evidence": "finale-check/wide-52 (8, ~80% full), wide-57 (3), wide-59.5 (1), wide-61 (starts again, 3), wide-66 (2), wide-70 (gone, goal line back); test 'runs its countdown bar down over the last 10 s before each fall, and has none after the last ring' covers 150 ticks = full, 60 ticks = 0.4, smooth between sn"
+        },
+        {
+          "text": "Player, ghost and spectator see the same bar at the same place, clear of the arena, the HUD panels and the host's controls on every tested screen size (test)",
+          "met": true,
+          "evidence": "Rendered by the reviewer from the real client: living player (390x844, 1280x720, 844x390), ghost (390x844, 1280x720) and spectator show the same bar in the same place, clear of arena, panels, Watch button and status text; tests 'puts the countdown bar ... clear of everything, on every screen' and 's"
+        },
+        {
+          "text": "The HUD never writes an edge-crumbles text any more, neither the calm nor the urgent one; the status line is free for the other countdowns (test)",
+          "met": true,
+          "evidence": "Reviewer's before renders show 'Edge crumbles in 4s' / 'EDGE CRUMBLES 1'; the after shots at the same moments show 'Crater in 34s' / 'Reactor in 25s', and the ghost 'BACK IN 2'. Both strings are gone from statusLine; test 'writes no word about the crumbling edge, whatever goes on'"
+        },
+        {
+          "text": "The tiles of the ring about to fall no longer tremble: they stay exactly in place until they fall, still cracked so that it is clear which ones go (test)",
+          "met": true,
+          "evidence": "drawFallingTile in assets.ts draws at x+gap, y+gap with the sin/cos offset and CRUMBLE_SHAKE removed; test 'opens gaps only between the tiles about to fall, and keeps every tile still on its cell'; cracks and glow still mark the ring in finale-check/wide-59.5 and wide-66"
+        },
+        {
+          "text": "The bar adds no other text or marker on the field, and the rules (falls at 60, 64 and 68 s) are unchanged",
+          "met": true,
+          "evidence": "The bar sits above the arena in the goal line's place and carries only its seconds; no new field text in any finale shot. rules.ts is not in the diff, only sinkBarTicks was added to config.ts, and all 573 game tests pass"
+        }
+      ],
+      "findings": [
+        "note: the standard before/after clip (12 s from round start) never reaches the finale, so its before and after shots look the same; `visible` was judged on renders at 50-70 s, and ship-vote viewers will not see the bar in that clip",
+        "minor: the bar has no label or icon, so a newcomer links it to the edge only by its colour and the glowing cracks (drawSinkBar in assets.ts); not blocking",
+        "older: names of players standing close together stack into columns of up to three over tiles and bombs (before and after, e.g. bot11/bot9/bot0 at 57 s), nameStyle/placeText in assets.ts"
+      ],
+      "packagesTree": "f9741309cfea7453ad37bb25eb72e034ae3f468a+dadbb75bc15f232b309c4ef2c22aefa3b39fe26f",
+      "at": "2026-12-25T10:25:53.525Z"
+    }
+  ]
 }
