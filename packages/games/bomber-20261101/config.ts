@@ -126,7 +126,7 @@ export const config = {
 
   // Knocked pillars (a blast cracks a standing pillar, the next one knocks it away, crushing players on its path, and leaves a crater)
   pillarBlocks: 1, // blasts a standing pillar blocks (each cracks it) before the next one knocks it away
-  pillarKnockCells: 2, // tiles a knocked pillar slides along the blast (fewer when the border wall, a bomb, a warp tile, the centre cell or a protected player is in the way)
+  pillarKnockCells: 2, // tiles a knocked pillar slides along the blast (fewer when the border wall, a bomb, a warp tile, a grate, the centre cell or a protected player is in the way)
   pillarKnockTicks: 8, // about 0.5 s: how long the round keeps a knock for the client's slide animation
 
   // Warp tiles (a linked pair: step on one, come out of its twin)
@@ -134,6 +134,10 @@ export const config = {
   warpGraceTicks: 9, // 0.6 s: blasts do not hurt a player after coming out
   warpCooldownTicks: 23, // 1.5 s rounded up, per player, counted from coming out
   warpTilePx: 32, // side in arena px of the tile; a player whose middle is on it has stepped on it
+
+  // Grates (some pillars are replaced by flat grates at the start of a round: players walk over them, blasts and shoved hot potatoes cross them at no cost in reach, nothing lands and no crater opens on them)
+  grateLanes: 4, // lanes per round, in point-symmetric pairs, half of them on the core; a lane is two neighbouring pillars of one row or column, both turned into grates (4 lanes = 8 grates)
+  grateTilePx: 32, // side in arena px of the tile
 
   // Round loop
   roundSeconds: 180,
