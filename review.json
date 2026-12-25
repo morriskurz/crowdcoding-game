@@ -7,5 +7,46 @@
     "In the after clip the conveyors read at a glance as 32 px floor tiles with arrows moving the way they carry, clearly different from warp tiles and craters, without any added text",
     "Bots ride conveyors and bomb around them without getting stuck or walking against them"
   ],
-  "rounds": []
+  "rounds": [
+    {
+      "verdict": "pass",
+      "score": 4,
+      "playerImpact": true,
+      "visible": true,
+      "criteria": [
+        {
+          "text": "Every round starts with exactly 6 conveyor tiles, on other cells and with other arrows from round to round (rule test), each with open floor in front of it",
+          "met": true,
+          "evidence": "rules.test.ts 'every round has 6 with room before and behind' and 'other cells and arrows every round and for every seed' (80 distinct layouts), both pass; all after shots show 6 tiles with an open cell ahead"
+        },
+        {
+          "text": "A player standing on a conveyor without input is carried onto the next tile in the arrow direction in 0.5 s; walking along it is faster, walking against it at normal speed gets nowhere, and stepping off sideways works (rule tests)",
+          "met": true,
+          "evidence": "rules.test.ts 'carry a player from middle to middle in 8 ticks' (0.53 s, the first whole tick after 0.5 s), 'add to walking along the arrow; against it nobody gets ahead' (only a speed-boosted player does, slowly), 'leave whoever walks across to an open cell alone'; all pass. After clip at about 11."
+        },
+        {
+          "text": "A bomb on a conveyor (normal, Heavy or hot potato) slides smoothly onto the next tile in 0.5 s, keeps its fuse and blasts where it then lies; walls, bricks and other bombs stop it (rule tests)",
+          "met": true,
+          "evidence": "rules.test.ts 'carry bombs' group: 8 ticks with an equal step each tick, normal/Heavy/potato keep fuse, range and owner and blast from the new cell, 'wait at the middle of the tile while the next cell takes no bomb'; assets.test.ts 'draws a riding bomb of any type where it is'; all pass. Not seen in"
+        },
+        {
+          "text": "In the after clip the conveyors read at a glance as 32 px floor tiles with arrows moving the way they carry, clearly different from warp tiles and craters, without any added text",
+          "met": true,
+          "evidence": "after/shot-1, shot-2, shot-3: yellow chevrons on dark steel with grey rails, unlike the purple warp swirls; no crater in the clip, those are drawn as holes without arrows. Consecutive video frames of the tile below the reactor show the chevrons moving up, the way it points. No text added"
+        },
+        {
+          "text": "Bots ride conveyors and bomb around them without getting stuck or walking against them",
+          "met": true,
+          "evidence": "rules.test.ts whole-round bot test over 6 seeds: no step against an arrow, longest standstill on a tile 17 ticks (limit 45), at most 3 to-and-fro runs, over 15 player rides and 6 bomb rides per round on average; passes. After clip: bots walk around and over the tiles, none sticks on one"
+        }
+      ],
+      "findings": [
+        "minor: the after clip shows only one short player ride (about 11.6 s) and no bomb ride, so viewers see the arrows but hardly the bomb-sending; no code change required",
+        "older: names and '3s' style countdowns stack over neighbouring players when bots stand close (after/shot-3 'bot6'/'bot5' and '3s' on bot4's bar, before/shot-3 'bot9'/'bot3'/'bot1' and '2s'); drawn from assets.ts",
+        "older: 'SPILL!' and 'REVENGE!' popups lie over the field (before/shot-2, after/shot-1, after/shot-2), drawn from assets.ts"
+      ],
+      "packagesTree": "e3df71914a09393588289985f5b5a80011e48706+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
+      "at": "2026-12-25T15:56:38.985Z"
+    }
+  ]
 }
