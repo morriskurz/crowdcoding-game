@@ -809,6 +809,238 @@ describe("crate shards", () => {
   });
 });
 
+describe("footprints", () => {
+  const C = config.cell, SET = config.walkCutTiles * C, SECOND = config.walkCutTicks, T = config.extraBombTicks;
+  const WHITE = "#ffffff";
+  type Print = { x: number; y: number; turn: number; alpha: number; lit: boolean };
+  beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recorder().ctx }) }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** Records every shoe print (a sole and a heel in one path), and the white circles around bomb icons. */
+  function recorder() {
+    const seen: Print[] = [], glows: Array<{ x: number; y: number }> = [];
+    let at = { x: 0, y: 0 }, turn = 0, ellipses = 0;
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "translate") return (x: number, y: number) => { at = { x, y }; turn = 0; };
+        if (prop === "rotate") return (a: number) => { turn = a; };
+        if (prop === "beginPath") return () => { ellipses = 0; };
+        if (prop === "ellipse") return () => { ellipses++; };
+        // The fill comes second, after its wider edge in another colour.
+        if (prop === "fill") return () => { if (ellipses === 2) seen.push({ ...at, turn, alpha: Number(t.globalAlpha), lit: t.fillStyle === WHITE }); };
+        if (prop === "arc") return (x: number, y: number, r: number) => { if (t.strokeStyle === WHITE && r === ICON_R) glows.push({ x, y }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return prop in t ? t[prop as string] : () => undefined;
+      },
+    });
+    return { ctx, prints: () => seen.filter((_, i) => i % 2 === 1), glows };
+  }
+  const floor = (time: number) => { const c = recorder(); drawBackground(c.ctx, mockFx(time)); return c.prints(); };
+  const air = (time: number) => { const c = recorder(); drawOverlay(c.ctx, mockFx(time)); return { prints: c.prints(), glows: c.glows }; };
+
+  const round = (tick = 0, more: Record<string, unknown> = {}): Entity => {
+    const e = roundEnt();
+    Object.assign(e.data as object, { ticksLeft: 2000 - tick, ...more });
+    return e;
+  };
+  const walker = (x: number, d: Record<string, unknown>, id = "a", y = 60): Entity => {
+    const e = ent(id, "player", { bombs: 0, extraIn: 0, walked: 0, walkCut: 0, crates: 0, fx: 1, fy: 0, ...d }, x, y);
+    e.vx = config.moveSpeed;
+    return e;
+  };
+  const full = { bombs: 1, extraIn: 0, walked: 0, walkCut: 0 };
+
+  let now = 90000;
+  /** Player "a" walks right along a row from x = 60 while recharging, up to `px` px of a set, `step` ticks per snapshot. */
+  function walk(px: number, step = 1, extra = 0, fx: Record<string, unknown> = {}) {
+    now += 10;
+    onSnapshot(null, { round: round() }, mockFx(now)); // nothing left over
+    let tick = 0, last: Ents = { round: round(), a: walker(60, { extraIn: T + extra }) };
+    onSnapshot(null, last, mockFx(now));
+    const go = (d: Record<string, unknown>, ticks = step, more: Ents = {}, r: Record<string, unknown> = {}) => {
+      tick += ticks;
+      now += ticks / config.tickHz;
+      const next: Ents = { round: round(tick, r), a: walker(60 + tick * config.moveSpeed, d), ...more };
+      const f = Object.assign(mockFx(now), fx);
+      onSnapshot(last, next, f);
+      last = next;
+      return f;
+    };
+    while ((tick + step) * config.moveSpeed <= px) go({ extraIn: T + extra - tick - step, walked: (tick + step) * config.moveSpeed });
+    return { go, tick: () => tick, last: () => last };
+  }
+
+  it("build up pair by pair, one per tile, across the walking line and pointing along it", () => {
+    for (const step of [1, 3]) {
+      for (let tiles = 0; tiles <= 3; tiles++) {
+        walk(tiles * C + 15, step);
+        expect(floor(now + 0.3), `${tiles} tiles, ${step} ticks per snapshot`).toHaveLength(2 * tiles);
+      }
+    }
+    walk(3 * C + 15);
+    const prints = floor(now + 0.3);
+    expect(prints.every((p) => p.alpha === 1 && p.turn === 0 && !p.lit)).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      const [l, r] = prints.slice(2 * i, 2 * i + 2);
+      expect((l.x + r.x) / 2).toBeCloseTo(60 + (i + 0.5) * C);
+      expect((l.y + r.y) / 2).toBeCloseTo(60);
+      expect(Math.abs(l.y - r.y)).toBeGreaterThan(10);
+    }
+    expect(floor(now + 30)).toHaveLength(6); // they stay while the set goes on
+    expect(air(now + 0.3).prints).toEqual([]);
+  });
+
+  it("go around a corner, not across the pillar in it", () => {
+    now += 10;
+    const q = walker(100, { extraIn: 50, walked: 10 }), p = walker(110, { extraIn: 45, walked: 45 }, "a", 85);
+    onSnapshot(null, { round: round() }, mockFx(now));
+    onSnapshot({ round: round(), a: q }, { round: round(5), a: p }, mockFx(now));
+    const [l, r] = floor(now + 0.3);
+    expect((l.x + r.x) / 2).toBeCloseTo(110);
+    expect((l.y + r.y) / 2).toBeCloseTo(60);
+  });
+
+  it("are not there with a full slot, standing still, or for a ghost", () => {
+    for (const [name, d] of [["full", full], ["still", { extraIn: 30 }], ["ghost", { extraIn: 30, dead: true }], ["ghost with progress", { extraIn: 30, walked: 60, dead: true }]] as const) {
+      const w = walk(0);
+      for (let i = 0; i < 12; i++) w.go(d);
+      expect(floor(now + 0.3), name).toEqual([]);
+      expect(air(now + 0.3).prints, name).toEqual([]);
+    }
+  });
+
+  it("light up on the 4th tile and fly to the icon once, and the next set starts", () => {
+    for (const step of [1, 3]) {
+      const w = walk(SET - 1, step, 60);
+      const over = (w.tick() + step) * config.moveSpeed - SET;
+      const cut = { extraIn: T + 60 - w.tick() - step - SECOND, walked: over, walkCut: SECOND };
+      w.go(cut);
+      const t = now, a = w.last().a, icon = { x: a.x, y: a.y - 14 - 3 - ICON_R - 1.4 - 0.6 };
+      const lit = floor(t + 0.05);
+      expect(lit).toHaveLength(8);
+      expect(lit.every((p) => p.lit)).toBe(true);
+      expect(air(t + 0.05).prints).toEqual([]);
+      expect(air(t + 0.4).prints).toHaveLength(8);
+      const far = (s: number) => Math.hypot(air(t + s).prints[0].x - icon.x, air(t + s).prints[0].y - icon.y);
+      expect(far(0.6)).toBeLessThan(far(0.4));
+      const glow = air(t + 0.55).glows;
+      expect(glow).toHaveLength(1);
+      expect(Math.hypot(glow[0].x - icon.x, glow[0].y - icon.y)).toBeLessThan(1);
+      w.go({ ...cut, extraIn: cut.extraIn - step }, step); // the same walkCut again: no second flight
+      expect(air(t + 0.4).prints).toHaveLength(8);
+      expect(floor(t + 1)).toEqual([]);
+      expect(air(t + 1)).toEqual({ prints: [], glows: [] });
+      w.go({ extraIn: 20, walked: 25, walkCut: SECOND }, step);
+      expect(floor(now + 0.3)).toHaveLength(2);
+    }
+  });
+
+  it("fly once too when the cut itself fills the slot", () => {
+    for (const step of [1, 3]) {
+      const w = walk(SET - 1, step, -T + SET / config.moveSpeed + 10); // 10 ticks left at the 4th tile
+      w.go(full);
+      const t = now;
+      w.go(full);
+      expect(air(t + 0.4).prints, `${step}`).toHaveLength(8);
+      expect(floor(t + 1), `${step}`).toEqual([]);
+      expect(air(t + 1).prints, `${step}`).toEqual([]);
+    }
+  });
+
+  it("fade without a flight when something else fills the slot, or the player is knocked out", () => {
+    const near = SET - config.moveSpeed; // one tick before the 4th tile
+    const atEnd = (left: number) => left - T + near / config.moveSpeed; // so that `left` ticks remain there
+    for (const [name, px, extra, next, was] of [
+      ["time", 3 * C + 5, atEnd(1) - 7, full, 6],
+      ["time, on the tick of the 4th tile", near, atEnd(1), full, 8],
+      ["crates", 3 * C + 5, 0, { ...full, crates: 1 }, 6],
+      ["the 5th crate, on the tick of the 4th tile", near, 0, { ...full, crates: 5 }, 8],
+      ["a knockout", 3 * C + 5, 0, { ...full, pend: 1 }, 6],
+      ["a knockout on the tick of the 4th tile", near, 0, { ...full, pend: 1 }, 8],
+      ["knocked out", 3 * C + 5, 0, { extraIn: 20, dead: true, deaths: 1 }, 6],
+    ] as Array<[string, number, number, Record<string, unknown>, number]>) {
+      const w = walk(px, 1, extra);
+      w.go(next);
+      const fading = floor(now + 0.2);
+      expect(fading, name).toHaveLength(was);
+      expect(fading.every((p) => !p.lit && p.alpha > 0 && p.alpha < 1), name).toBe(true);
+      expect(air(now + 0.4).prints, name).toEqual([]);
+      expect(floor(now + 0.45), name).toEqual([]);
+    }
+  });
+
+  it("fade when a new round starts, and are gone at once on water, craters, or when the player left", () => {
+    const at = (tile: string) => { const t = [...".".repeat(config.cols * config.rows)]; t[config.cols + 1] = tile; return t.join(""); }; // the walk's first tile
+    let w = walk(2 * C + 5);
+    w.go(full, 1, {}, { round: 2 });
+    expect(floor(now + 0.2).length).toBeGreaterThan(0);
+    expect(air(now + 0.4).prints).toEqual([]);
+    expect(floor(now + 0.45)).toEqual([]);
+    for (const tile of [WATER, CRATER]) {
+      w = walk(2 * C + 5);
+      const before = floor(now + 0.3).filter((p) => p.x < 2 * C).length;
+      expect(before).toBeGreaterThan(0);
+      w.go({ extraIn: 20, walked: 90 }, 1, {}, { tiles: at(tile) });
+      expect(floor(now + 0.3), tile).toHaveLength(4 - before);
+    }
+    w = walk(2 * C + 5);
+    onSnapshot(w.last(), { round: round() }, mockFx(now));
+    expect(floor(now)).toEqual([]);
+  });
+
+  it("make the icon's arc jump, with a flash, when the first print lands", () => {
+    const w = walk(SET - 1, 1);
+    w.go({ extraIn: 13, walkCut: SECOND });
+    const arcs = (time: number) => {
+      const out: Array<{ style: string; from: number; to: number }> = [];
+      const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+        get(t, prop) {
+          if (prop === "arc") return (_x: number, _y: number, r: number, from: number, to: number) => { if (r === ICON_R) out.push({ style: String(t.strokeStyle), from, to }); };
+          if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+          return prop in t ? t[prop as string] : () => undefined;
+        },
+      });
+      drawEntity(ctx, w.last().a, mockFx(time));
+      const share = (style: string) => out.filter((a) => a.style === style).map((a) => (a.to - a.from) / (2 * Math.PI));
+      return { orange: share("#ff9a1f"), flash: share(WHITE) };
+    };
+    const before = arcs(now + 0.3), after = arcs(now + 0.5);
+    expect(before.orange[0]).toBeCloseTo(1 - (13 + SECOND) / T);
+    expect(before.flash).toEqual([]);
+    expect(after.orange[0]).toBeCloseTo(1 - 13 / T);
+    expect(after.flash[0]).toBeCloseTo(SECOND / T);
+    expect(arcs(now + 1).flash).toEqual([]);
+  });
+
+  it("plays one soft sound for the local player's cut only, and never for a step", () => {
+    for (const me of ["a", "b"]) {
+      const f = { me, sfx: { play: vi.fn() } };
+      const w = walk(SET - 1, 1, 0, f);
+      expect(f.sfx.play).not.toHaveBeenCalled();
+      w.go({ extraIn: 13, walkCut: SECOND });
+      expect(f.sfx.play).toHaveBeenCalledTimes(me === "a" ? 1 : 0);
+    }
+  });
+
+  it("are never more than 320 on the floor and 120 in the air", () => {
+    now += 10;
+    const crowd = (px: number, d: Record<string, unknown>, tick: number): Ents => ({
+      round: round(tick), ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`p${i}`, walker(60 + px, d, `p${i}`, 60 + (i % 11) * C)])),
+    });
+    onSnapshot(null, { round: round() }, mockFx(now));
+    const a = crowd(0, { extraIn: 60 }, 0), b = crowd(SET - 5, { extraIn: 29, walked: SET - 5 }, 31), c = crowd(SET, { extraIn: 13, walkCut: SECOND }, 32);
+    onSnapshot(a, b, mockFx(now));
+    expect(floor(now + 0.3)).toHaveLength(320);
+    onSnapshot(b, c, mockFx(now + 0.1));
+    expect(floor(now + 0.1).length + air(now + 0.1).prints.length).toBe(120);
+    expect(air(now + 3).prints).toEqual([]);
+    const w = walk(SET - 1);
+    w.go({ extraIn: 13, walkCut: SECOND });
+    expect(air(now + 0.4).prints).toHaveLength(8);
+  });
+});
+
 describe("HUD layout", () => {
   /** One frame with a real camera following a corner player: the arena on screen, the HUD's panels and its texts. */
   function frame(W: number, H: number, over: Record<string, unknown> = {}, me = "p1", mine: Record<string, unknown> = {}, time = 100, others: Record<string, Record<string, unknown>> = {}) {
