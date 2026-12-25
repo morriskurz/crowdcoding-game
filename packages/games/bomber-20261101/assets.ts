@@ -43,18 +43,12 @@ const FOOT_LIGHT = "#ffffff"; // lit prints
 const FOOT_DELAY = 0.08; // s until a new print shows: the drawn player lags behind the snapshots
 const FOOT_IN_SECS = 0.08;
 const FOOT_OUT_SECS = 0.4; // the prints of a tile that never paid fade this long
-const FOOT_LIT_SECS = 0.2; // the prints of a paid tile light up on the floor this long before they take off
-const FOOT_GHOST_SECS = 0.9; // what they leave on the floor fades this long: the walked path
+const FOOT_LIT_SECS = 0.3; // the prints of a paid tile light up this long
+const FOOT_POP = 1.35; // their size as they light up, against the usual one they shrink back to meanwhile
+const FOOT_GHOST_SECS = 0.9; // then they fade this long: the walked path
 const FOOT_GHOST_ALPHA = 0.5;
-const FOOT_STAGGER = 0.08; // s between the two prints of a pair: one step, then the other
-const FOOT_BEND = 0.25; // how far the two swing apart on their way, as a share of its length
-const TILE_STAGGER = 0.12; // s between two tiles paid in one snapshot
-const FOOT_FLY_SECS = 0.4;
-const FOOT_FLY_SCALE = 1.35; // size at take-off, against the floor
-const FOOT_LAND_SCALE = 0.8; // and at the bar
 const CUT_FLASH_SECS = 0.4; // the part of the bar that a crate or a sealed crater added flashes this long
 const PRINTS_MAX = 320; // on the floor at once, over all players
-const FOOT_FLIGHTS_MAX = 120; // in the air at once, over all players
 const STREAK_COLOR = "#ffc21a"; // knockout streak: pips under the player; also the pot of pending knockouts
 const POT_TRACK = "#5a4310"; // under the pot's ring, where its time is used up
 const POT_PULSE = 1.2; // the badge's size at the peak of a beat, against its smallest
@@ -165,12 +159,8 @@ const pillarPops = new Map<number, number>(); // when (fx.time) each sealed crat
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
 interface Shatter { x: number; y: number; r: number; seq: number; t0: number; shown: boolean }
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
-/** The print of a paid tile on its way to a bomb bar; it lies on the floor until t0. bend: how far its path swings out, as a
- *  share of its length; turn: the walking direction, rad. */
-interface Flight { owner: string; x: number; y: number; bend: number; turn: number; t0: number }
-const footFlights: Flight[] = [];
-/** lift: when (fx.time) it takes off and leaves a ghost, Infinity until its tile pays. out: when it starts to fade without a flight. */
-interface Footprint { owner: string; x: number; y: number; turn: number; side: number; t0: number; lift: number; out: number }
+/** turn: the walking direction, rad. paid: when (fx.time) its tile paid, Infinity until then. out: when it starts to fade because its tile never will. */
+interface Footprint { owner: string; x: number; y: number; turn: number; t0: number; paid: number; out: number }
 const prints: Footprint[] = [];
 const barJumps = new Map<string, Array<{ t0: number; ticks: number }>>(); // what crates and sealed craters took off a recharge, and when (fx.time), by player id
 const barFulls = new Map<string, number>(); // when (fx.time) each player's recharge was over
@@ -1054,13 +1044,6 @@ function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging";
 /** px from the bar's left end to a share of its width. */
 const barX = (share: number): number => BAR_PAD + share * BAR_IN;
 
-/** Where the lit part of a player's bar ends, or the debt while there is one, in the arena: paid footprints fly there. */
-function barEdge(e: Entity, time: number): Point {
-  const at = barSpots.get(e.id) ?? barAt(e); // not drawn: off screen
-  const { lit, gold, debt } = barNow(e, time);
-  return { x: at.x - BAR_W / 2 + barX(debt || lit || gold), y: at.y };
-}
-
 /** The bomb bar of a living player, the only sign of their bomb, with its upper left corner at (0, 0) and the canvas scaled by `zoom`. */
 function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number, zoom: number): void {
   const { state, lit, gold, heavy, price, debt, label, flashes } = barNow(e, time);
@@ -1132,15 +1115,16 @@ function drawFoot(ctx: CanvasRenderingContext2D, color: string, lit: boolean): v
   }
 }
 
-/** The footprints on the floor, in their players' colours: lit from the moment their tile pays until they take off, then a fading ghost. */
+/** The footprints on the floor, in their players' colours: lit for a moment when their tile pays, then a fading ghost. */
 function drawPrints(ctx: CanvasRenderingContext2D, time: number): void {
   for (const p of prints) {
-    const lit = p.lift < Infinity && time < p.lift;
-    const ghost = time >= p.lift ? FOOT_GHOST_ALPHA * clamp(1 - (time - p.lift) / FOOT_GHOST_SECS, 0, 1) : 1;
+    const age = time - p.paid; // -Infinity until then
+    const lit = age >= 0 && age < FOOT_LIT_SECS;
+    const ghost = age >= FOOT_LIT_SECS ? FOOT_GHOST_ALPHA * clamp(1 - (age - FOOT_LIT_SECS) / FOOT_GHOST_SECS, 0, 1) : 1;
     const shown = lit ? 1 : clamp((time - p.t0 - FOOT_DELAY) / FOOT_IN_SECS, 0, 1);
     const alpha = shown * ghost * clamp(1 - (time - p.out) / FOOT_OUT_SECS, 0, 1);
     if (alpha <= 0) continue;
-    const scale = lit ? 1 + (FOOT_FLY_SCALE - 1) * clamp(1 - (p.lift - time) / FOOT_LIT_SECS, 0, 1) : 1;
+    const scale = lit ? FOOT_POP + (1 - FOOT_POP) * (age / FOOT_LIT_SECS) : 1;
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(p.x, p.y);
@@ -1149,34 +1133,6 @@ function drawPrints(ctx: CanvasRenderingContext2D, time: number): void {
     drawFoot(ctx, playerColor(p.owner), lit);
     ctx.restore();
   }
-}
-
-/** Prints of paid tiles in the air, over bricks, fire and players: light, with a wide edge in the player's colour, turning towards
- *  the end of the bar's lit part and shrinking into it. */
-function drawFootFlights(ctx: CanvasRenderingContext2D, fx: Fx): void {
-  const z = fx.camera.zoom;
-  for (let i = footFlights.length - 1; i >= 0; i--) {
-    const s = footFlights[i];
-    const age = fx.time - s.t0;
-    const e = latest[s.owner];
-    if (!e || age >= FOOT_FLY_SECS) { footFlights.splice(i, 1); continue; }
-    if (age < 0) continue; // still on the floor: drawPrints
-    const to = barEdge(e, fx.time);
-    const t = age / FOOT_FLY_SECS;
-    const k = t * t * (3 - 2 * t);
-    const dx = to.x - s.x, dy = to.y - s.y, out = s.bend * Math.sin(k * Math.PI);
-    const at = fx.camera.worldToScreen(s.x + dx * k - dy * out, s.y + dy * k + dx * out);
-    const heading = Math.atan2(dy, dx);
-    const by = Math.atan2(Math.sin(heading - s.turn), Math.cos(heading - s.turn)); // the short way round
-    const scale = z * (FOOT_FLY_SCALE + (FOOT_LAND_SCALE - FOOT_FLY_SCALE) * t);
-    ctx.save();
-    ctx.translate(at.x, at.y);
-    ctx.rotate(s.turn + by * Math.min(1, t * 3));
-    ctx.scale(scale, scale);
-    drawFoot(ctx, playerColor(s.owner), true);
-    ctx.restore();
-  }
-  ctx.globalAlpha = 1;
 }
 
 /** Where a player who walked from `q` to `p` was `back` px before `p`, and the direction they walked in there. */
@@ -1233,19 +1189,13 @@ function leavePair(q: Entity, p: Entity, back: number, time: number): void {
   const { x, y, turn } = stepAt(q, p, back);
   const dx = Math.cos(turn), dy = Math.sin(turn);
   for (const side of [-1, 1]) {
-    prints.push({ owner: p.id, x: x + dx * FOOT_STRIDE * side - dy * FOOT_SPREAD * side, y: y + dy * FOOT_STRIDE * side + dx * FOOT_SPREAD * side, turn, side, t0: time, lift: Infinity, out: Infinity });
+    prints.push({ owner: p.id, x: x + dx * FOOT_STRIDE * side - dy * FOOT_SPREAD * side, y: y + dy * FOOT_STRIDE * side + dx * FOOT_SPREAD * side, turn, t0: time, paid: Infinity, out: Infinity });
   }
 }
 
-/** The tile under way of this player paid: its pair lights up now and takes off for the bomb bar at `lift`. */
-function launchPair(id: string, lift: number): void {
-  let n = 0;
-  for (const p of prints) {
-    if (p.owner !== id || p.lift < Infinity || p.out < Infinity) continue;
-    if (footFlights.length >= FOOT_FLIGHTS_MAX) { p.out = lift; continue; } // no room in the air: it just fades
-    p.lift = lift + n++ * FOOT_STAGGER;
-    footFlights.push({ owner: id, x: p.x, y: p.y, turn: p.turn, bend: p.side * FOOT_BEND, t0: p.lift });
-  }
+/** The tile under way of this player paid: its pair lights up. */
+function lightPair(id: string, time: number): void {
+  for (const p of prints) if (p.owner === id && p.paid === Infinity && p.out === Infinity) p.paid = time;
 }
 
 /** Whether a bomb came out of its owner's slot: revenge and spilled bombs did not, and the reactor has no owner. */
@@ -1255,11 +1205,10 @@ function isSlotBomb(e: Entity): boolean {
 }
 
 /** What shortens the recharges, from the change between two snapshots. Footprints of everyone who walks meanwhile: a pair in the
- *  middle of each tile, which flies to the bomb bar when the tile pays. Crates and a sealed crater: the part of the bar
- *  they added flashes. */
+ *  middle of each tile, which lights up when the tile pays. Crates and a sealed crater: the part of the bar they added flashes. */
 function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound: boolean, fx: Fx): void {
   const time = fx.time;
-  const fade = (id: string) => { for (const p of prints) if (p.owner === id && p.lift === Infinity) p.out = Math.min(p.out, time); };
+  const fade = (id: string) => { for (const p of prints) if (p.owner === id && p.paid === Infinity) p.out = Math.min(p.out, time); };
   const ticks = Math.max(1, num(dataOf(prev?.["round"]).ticksLeft, 0) - num(dataOf(next["round"]).ticksLeft, 0));
   const samePhase = dataOf(prev?.["round"]).phase === dataOf(next["round"]).phase; // else ticksLeft starts anew
   const triggered = new Set<string>(); // who just blew their own bomb: their recharge starts longer
@@ -1273,8 +1222,6 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
     const q = prev?.[p.id];
     const a = dataOf(q), b = dataOf(p);
     if (!q || !sameRound || a.dead === true || b.dead === true) {
-      // Prints that wait for their flight stay down: onSnapshot dropped the flight.
-      for (const s of prints) if (s.owner === p.id && time < s.lift) s.lift = Infinity;
       fade(p.id);
       barJumps.delete(p.id);
       barFulls.delete(p.id);
@@ -1299,7 +1246,7 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       const mark = (i + 0.5) * C, end = paid * C + rest;
       if (mark > from && mark <= end && (i < paid || !full)) leavePair(q, p, end - mark, time);
       if (i === paid) break; // the tile under way
-      launchPair(p.id, time + FOOT_LIT_SECS + i * TILE_STAGGER);
+      lightPair(p.id, time);
     }
     // What neither time nor tiles explain, crates did, or a sealed crater. How long a new recharge has run is unknown: less than one crate's worth.
     const start = config.extraBombTicks + (triggered.has(p.id) || left > config.extraBombTicks ? TRIGGER_COST_TICKS : 0); // of a new recharge
@@ -1318,9 +1265,8 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
   const onFloor = (s: Point) => tiles === "" || tiles[Math.floor(s.y / C) * COLS + Math.floor(s.x / C)] === ".";
   for (let i = prints.length - 1; i >= 0; i--) {
     const s = prints[i];
-    if (prev === null || !next[s.owner] || time - s.out >= FOOT_OUT_SECS || time - s.lift >= FOOT_GHOST_SECS || !onFloor(s)) prints.splice(i, 1);
+    if (prev === null || !next[s.owner] || time - s.out >= FOOT_OUT_SECS || time - s.paid >= FOOT_LIT_SECS + FOOT_GHOST_SECS || !onFloor(s)) prints.splice(i, 1);
   }
-  for (let i = footFlights.length - 1; i >= 0; i--) if (time < footFlights[i].t0 && !onFloor(footFlights[i])) footFlights.splice(i, 1);
 }
 
 /** Distance from the body's edge to the streak pips: clear of the body's outline and the leader's ring. */
@@ -2884,10 +2830,6 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latestAt = fx.time;
   for (const m of [shoveDirs, sealHops, splashStart, shatters, barJumps, barFulls]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
-  for (let i = footFlights.length - 1; i >= 0; i--) {
-    const p = next[footFlights[i].owner];
-    if (!sameRound || !p || dataOf(p).dead === true) footFlights.splice(i, 1);
-  }
   for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
   trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
@@ -3301,7 +3243,6 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
   }
   ghostMarks.length = 0;
   drawBars(ctx, fx);
-  drawFootFlights(ctx, fx);
   barSpots.clear();
   drawSpills(ctx, fx);
   const layout = hudLayout(W, H);

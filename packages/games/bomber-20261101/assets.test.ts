@@ -872,7 +872,8 @@ describe("footprints", () => {
     return { ctx, prints };
   }
   const floor = (time: number) => { const c = recorder(); drawBackground(c.ctx, mockFx(time)); return c.prints; };
-  const air = (time: number) => { const c = recorder(); drawOverlay(c.ctx, mockFx(time)); return { prints: c.prints }; };
+  /** Those over the field, where none belong. */
+  const air = (time: number) => { const c = recorder(); drawOverlay(c.ctx, mockFx(time)); return c.prints; };
 
   const round = (tick = 0, more: Record<string, unknown> = {}): Entity => {
     const e = roundEnt();
@@ -924,7 +925,7 @@ describe("footprints", () => {
       expect((l.y + r.y) / 2).toBeCloseTo(60);
       expect(Math.abs(l.y - r.y)).toBeGreaterThan(12);
       expect(floor(now + 30)).toHaveLength(2); // they stay until the tile pays
-      expect(air(now + 0.3).prints).toEqual([]);
+      expect(air(now + 0.3)).toEqual([]);
     }
   });
 
@@ -943,49 +944,48 @@ describe("footprints", () => {
       const w = walk(0);
       for (let i = 0; i < 12; i++) w.go(d);
       expect(floor(now + 0.3), name).toEqual([]);
-      expect(air(now + 0.3).prints, name).toEqual([]);
+      expect(air(now + 0.3), name).toEqual([]);
     }
   });
 
-  it("light up when their tile pays, fly to the lit end of the bar once, and leave a ghost that fades", () => {
+  it("light up where they are when their tile pays, then fade there, and never travel to the bar", () => {
     for (const step of [1, 3]) {
       const w = walk(TILE - 1, step);
+      const at = (time: number) => floor(time).map((p) => [p.x, p.y]);
       expect(floor(now + 0.1).some((p) => p.lit)).toBe(false);
+      const spots = at(now + 0.1);
       w.go();
-      const t = now, a = w.last().a, end = { x: a.x - BAR.w / 2 + BAR.pad + (1 - after(w.tick()).extraIn / T) * BAR_IN, y: a.y - 14 - 3 - BAR.h / 2 };
-      expect(floor(t + 0.15).map((p) => [p.lit, p.alpha])).toEqual([[true, 1], [true, 1]]);
-      expect(air(t + 0.15).prints).toEqual([]);
-      expect(air(t + 0.4).prints.map((p) => p.lit)).toEqual([true, true]);
-      const far = (s: number) => { const [p] = air(t + s).prints; return Math.hypot(p.x - end.x, p.y - end.y); };
-      expect(far(0.55)).toBeLessThan(far(0.4));
-      const ghosts = floor(t + 0.5);
-      expect(ghosts).toHaveLength(2);
-      expect(ghosts.every((p) => !p.lit && p.alpha > 0.1 && p.alpha < 0.5)).toBe(true);
-      const last = air(t + 0.598).prints.at(-1)!; // the pair's first, about to land
-      expect(Math.hypot(last.x - end.x, last.y - end.y)).toBeLessThan(1);
-      w.go({ ...after(w.tick()), extraIn: 40 }); // no further tile: no second flight
-      expect(air(t + 0.4).prints).toHaveLength(2);
-      expect(floor(t + 1.2)).toEqual([]);
-      expect(air(t + 1.2)).toEqual({ prints: [] });
+      const t = now;
+      for (const s of [0, 0.15, 0.28]) expect(floor(t + s).map((p) => [p.lit, p.alpha])).toEqual([[true, 1], [true, 1]]);
+      w.go({ ...after(w.tick()), extraIn: 40 }); // no further tile: they do not light up again
+      let alpha = 0.51;
+      for (const s of [0.35, 0.6, 0.9, 1.15]) {
+        const ghosts = floor(t + s);
+        expect(ghosts).toHaveLength(2);
+        expect(ghosts.every((p) => !p.lit && p.alpha > 0 && p.alpha < alpha)).toBe(true);
+        alpha = ghosts[0].alpha;
+      }
+      if (step === 1) expect(spots).toHaveLength(2);
+      for (const s of [0, 0.15, 0.35, 0.6, 1.15]) expect(at(t + s)).toEqual(step === 1 ? spots : at(t));
+      for (let s = 0; s < 1.3; s += 0.05) expect(air(t + s)).toEqual([]);
+      expect(floor(t + 1.25)).toEqual([]);
     }
   });
 
-  it("fly once per paid tile, several tiles in one snapshot one after the other", () => {
+  it("light up for every tile paid in one snapshot, at once, each in its own tile", () => {
     const w = walk(0, 3 * TILE);
     w.go();
-    const t = now;
-    expect(floor(t + 0.1).filter((p) => p.lit)).toHaveLength(6);
-    expect([...new Set(floor(t + 0.1).map((p) => Math.floor((p.x - 60) / C)))]).toHaveLength(3); // each in its own tile
-    expect(air(t + 0.25).prints).toHaveLength(1);
-    expect(air(t + 0.55).prints).toHaveLength(6);
-    expect(air(t + 0.8).prints.length).toBeLessThan(4);
-    expect(air(t + 1.4)).toEqual({ prints: [] });
+    const lit = floor(now + 0.1).filter((p) => p.lit);
+    expect(lit).toHaveLength(6);
+    expect([...new Set(lit.map((p) => Math.floor((p.x - 60) / C)))]).toHaveLength(3);
+    expect(floor(now + 0.35).some((p) => p.lit)).toBe(false);
+    expect(floor(now + 1.25)).toEqual([]);
   });
 
   /** As many ticks more or less at the start that `left` remain after `ticks` ticks of walking. */
   const extraFor = (ticks: number, left: number) => left - after(ticks).extraIn;
 
-  it("fly too when the tile itself fills the slot", () => {
+  it("light up too when the tile itself fills the slot", () => {
     for (const step of [1, 3]) {
       const at = step === 1 ? TILE - 1 : 6;
       const w = walk(at, step, extraFor(TILE - 1, 3)); // 2 ticks left when the tile pays 3
@@ -993,19 +993,18 @@ describe("footprints", () => {
       const t = now;
       w.go(full);
       expect(floor(t + 0.15).every((p) => p.lit), `${step}`).toBe(true);
-      expect(air(t + 0.4).prints, `${step}`).toHaveLength(2);
-      expect(floor(t + 1.2), `${step}`).toEqual([]);
-      expect(air(t + 1.2).prints, `${step}`).toEqual([]);
+      expect(floor(t + 0.15), `${step}`).toHaveLength(2);
+      expect(floor(t + 1.25), `${step}`).toEqual([]);
     }
   });
 
-  it("fly for the tiles paid before the slot filled in the same snapshot, not for the one under way", () => {
+  it("light up for the tiles paid before the slot filled in the same snapshot, not for the one under way", () => {
     const w = walk(6, 1, extraFor(6, 10)); // pays 3 at the 8th tick, runs out by time 5 ticks later
     w.go(full, 8);
-    expect(air(now + 0.4).prints).toHaveLength(2);
+    expect(floor(now + 0.2).map((p) => p.lit)).toEqual([true, true]);
   });
 
-  it("fade without a flight when something else fills the slot, or the player is knocked out", () => {
+  it("fade without lighting up when something else fills the slot, or the player is knocked out", () => {
     const near = TILE - 1; // one tick before the tile pays
     for (const [name, extra, next] of [
       ["time", extraFor(near, 1), full],
@@ -1018,18 +1017,18 @@ describe("footprints", () => {
       const fading = floor(now + 0.2);
       expect(fading, name).toHaveLength(2);
       expect(fading.every((p) => !p.lit && p.alpha > 0 && p.alpha < 1), name).toBe(true);
-      expect(air(now + 0.4).prints, name).toEqual([]);
       expect(floor(now + 0.45), name).toEqual([]);
     }
   });
 
-  it("drop a flight that has not begun when the player is knocked out or a new round starts", () => {
+  it("fade in place, once lit, when the player is knocked out or a new round starts", () => {
     for (const [d, r] of [[{ extraIn: 20, dead: true, deaths: 1 }, {}], [full, { round: 2 }]] as const) {
-      const w = walk(TILE);
+      const w = walk(TILE), spots = floor(now).map((p) => [p.x, p.y]);
+      const t = now;
       w.go(d, 1, {}, r);
-      expect(floor(now + 0.1).map((p) => p.lit)).toEqual([false, false]);
-      for (const s of [0.2, 0.4, 0.7]) expect(air(now + s)).toEqual({ prints: [] });
-      expect(floor(now + 0.45)).toEqual([]);
+      expect(floor(t + 0.2).map((p) => p.lit)).toEqual([true, true]);
+      expect(floor(t + 0.5).map((p) => [p.x, p.y, p.lit])).toEqual(spots.map((s) => [...s, false]));
+      expect(floor(t + 1.25)).toEqual([]);
     }
   });
 
@@ -1039,7 +1038,6 @@ describe("footprints", () => {
     expect(floor(now + 0.1).every((p) => p.alpha < 1)).toBe(true);
     w.go({ extraIn: T - 5, walked: 25 }, 5);
     expect(floor(now + 0.3).filter((p) => p.alpha === 1)).toHaveLength(2);
-    expect(air(now + 0.4).prints).toEqual([]);
   });
 
   it("are gone at once on water, craters, or when the player left, lit or not", () => {
@@ -1050,12 +1048,10 @@ describe("footprints", () => {
         tiles[config.cols + 1] = tiles[config.cols + 2] = tile;
         w.go(undefined, 1, {}, { tiles: tiles.join("") });
         expect(floor(now + 0.1), tile).toEqual([]);
-        expect(air(now + 0.4).prints, tile).toEqual([]);
       }
       const w = walk(ticks);
       onSnapshot(w.last(), { round: round() }, mockFx(now));
       expect(floor(now)).toEqual([]);
-      expect(air(now + 0.4).prints).toEqual([]);
     }
   });
 
@@ -1079,7 +1075,7 @@ describe("footprints", () => {
     }
   });
 
-  it("follow the real rules: one flight per tile walked, until the slot is full", () => {
+  it("follow the real rules: one pair lights up per tile walked, until the slot is full", () => {
     for (const [every, extraIn] of [[1, T], [3, T], [1, T - config.crateCutTicks], [3, T - config.crateCutTicks]]) {
       now += 10;
       const w = createWorld(7);
@@ -1097,6 +1093,7 @@ describe("footprints", () => {
       const f = mockFx(now);
       f.me = "a";
       let last = snap(), ticks = 0;
+      const lit = new Set<string>();
       onSnapshot(null, last, f);
       while (at().data.bombs === 0 || ticks % every) {
         runTick(w, rules, { a: { dx: 1, dy: 0, action: false } });
@@ -1105,17 +1102,18 @@ describe("footprints", () => {
         f.time = now + ticks / config.tickHz;
         onSnapshot(last, next, f);
         last = next;
+        for (const p of floor(f.time)) if (p.lit) lit.add(`${p.x},${p.y}`);
       }
       const filled = extraIn === T ? 42 : 23; // the ticks rules.test.ts expects
       expect(ticks, `${every}`).toBe(Math.ceil(filled / every) * every);
       const blips = f.sfx.play.mock.calls.map(([n, o]: any[]) => [n, o.volume]);
       // One per tile, then the one of the full slot, which replaces those of the tiles in the same snapshot.
       expect(blips, `${every} ${extraIn}`).toEqual([...Array(Math.floor((ticks - every) / TILE)).fill(["blip", 0.18]), ["blip", 0.5]]);
-      expect(air(f.time + 0.21).prints.length, `${every} ${extraIn}`).toBeGreaterThan(0); // the last pair is on its way
+      expect(lit.size, `${every} ${extraIn}`).toBe(2 * Math.floor(filled / TILE));
     }
   });
 
-  it("are never more than 320 on the floor and 120 in the air", () => {
+  it("are never more than 320", () => {
     now += 10;
     const N = 200;
     const crowd = (tick: number): Ents => ({
@@ -1125,11 +1123,9 @@ describe("footprints", () => {
     onSnapshot(crowd(0), crowd(TILE - 1), mockFx(now));
     expect(floor(now + 0.3)).toHaveLength(320);
     onSnapshot(crowd(TILE - 1), crowd(TILE), mockFx(now + 0.1));
-    expect(floor(now + 0.2).filter((p) => p.lit)).toHaveLength(120);
-    expect(air(now + 0.5).prints).toHaveLength(120);
-    expect(air(now + 3).prints).toEqual([]);
+    expect(floor(now + 0.2).filter((p) => p.lit)).toHaveLength(320);
     walk(TILE);
-    expect(air(now + 0.4).prints).toHaveLength(2);
+    expect(floor(now + 0.2).map((p) => p.lit)).toEqual([true, true]);
   });
 });
 
@@ -3421,7 +3417,7 @@ describe("craters", () => {
     expect(pushed[1].y).toBe(pushed[0].y);
   });
 
-  it("fills the sealer's bar at once: no jump, no prints in flight", () => {
+  it("fills the sealer's bar at once: no jump", () => {
     const me = (d: Record<string, unknown>, x = X) => ent("s", "player", { bombs: 0, extraIn: 40, crates: 2, steps: 0, walked: 0, ...d }, x, Y);
     const fx = Object.assign(mockFx(81100), { me: "s" });
     const full = me({ bombs: 1, extraIn: 0, shoved: 6 }, X + cell);
