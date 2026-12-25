@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createWorld, joinPlayer, leavePlayer, runTick, bodies, get, spawn, type Entity, type Input, type World } from "@tcg/shared";
 import {
   rules, buildTiles, centre, cellOf, idx, tileAt, freeCell, BLOCK_TYPES, BOMB_TYPES, PICKUP_TYPES, ROUND_ID, SHIELD_PICKUP, SPEED_PICKUP,
-  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, SHOVE_TICKS, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, warpTwin, blastGrowthAt,
+  REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, HEAVY_BOMB, POTATO_BOMB, SHOVE_TICKS, SPILL_BOMB, SWAP_ID, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, CRATER, PILLAR, WATER, crossCells, dangerCells, ringOf, warnedRing, warpTwin, blastGrowthAt,
   type BlastData, type BombData, type PickupData, type PlayerData, type RoundData,
 } from "./rules.js";
 import { config } from "./config.js";
@@ -14,8 +14,9 @@ const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
 
 const rd = (w: World) => get<RoundData>(w, ROUND_ID)!.data;
 const pl = (w: World, id: string) => get<PlayerData>(w, id)!;
-/** The bombs players and ghosts placed, without the reactor. */
-const bombs = (w: World) => bodies<BombData>(w, "bomb").filter((b) => b.data.type !== REACTOR_BOMB);
+/** The bombs of players and ghosts, without the neutral ones: the reactor and hot potatoes. */
+const bombs = (w: World) => bodies<BombData>(w, "bomb").filter((b) => b.data.type !== REACTOR_BOMB && b.data.type !== POTATO_BOMB);
+const potatoes = (w: World) => bodies<BombData>(w, "bomb").filter((b) => b.data.type === POTATO_BOMB);
 const reactor = (w: World) => get<BombData>(w, REACTOR_ID);
 const blasts = (w: World) => bodies<BlastData>(w, "blast");
 
@@ -59,6 +60,11 @@ function noSink(w: World): void {
 /** Holds back the craters, for long tests about something else. */
 function noCraters(w: World): void {
   rd(w).craterIn = 1e9;
+}
+
+/** Holds back the hot potatoes, for tests about something else. */
+function noPotato(w: World): void {
+  rd(w).potatoIn = 1e9;
 }
 
 /** No swap token this round, for long tests about the reactor. */
@@ -337,6 +343,7 @@ describe("heavy bombs", () => {
   it("the button held for 1 s, standing still, makes the bomb just dropped heavy: 2 cells more, blast exactly heavyFuseTicks later", () => {
     const w = arena({ a: [5, 5], z: [13, 11] });
     noSink(w);
+    noPotato(w);
     delete w.entities[REACTOR_ID];
     for (let t = 1; t < N; t++) {
       tick(w, { a: bomb });
@@ -839,6 +846,7 @@ describe("bomb slot", () => {
       const w = arena({ a: [1, 1] });
       noSink(w);
       noCraters(w);
+      noPotato(w);
       for (let nth = 1; nth <= 12; nth++) { // one crate per recharge
         put(w, "a", 1, 1);
         brick(w, [2, 1]);
@@ -2667,6 +2675,7 @@ describe("sinking rings", () => {
   it("the border and ring 1 sink 60 s into the round and stay water until the next round", () => {
     const w = createWorld(3); // real arena: bricks and pillars sink too
     rules.init!(w);
+    noPotato(w); // one may crush a brick
     const ring2 = () => [...rd(w).tiles].filter((_, i) => ringOf(i % config.cols, Math.floor(i / config.cols)) >= 2).join("");
     const before = ring2();
     tick(w, {}, START - 1);
@@ -2987,6 +2996,7 @@ describe("sinking rings", () => {
 
   it("warns for the last sinkWarnTicks before each sink, and the warned ring is danger", () => {
     const w = arena({});
+    noPotato(w);
     for (let ring = 1; ring <= sinkMaxRings; ring++) {
       for (let left: number = ring === 1 ? START : sinkStepTicks; left > 0; left--) {
         expect({ left, ring: warnedRing(rd(w)) }).toEqual({ left, ring: left <= sinkWarnTicks ? ring : -1 });
@@ -3005,6 +3015,7 @@ describe("sinking rings", () => {
   it("no more than sinkMaxRings rings sink in a round", () => {
     const w = arena({ a: [7, 7] });
     noCraters(w);
+    noPotato(w);
     let most = 0;
     for (let t = 0; t < config.roundSeconds * config.tickHz; t++) {
       tick(w);
@@ -4362,6 +4373,7 @@ describe("warp tiles", () => {
       const rests: number[] = [];
       for (let n = 0; n < 6; n++) {
         const w = field({ bot: [5, 5] });
+        noPotato(w);
         for (let t = 0; t < 60 * config.tickHz; t++) {
           const { warpedAt } = data(w, "bot");
           go(w, n);
@@ -5989,6 +6001,557 @@ describe("reactor", () => {
   });
 });
 
+describe("hot potato", () => {
+  const FUSE = config.potatoFuseTicks;
+  const CX = REACTOR_CX, CY = REACTOR_CY;
+  const press = (dx = 0, dy = 0): Input => ({ dx, dy, action: true });
+  const data = (w: World, id: string) => pl(w, id).data;
+  const cells = (w: World) => potatoes(w).map((b) => [b.data.cx, b.data.cy]);
+  const own = (w: World, id: string) => bombs(w).find((b) => b.data.owner === id)!;
+  /** An arena in which no potato appears by itself. */
+  function quiet(players: Record<string, [number, number]> = {}): World {
+    const w = arena(players);
+    noPotato(w);
+    return w;
+  }
+  const lay = (w: World, cx: number, cy: number, more: Partial<BombData> = {}) =>
+    spawn<BombData>(w, { kind: "bomb", x: centre(cx), y: centre(cy), r: 1, data: { owner: "", rootOwner: "", fuse: FUSE, fuseMax: FUSE, range: config.blastRange, type: POTATO_BOMB, cx, cy, ...more } });
+  /** a on (3,5) next to a potato on (4,5), in the open corridor of row 5, facing it. */
+  function beside(more: Record<string, [number, number]> = {}): World {
+    const w = quiet({ a: [3, 5], ...more });
+    Object.assign(data(w, "a"), { fx: 1, fy: 0 });
+    lay(w, 4, 5);
+    return w;
+  }
+
+  it("config: 4 s, 12 s, 2 at once, a 5 s fuse, 3 cells; nobody ever holds one", () => {
+    const s = config.tickHz;
+    expect([config.potatoFirstTicks, config.potatoEveryTicks, config.potatoMax, FUSE, config.potatoShoveCells]).toEqual([4 * s, 12 * s, 2, 5 * s, 3]);
+    expect(BOMB_TYPES.map((t) => t.name)).not.toContain(POTATO_BOMB);
+  });
+
+  describe("appears", () => {
+    it("4 s into the round and every 12 s after that, each blasting exactly 5 s later", () => {
+      const w = arena({});
+      const came: number[] = [], went: number[] = [];
+      let n = 0;
+      for (let t = 1; t <= 60 + 2 * 180 + FUSE; t++) {
+        const first = t === 60 || t === 240 || t === 420;
+        tick(w);
+        if (potatoes(w).length > n) came.push(t);
+        if (potatoes(w).length < n) { went.push(t); expect(blasts(w).filter((b) => b.data.ticksLeft === config.blastTicks).length).toBe(1); }
+        n = potatoes(w).length;
+        if (first) expect(potatoes(w)[0].data).toMatchObject({ owner: "", rootOwner: "", fuse: FUSE, fuseMax: FUSE, range: config.blastRange });
+      }
+      expect(came).toEqual([60, 240, 420]);
+      expect(went).toEqual([60 + FUSE, 240 + FUSE, 420 + FUSE]);
+    });
+
+    it("on the centre cell when nothing is there, with x and y in its middle", () => {
+      const w = arena({});
+      delete w.entities[REACTOR_ID];
+      rd(w).reactorIn = 300;
+      rd(w).potatoIn = 1;
+      tick(w);
+      expect(potatoes(w).map((b) => [b.data.cx, b.data.cy, b.x, b.y])).toEqual([[CX, CY, centre(CX), centre(CY)]]);
+      rd(w).reactorIn = 1; // the reactor is due: it waits for the cell
+      tick(w, {}, FUSE - 1);
+      expect([reactor(w), cells(w)]).toEqual([undefined, [[CX, CY]]]);
+      tick(w, {}, 2);
+      expect([reactor(w)?.data.cx, cells(w)]).toEqual([CX, []]);
+    });
+
+    it("the swap token waits for one on the centre cell", () => {
+      const w = quiet();
+      delete w.entities[REACTOR_ID];
+      rd(w).reactorIn = 300;
+      lay(w, CX, CY, { fuse: 10 });
+      rd(w).swapIn = 1;
+      tick(w, {}, 10);
+      expect([get(w, SWAP_ID), rd(w).swapIn]).toEqual([undefined, 1]);
+      tick(w);
+      expect(get(w, SWAP_ID)?.kind).toBe("pickup");
+    });
+
+    it("beside the reactor, the swap token or a player's bomb: above, below, left, right, the first that is free", () => {
+      const order = [[CX, CY - 1], [CX, CY + 1], [CX - 1, CY], [CX + 1, CY]];
+      const scenes: Array<(w: World) => void> = [
+        () => {},
+        (w) => { rd(w).swapIn = 1; tick(w); expect(get(w, SWAP_ID)?.kind).toBe("pickup"); },
+        (w) => { delete w.entities[REACTOR_ID]; rd(w).reactorIn = 300; lay(w, CX, CY, { owner: "x", rootOwner: "x", type: "normal" }); },
+      ];
+      for (const scene of scenes) for (let k = 0; k <= order.length; k++) {
+        const w = quiet();
+        noSink(w);
+        scene(w);
+        // The ones before the k-th: a wall, a warp tile, the tile about to fall in, a burning one.
+        if (k > 0) setTile(w, CX, CY - 1, "#");
+        if (k > 1) rd(w).warps = [idx(CX, CY + 1), idx(1, 1)];
+        if (k > 2) Object.assign(rd(w), { crater: idx(CX - 1, CY), craterIn: 10 });
+        if (k > 3) spawn<BlastData>(w, { kind: "blast", x: 0, y: 0, r: 1, data: { owner: "x", ticksLeft: 3, cx: CX + 1, cy: CY, up: 0, down: 0, left: 0, right: 0 } });
+        rd(w).potatoIn = 1;
+        tick(w);
+        expect({ k, at: cells(w) }).toEqual({ k, at: k < 4 ? [order[k]] : [] });
+        if (k < 4) continue;
+        expect(rd(w).potatoIn).toBe(1); // no place: it waits until the fire is out
+        tick(w, {}, 2);
+        expect(cells(w)).toEqual([order[3]]);
+      }
+    });
+
+    it("not in a cell that goes up in that very tick", () => {
+      const w = quiet();
+      lay(w, CX - 1, CY - 1, { owner: "x", rootOwner: "x", type: "normal", fuse: 1 });
+      rd(w).potatoIn = 1;
+      tick(w);
+      expect([cells(w), blasts(w).length]).toEqual([[[CX, CY + 1]], 1]);
+    });
+
+    it("crushes a brick there without a drop, whatever the seed; whoever stands there walks off", () => {
+      for (let seed = 1; seed <= 20; seed++) {
+        const w = arena({}, seed);
+        setTile(w, CX, CY - 1, "b");
+        rd(w).potatoIn = 1;
+        const { rng } = w;
+        tick(w);
+        expect([cells(w), tileAt(rd(w), CX, CY - 1), bodies(w, "pickup"), w.rng]).toEqual([[[CX, CY - 1]], ".", [], rng]);
+      }
+      const w = quiet({ a: [CX, CY - 1] });
+      rd(w).potatoIn = 1;
+      tick(w);
+      expect([cells(w), data(w, "a").dead]).toEqual([[[CX, CY - 1]], false]);
+      tick(w, { a: right }, 8);
+      expect(cellOf(pl(w, "a").x)).toBe(CX + 1);
+    });
+
+    it("never more than 2 at once: a third waits, and comes when one is gone", () => {
+      const w = quiet();
+      const [one] = [lay(w, 1, 1), lay(w, 13, 11)];
+      rd(w).potatoIn = 1;
+      tick(w, {}, 20);
+      expect([potatoes(w).length, rd(w).potatoIn]).toEqual([2, 1]);
+      delete w.entities[one.id];
+      tick(w);
+      expect([potatoes(w).length, rd(w).potatoIn]).toEqual([2, config.potatoEveryTicks]);
+      expect(cells(w)).toContainEqual([CX, CY - 1]);
+    });
+
+    it("reaches as far as the late round makes a normal bomb reach, and grows while it lies there", () => {
+      const w = arena({});
+      noSink(w); noCraters(w); noSwap(w);
+      rd(w).ticksLeft = (config.roundSeconds - config.blastGrowStartSeconds) * config.tickHz + 2; // the first step two ticks from now
+      rd(w).potatoIn = 1;
+      tick(w);
+      const [b] = potatoes(w);
+      expect([rd(w).level, b.data.range]).toEqual([0, config.blastRange]);
+      tick(w);
+      expect([rd(w).level, b.data.range]).toEqual([1, config.blastRange + config.blastGrowCells]);
+      rd(w).potatoIn = 1;
+      tick(w);
+      expect(potatoes(w).map((p) => p.data.range)).toEqual([b.data.range, b.data.range]);
+    });
+
+    it("none outside play: gone with the end of the round, and the clock starts anew with the next one", () => {
+      const w = arena({});
+      lay(w, 1, 1);
+      rd(w).ticksLeft = 1;
+      tick(w);
+      expect([rd(w).phase, potatoes(w), rd(w).potatoIn]).toEqual(["results", [], 0]);
+      tick(w, {}, config.resultsSeconds * config.tickHz - 1);
+      expect([rd(w).phase, potatoes(w)]).toEqual(["results", []]);
+      tick(w);
+      expect([rd(w).phase, rd(w).potatoIn]).toEqual(["play", config.potatoFirstTicks]);
+      tick(w, {}, config.potatoFirstTicks - 1);
+      expect(potatoes(w)).toEqual([]);
+      tick(w);
+      expect(potatoes(w).length).toBe(1);
+    });
+  });
+
+  describe("shove", () => {
+    it("a press moves it 3 cells straight ahead at once, the way the stick points or else the player faces; its fuse runs on", () => {
+      for (const [dx, dy] of DIRS) for (const walking of [true, false]) {
+        const w = quiet({ a: [5, 5] });
+        delete w.entities[REACTOR_ID];
+        rd(w).tiles = openTiles().replace(/#/g, "."); // room in every direction
+        Object.assign(data(w, "a"), walking ? { fx: -dx, fy: -dy } : { fx: dx, fy: dy });
+        const b = lay(w, 5 + dx, 5 + dy);
+        tick(w, {}, 10);
+        tick(w, { a: walking ? press(dx, dy) : press() });
+        const [x, y] = [5 + 4 * dx, 5 + 4 * dy];
+        expect(b.data).toMatchObject({ cx: x, cy: y, owner: "", rootOwner: "a", shoves: 1, fuse: FUSE - 11, fuseMax: FUSE });
+        expect([b.x, b.y]).toEqual([centre(x), centre(y)]);
+        tick(w, {}, FUSE - 12);
+        expect(potatoes(w).length).toBe(1);
+        tick(w);
+        expect([potatoes(w).length, blasts(w).map((e) => [e.data.owner, e.data.cx, e.data.cy])]).toEqual([0, [["a", x, y]]]);
+      }
+    });
+
+    it("one that appeared in the round blasts exactly 5 s later when shoved, too", () => {
+      const w = arena({ a: [CX - 1, CY - 1] });
+      rd(w).potatoIn = 1;
+      tick(w);
+      tick(w, { a: press(1) });
+      expect(cells(w)).toEqual([[CX + 3, CY - 1]]);
+      tick(w, {}, FUSE - 2);
+      expect(potatoes(w).length).toBe(1);
+      tick(w);
+      expect([potatoes(w).length, blasts(w).length]).toEqual([0, 1]);
+    });
+
+    it("stops before a wall, pillar, sealed crater, brick, the sea, a bomb and a living player", () => {
+      const tile = (ch: string) => (w: World) => setTile(w, 6, 5, ch);
+      const scenes: Record<string, (w: World) => void> = {
+        wall: tile("#"), sealed: tile(PILLAR), brick: tile("b"), sea: tile(WATER),
+        bomb: (w) => lay(w, 6, 5, { owner: "x", rootOwner: "x", type: "normal" }),
+        potato: (w) => lay(w, 6, 5),
+        player: (w) => put(w, "v", 6, 5),
+      };
+      for (const [name, prepare] of Object.entries(scenes)) {
+        const w = beside({ v: [13, 11] });
+        prepare(w);
+        tick(w, { a: press() });
+        expect({ name, at: cells(w)[0] }).toEqual({ name, at: [5, 5] });
+        expect(bombs(w).filter((b) => b.data.owner === "a")).toEqual([]);
+      }
+      for (const off of [{ dead: true, respawn: 30 }, { warp: 3 }]) { // a ghost or a player in transit is not in the way
+        const w = beside({ v: [6, 5] });
+        Object.assign(data(w, "v"), off);
+        tick(w, { a: press() });
+        expect(cells(w)).toEqual([[7, 5]]);
+      }
+    });
+
+    it("passes over craters, the tile about to fall in, warp tiles and the swap token, and never stops there", () => {
+      const over: Record<string, (w: World, x: number) => void> = {
+        crater: (w, x) => setTile(w, x, 5, CRATER),
+        marked: (w, x) => { Object.assign(rd(w), { crater: idx(x, 5), craterIn: 10 }); },
+        warp: (w, x) => { rd(w).warps = [idx(x, 5), idx(1, 1)]; },
+      };
+      for (const [name, prepare] of Object.entries(over)) for (const [x, end] of [[5, 7], [6, 7], [7, 6]]) {
+        const w = beside();
+        prepare(w, x);
+        tick(w, { a: press() });
+        expect({ name, x, at: cells(w) }).toEqual({ name, x, at: [[end, 5]] });
+      }
+      for (const [from, end] of [[CX - 2, CX + 1], [CX - 3, CX - 1]]) {
+        const w = quiet({ a: [from - 1, CY] });
+        noSink(w);
+        rd(w).swapIn = 1;
+        tick(w);
+        for (let x = 1; x < config.cols - 1; x++) setTile(w, x, CY, "."); // the row of the token
+        lay(w, from, CY);
+        tick(w, { a: press(1) });
+        expect({ from, at: cells(w), token: get(w, SWAP_ID)?.kind }).toEqual({ from, at: [[end, CY]], token: "pickup" });
+      }
+    });
+
+    it("with no cell to stop on nothing moves, and the press is an ordinary one", () => {
+      const closed = beside();
+      setTile(closed, 5, 5, "b");
+      const holes = beside();
+      for (const x of [5, 6, 7]) setTile(holes, x, 5, CRATER);
+      for (const w of [closed, holes]) {
+        tick(w, { a: press() });
+        expect([cells(w), potatoes(w)[0].data.rootOwner, own(w, "a")?.data.cx]).toEqual([[[4, 5]], "", 3]);
+      }
+    });
+
+    it("ends in the first cell that burns and goes off there on the next tick, for the shover", () => {
+      const w = beside();
+      spawn<BlastData>(w, { kind: "blast", x: 0, y: 0, r: 1, data: { owner: "x", ticksLeft: 5, cx: 6, cy: 5, up: 0, down: 0, left: 0, right: 0 } });
+      tick(w, { a: press() });
+      expect(cells(w)).toEqual([[6, 5]]);
+      tick(w);
+      expect([cells(w), blasts(w).map((b) => b.data.owner)]).toEqual([[], ["x", "a"]]);
+    });
+
+    it("that press drops nothing, triggers nothing and charges nothing, however long it is held", () => {
+      const w = beside();
+      tick(w, { a: press() }, 30);
+      expect([cells(w), bombs(w), data(w, "a").charge]).toEqual([[[7, 5]], [], 0]);
+      const t = quiet({ a: [11, 11] });
+      tick(t, { a: bomb });
+      put(t, "a", 3, 5);
+      tick(t);
+      lay(t, 4, 5);
+      tick(t, { a: press(1) });
+      expect([cells(t), own(t, "a").data.remote, own(t, "a").data.fuse]).toEqual([[[7, 5]], undefined, config.fuseTicks - 2]);
+      tick(t);
+      tick(t, { a: press(-1) }); // facing away from it: an ordinary press again
+      expect(own(t, "a").data.remote).toBe(true);
+    });
+
+    it("needs a fresh press, by a living player on the field, on the cell next to it", () => {
+      const held = beside();
+      data(held, "a").held = true;
+      const ghost = beside();
+      Object.assign(data(ghost, "a"), { dead: true, respawn: 30 });
+      const transit = beside();
+      data(transit, "a").warp = 3;
+      const far = beside();
+      put(far, "a", 2, 5);
+      const on = beside();
+      put(on, "a", 4, 5);
+      const away = beside();
+      for (const [name, w, inp] of [["held", held, press()], ["ghost", ghost, press()], ["transit", transit, press()], ["far", far, press()], ["on", on, press()], ["away", away, press(0, 1)], ["no press", beside(), right]] as const) {
+        tick(w, { a: inp });
+        expect({ name, at: cells(w), root: potatoes(w)[0].data.rootOwner }).toEqual({ name, at: [[4, 5]], root: "" });
+      }
+    });
+
+    it("neither needs the shoulder's cooldown nor starts it", () => {
+      const w = beside();
+      data(w, "a").shoveCd = 40;
+      tick(w, { a: press() });
+      expect([cells(w), data(w, "a").shoveCd]).toEqual([[[7, 5]], 39]);
+      put(w, "a", 6, 5);
+      data(w, "a").shoveCd = 0;
+      tick(w);
+      tick(w, { a: press() });
+      expect([cells(w), data(w, "a").shoveCd, potatoes(w)[0].data.shoves]).toEqual([[[10, 5]], 0, 2]);
+    });
+
+    it("a rival who can be shoved comes first, and the potato stays", () => {
+      const w = beside({ v: [3, 5] });
+      put(w, "v", 4, 5); // stands on it, as it appeared under them
+      tick(w, { a: press() });
+      expect([cells(w), cellOf(pl(w, "v").x), data(w, "a").shoveCd]).toEqual([[[4, 5]], 6, config.shoulderCooldownTicks]);
+    });
+
+    it("of two who press at once the nearest shoves it, on a tie the lowest id; the other's press does nothing", () => {
+      for (const [back, winner, end] of [[0, "a", [8, 5]], [3, "b", [5, 2]]] as const) {
+        const w = quiet({ b: [5, 6], a: [4, 5] }); // a shoves it right, b up
+        lay(w, 5, 5);
+        pl(w, "a").x -= back;
+        tick(w, { a: press(1), b: press(0, -1) });
+        const [p] = potatoes(w);
+        expect({ winner, at: cells(w), root: p.data.rootOwner, shoves: p.data.shoves, bombs: bombs(w).length }).toEqual({ winner, at: [end], root: winner, shoves: 1, bombs: 0 });
+      }
+    });
+
+    it("nobody walks into it where it lands, and its old cell is open in the same tick", () => {
+      const w = beside({ v: [8, 5] });
+      pl(w, "a").x = centre(4) - config.cell / 2 - 1;
+      pl(w, "v").x = centre(7) + config.cell / 2 + 1;
+      tick(w, { a: press(1), v: { dx: -1, dy: 0, action: false } });
+      expect([cells(w), cellOf(pl(w, "a").x), cellOf(pl(w, "v").x)]).toEqual([[[7, 5]], 4, 8]);
+    });
+  });
+
+  describe("credit", () => {
+    const pots = (w: World, ...ids: string[]) => ids.map((id) => data(w, id).pend);
+
+    it("goes to the last player who shoved it, also when another player's blast sets it off", () => {
+      for (const lit of [false, true]) {
+        const w = beside({ b: [10, 5], v: [13, 11], c: [13, 1] });
+        tick(w, { a: press() }); // to (7,5)
+        put(w, "b", 8, 5);
+        tick(w, { b: press(-1) }); // back to (4,5), next to a
+        expect([cells(w), potatoes(w)[0].data.rootOwner]).toEqual([[[4, 5]], "b"]);
+        put(w, "a", 1, 11);
+        put(w, "b", 13, 9);
+        put(w, "v", 3, 5);
+        data(w, "v").bombs = 0;
+        if (lit) lay(w, 5, 5, { owner: "c", rootOwner: "c", type: "normal", fuse: 1 });
+        else potatoes(w)[0].data.fuse = 1;
+        tick(w);
+        expect([data(w, "v").dead, data(w, "v").killer, pots(w, "a", "b", "c")]).toEqual([true, "b", [0, 1, 0]]);
+      }
+    });
+
+    it("goes to nobody while no one has shoved it, for knockouts, hits, crates and shockwaves", () => {
+      const w = quiet({ a: [3, 5], v: [5, 5], s: [4, 7], o: [13, 11] });
+      data(w, "s").shield = true;
+      setTile(w, 4, 6, ".");
+      setTile(w, 2, 5, "b");
+      lay(w, 4, 5, { fuse: 1 });
+      tick(w);
+      expect(["a", "v"].map((id) => [data(w, id).dead, data(w, id).killer, data(w, id).hitBy])).toEqual([[true, "", ""], [true, "", ""]]);
+      expect([data(w, "s").shield, data(w, "s").dead, data(w, "s").hitBy]).toEqual([false, false, ""]);
+      expect(tileAt(rd(w), 2, 5)).toBe(".");
+      expect(pots(w, "a", "v", "s", "o")).toEqual([0, 0, 0, 0]);
+      tick(w, {}, 10); // the bombs they spilled count for nobody either
+      expect(bodies<PlayerData>(w, "player").map((p) => [p.data.pend, p.data.kos, p.data.hitBy])).toEqual([[0, 0, ""], [0, 0, ""], [0, 0, ""], [0, 0, ""]]);
+    });
+
+    it("drowned by its shockwave: nobody's, unless somebody shoved it", () => {
+      for (const root of ["", "a", "gone"]) {
+        const w = quiet({ a: [13, 11], v: [4, 5] });
+        for (const x of [2, 3]) setTile(w, x, 5, WATER);
+        lay(w, 7, 5, { fuse: 1, rootOwner: root });
+        tick(w);
+        expect([data(w, "v").drowned, data(w, "v").killer, pots(w, "a")]).toEqual([true, root, [root === "a" ? 1 : 0]]);
+      }
+    });
+
+    it("the shover burned by it scores nothing", () => {
+      const w = beside();
+      tick(w, { a: press() });
+      put(w, "a", 6, 5);
+      potatoes(w)[0].data.fuse = 1;
+      tick(w);
+      expect([data(w, "a").dead, data(w, "a").killer, tally(w, "a")]).toEqual([true, "", [0, 0, 0]]);
+    });
+
+    it("a shover who has left is no trouble", () => {
+      const w = beside({ v: [8, 5] });
+      setTile(w, 7, 4, "b");
+      tick(w, { a: press() });
+      leavePlayer(w, rules, "a");
+      tick(w, {}, FUSE + 5);
+      expect([cells(w), data(w, "v").dead, pots(w, "v")]).toEqual([[], true, [0]]);
+    });
+
+    it("everything a shoved one sets off counts for its shover; an unshoved one passes on whose blast lit it", () => {
+      for (const [root, by] of [["a", "a"], ["", "b"]]) {
+        const w = quiet({ a: [13, 11], b: [1, 11], c: [13, 1], v: [9, 5] });
+        delete w.entities[REACTOR_ID];
+        rd(w).reactorIn = 300;
+        lay(w, 3, 5, { owner: "b", rootOwner: "b", type: "normal", fuse: 1 });
+        lay(w, 5, 5, { rootOwner: root });
+        lay(w, 7, 5, { owner: "c", rootOwner: "c", type: "normal" });
+        tick(w);
+        expect(blasts(w).map((e) => [e.data.cx, e.data.owner])).toEqual([[3, "b"], [5, by], [7, by]]);
+        expect([data(w, "v").killer, pots(w, "a", "b", "c")]).toEqual([by, [root ? 1 : 0, root ? 0 : 1, 0]]);
+        expect([data(w, "c").extraIn, data(w, "a").extraIn]).toEqual([config.extraBombTicks, 0]); // the slot of the bomb's own owner only
+      }
+    });
+
+    it("a blast that counts for nobody sets bombs off for their own owners, on its first tick and while it burns", () => {
+      for (const late of [false, true]) {
+        const w = quiet({ a: [13, 11], v: [7, 9] });
+        delete w.entities[REACTOR_ID];
+        rd(w).reactorIn = 300;
+        const mine = () => lay(w, 5, 9, { owner: "a", rootOwner: "a", type: "normal" });
+        lay(w, 3, 9, { fuse: 1 });
+        if (!late) mine();
+        tick(w);
+        if (late) {
+          expect(blasts(w).length).toBe(1);
+          mine();
+          tick(w);
+        }
+        expect(blasts(w).map((b) => b.data.owner).sort()).toEqual(["", "a"]);
+        expect([data(w, "v").killer, pots(w, "a")]).toEqual(["a", [1]]);
+        expect(data(w, "a").saved).toBe(config.koRefundTicks - config.extraBombTicks); // the refund had a's recharge to pay
+      }
+    });
+
+    it("where such a blast and a player's burn the same cell, the knockout is the player's", () => {
+      const w = quiet({ a: [13, 11], v: [5, 5] });
+      lay(w, 4, 5, { fuse: 1 });
+      lay(w, 7, 5, { owner: "a", rootOwner: "a", type: "normal", fuse: 1 });
+      tick(w);
+      expect([data(w, "v").killer, pots(w, "a")]).toEqual(["a", [1]]);
+    });
+
+    it("one nobody shoved does not set the reactor off, neither at once nor while it burns; a shoved one does, for the shover", () => {
+      const cell = idx(CX, CY);
+      for (const root of ["", "a"]) {
+        const w = quiet({ a: [13, 11], v: [CX, CY + 1] });
+        lay(w, CX, CY - 1, { rootOwner: root, fuse: 3 });
+        const times = dangerCells(w, rd(w)); // bots see the same coming
+        expect([times.has(cell), times.has(idx(CX + 2, CY))]).toEqual([true, root !== ""]);
+        tick(w, {}, 3);
+        expect(blasts(w)[0].data.down).toBe(1); // the arm ends there
+        tick(w, {}, config.blastTicks - 1);
+        expect(reactor(w) !== undefined).toBe(root === "");
+        expect([data(w, "v").dead, data(w, "v").killer, pots(w, "a")]).toEqual(root ? [true, "a", [1]] : [false, "", [0]]);
+      }
+      const w = quiet({ a: [13, 11] }); // lit by a player's blast it passes it on
+      lay(w, CX, CY - 1);
+      lay(w, CX - 2, CY - 1, { owner: "a", rootOwner: "a", type: "normal", fuse: 1 });
+      expect(dangerCells(w, rd(w)).has(idx(CX + 2, CY))).toBe(true);
+      tick(w);
+      expect(reactor(w)).toBeUndefined();
+    });
+
+    it("whoever a shoulder shoved into it is the shover's, even out of a blast that counts for nobody", () => {
+      const w = quiet({ a: [13, 11], v: [5, 5] });
+      Object.assign(data(w, "v"), { shovedBy: "a", shovedIn: 10 });
+      lay(w, 4, 5, { fuse: 1 });
+      tick(w);
+      expect([data(w, "v").killer, pots(w, "a")]).toEqual(["a", [1]]);
+    });
+
+    it("touches no bomb slot: the shover can drop a bomb while it lies there, and after its blast without a wait", () => {
+      const w = beside();
+      tick(w, { a: press() });
+      put(w, "a", 1, 11);
+      tick(w);
+      tick(w, { a: bomb });
+      expect([own(w, "a").data.cx, own(w, "a").data.type]).toEqual([1, "normal"]);
+      const v = beside();
+      tick(v, { a: press() });
+      put(v, "a", 1, 11);
+      potatoes(v)[0].data.fuse = 1;
+      tick(v);
+      expect([data(v, "a").bombs, data(v, "a").extraIn, blasts(v)[0].data.remote]).toEqual([1, 0, undefined]);
+      const c = beside(); // but crates it breaks shorten a recharge that runs
+      Object.assign(data(c, "a"), { bombs: 0, extraIn: 50 });
+      tick(c, { a: press() });
+      setTile(c, 8, 5, "b");
+      put(c, "a", 1, 11);
+      potatoes(c)[0].data.fuse = 1;
+      tick(c);
+      expect(data(c, "a").extraIn).toBe(50 - 2 - config.crateCutTicks);
+    });
+  });
+
+  it("goes without a blast with a sinking ring", () => {
+    const w = quiet();
+    lay(w, 1, 5);
+    rd(w).sinkIn = 1;
+    tick(w);
+    expect([potatoes(w), blasts(w)]).toEqual([[], []]);
+  });
+
+  it("bots do not blow their bomb for a hit that would count for the rival who shoved a potato in its reach", () => {
+    /** On how many of the first 10 bots' ticks one presses; its bomb reaches the potato, and only that reaches v. */
+    const presses = (root: string): number => {
+      let count = 0;
+      for (let n = 0; n < 10; n++) for (let t = 0; t < 4; t++) {
+        const w = quiet({ bot: [13, 1], v: [7, 9], c: [1, 1] });
+        delete w.entities[REACTOR_ID];
+        rd(w).reactorIn = 300;
+        data(w, "v").bombs = 0;
+        lay(w, 3, 9, { owner: "bot", rootOwner: "bot", type: "normal", fuse: 20, fuseMax: config.fuseTicks });
+        lay(w, 5, 9, { rootOwner: root });
+        w.tick = 700 + t;
+        if (rules.bot!(w, "bot", n).action) count++;
+      }
+      return count;
+    };
+    expect([presses("") > 0, presses("bot") > 0, presses("c")]).toEqual([true, true, 0]);
+  });
+
+  it("same seed and inputs, shoves included: the same world", () => {
+    const run = () => {
+      const w = createWorld(4);
+      rules.init!(w);
+      for (const id of ["a", "b", "bot:1", "bot:2"]) joinPlayer(w, rules, id, id);
+      const shoved = new Set<string>();
+      for (let t = 0; t < 1200; t++) {
+        const inputs: Record<string, Input> = {};
+        ["bot:1", "bot:2"].forEach((id, i) => { inputs[id] = rules.bot!(w, id, i + 1); });
+        const [p] = potatoes(w);
+        const [id, side] = t % 20 < 10 ? ["a", -1] as const : ["b", 1] as const; // they take turns: put beside it, they shove it past each other
+        if (p && t % 10 === 0 && tileAt(rd(w), p.data.cx + side, p.data.cy) === ".") {
+          put(w, id, p.data.cx + side, p.data.cy);
+          inputs[id] = press(-side);
+        }
+        runTick(w, rules, inputs);
+        for (const b of potatoes(w)) if (b.data.shoves) shoved.add(b.id + b.data.shoves);
+      }
+      expect(shoved.size).toBeGreaterThan(3);
+      return JSON.stringify(w);
+    };
+    expect(run()).toBe(run());
+  });
+});
+
 describe("swap token", () => {
   const CX = REACTOR_CX, CY = REACTOR_CY;
   const token = (w: World) => get<PickupData>(w, SWAP_ID);
@@ -6325,7 +6888,7 @@ describe("bots and determinism", () => {
   it("at most one leader at any tick, always with the most knockouts", () => {
     let led = 0;
     const holders = new Set<string>();
-    botRun(3, 1500, (w) => {
+    botRun(4, 1500, (w) => {
       const all = bodies<PlayerData>(w, "player");
       const max = Math.max(...all.map((p) => p.data.ko));
       const leaders = all.filter((p) => p.data.lead);
