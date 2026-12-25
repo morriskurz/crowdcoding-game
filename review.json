@@ -1,50 +1,45 @@
 {
-  "intent": "A neutral Hot Potato bomb keeps popping up in the middle of the arena with 5 s on its fuse. Players bat it 3 tiles away with a press while facing it, onto rivals or back at whoever sent it, and the last one to shove it owns everything its blast does.",
+  "intent": "A player reads all their knockouts of the round in one place: the 32px badge shows one whole number (banked plus still waiting) and its gold ring fills up for 8 s until they are safe. The texts that popped up on the field at every knockout are gone.",
   "accept": [
-    "A Hot Potato appears on the centre cell (or directly beside it while the reactor or the swap token occupies that cell) early in the round and then every 12 s, never more than 2 alive, and it blasts exactly 5 s after it appeared, shoved or not",
-    "A living player's fresh press while facing a Hot Potato on the next cell shoves it up to 3 tiles straight ahead (stopped early by walls, bricks, bombs, water and players), and that press neither drops nor triggers their own bomb nor uses up their shoulder-shove cooldown",
-    "It blasts like a normal bomb (same reach, breaks bricks, sets off other bombs), and its knockouts and those of the chain it starts are credited to the last player who shoved it, to nobody if nobody did",
-    "On the board it is unmistakably different from player bombs and the reactor, shows how little time is left without text, visibly slides when shoved, and carries the colour of its last shover",
-    "Bots shove it too, so in the after clip a Hot Potato is seen appearing and exploding, and being shoved when a bot is next to it"
+    "The badge shows a single whole number, banked plus pending knockouts, that rises the moment a knockout is scored; there is no separate '+N pending' text any more",
+    "While knockouts are pending, a gold ring in the 32px badge fills from empty to full over 8 s, and starts again at a new knockout; when full, the number stays the same and the ring goes back to its normal colour",
+    "No knockout puts a text on the field for anybody: no '<name> +N KO', 'KO!', 'SPILL!' or '+5 LEADER KO!'; their code is deleted and nothing new takes its place",
+    "The rules of pending knockouts (8 s, half to the rival who knocks the carrier out, 5 points for the leader) are unchanged, and losing the pot makes the badge's number drop"
   ],
   "rounds": [
     {
       "verdict": "pass",
-      "score": 4,
+      "score": 3,
       "playerImpact": true,
       "visible": true,
       "criteria": [
         {
-          "text": "A Hot Potato appears on the centre cell (or directly beside it while the reactor or the swap token occupies that cell) early in the round and then every 12 s, never more than 2 alive, and it blasts exactly 5 s after it appeared, shoved or not",
+          "text": "The badge shows a single whole number, banked plus pending knockouts, that rises the moment a knockout is scored; there is no separate '+N pending' text any more",
           "met": true,
-          "evidence": "after/video 4.0 s (shot-1): first potato pops up directly above the reactor; a second appears on the centre side of the arena at about 16 s, 12 s later. Exact 5 s fuse (shoved or not), max 2 alive and the fallback cells are proven by the passing rules.test.ts 'hot potato > appears' and 'one that app"
+          "evidence": "after/shot-2: badge reads 1 with label \"bot10 KO chain\" where before/shot-2 reads 0 with \"+1 pending\"; after/shot-3: 2 instead of 0 \"+2 pending\". The after video shows the number in the first sampled frame of the knockout. Test: counts banked and pending knockouts in one number."
         },
         {
-          "text": "A living player's fresh press while facing a Hot Potato on the next cell shoves it up to 3 tiles straight ahead (stopped early by walls, bricks, bombs, water and players), and that press neither drops nor triggers their own bomb nor uses up their shoulder-shove cooldown",
+          "text": "While knockouts are pending, a gold ring in the 32px badge fills from empty to full over 8 s, and starts again at a new knockout; when full, the number stays the same and the ring goes back to its normal colour",
           "met": true,
-          "evidence": "after/video about 16.2 s, 17.3 s and 17.5 s: three shoves in straight lines. rules.ts potatoShoves/potatoReach; passing tests 'a press moves it 3 cells straight ahead', 'stops before a wall, pillar, ...', 'that press drops nothing, triggers nothing and charges nothing', 'neither needs the shoulder's"
+          "evidence": "After video sampled every 0.5 s: ring empty at the knockout (2:55), fills clockwise to over half by 2:51, nearly empty for bot4 with 2 at 2:50. The clip ends before a pot is banked, so the full ring, the unchanged number (7 before and after banking) and the normal ring are shown by drawChainBadge (a"
         },
         {
-          "text": "It blasts like a normal bomb (same reach, breaks bricks, sets off other bombs), and its knockouts and those of the chain it starts are credited to the last player who shoved it, to nobody if nobody did",
+          "text": "No knockout puts a text on the field for anybody: no '<name> +N KO', 'KO!', 'SPILL!' or '+5 LEADER KO!'; their code is deleted and nothing new takes its place",
           "met": true,
-          "evidence": "after/video about 6.4 s: the first potato burns a normal cross as part of a chain with the reactor and a bomb. Credit is proven by the passing rules.test.ts 'hot potato > credit' tests (last shover, nobody if unshoved, everything a shoved one sets off)."
+          "evidence": "before/shot-2 has SPILL! on the field, after/shot-2 has no text there; no knockout text in any sampled frame of the after video. The three offerText calls, their ranks and myHunter are deleted. Test: writes nothing on the field for a knockout, whoever looks. The remaining REVENGE! is raised when a g"
         },
         {
-          "text": "On the board it is unmistakably different from player bombs and the reactor, shows how little time is left without text, visibly slides when shoved, and carries the colour of its last shover",
+          "text": "The rules of pending knockouts (8 s, half to the rival who knocks the carrier out, 5 points for the leader) are unchanged, and losing the pot makes the badge's number drop",
           "met": true,
-          "evidence": "after/shot-3: orange steaming potato, unlike the black/red bombs and green reactor, with a shrinking fuse ring and no text; video 15.7-18 s: ring turns from cream to bot5's pink, then bot6's hotter pink, it rolls with a puff trail and reddens until 19.8 s."
-        },
-        {
-          "text": "Bots shove it too, so in the after clip a Hot Potato is seen appearing and exploding, and being shoved when a bot is next to it",
-          "met": true,
-          "evidence": "after/video: appears at 4 s and about 16 s, explodes at about 6.4 s (in a chain), shoved by bot5 and batted on by bot6 at about 17.5 s. The shoved potato's own explosion falls just after the 20 s clip ends."
+          "evidence": "rules.ts and config.ts have no diff (bankTicks 120, inheritShare 0.5, leaderBountyPoints 5) and their pot, inheritance and bounty tests pass. The badge test goes 9 to 7 when a pot of 2 is lost. The drop itself does not occur in the clip."
         }
       ],
       "findings": [
-        "older: player names stack or float away from their player when several stand close (bot6/bot4 in shot-1, bot7/bot1 late in the clip), and the seconds text sits on the ammo bar; both in assets.ts, equally present in the before shots"
+        "older: names of players standing close together stack up away from their owners (bot9/bot3/bot1 and bot8/bot0 in shot-3, before and after), so it is hard to tell who is who; the name placement in assets.ts draws them",
+        "older: the recharge seconds (4s in shot-2, 3s and 2s in shot-3, before and after) are written on the bar over a player and touch neighbouring players in a crowd; the recharge bar drawing in assets.ts"
       ],
-      "packagesTree": "6c8949c48271a508d8b756c18bf0065af578482b+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
-      "at": "2026-12-25T13:34:47.252Z"
+      "packagesTree": "19783fd26b0c21d471e9ab8e224f040d6e610347+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
+      "at": "2026-12-25T14:04:15.061Z"
     }
   ]
 }

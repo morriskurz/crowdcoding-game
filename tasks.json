@@ -1,81 +1,39 @@
 [
   {
     "id": "t1",
-    "title": "config: Hot Potato timing, fuse, cap and shove distance",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/config.ts"
-    ],
-    "estMin": 3,
-    "actualMin": 2.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 2.4
-      }
-    ]
-  },
-  {
-    "id": "t2",
-    "title": "rules: Hot Potato spawns, gets shoved 3 tiles, blasts for its last shover + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 20,
-    "actualMin": 11.4,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 11.4
-      }
-    ]
-  },
-  {
-    "id": "t3",
-    "title": "rules: bots go for the Hot Potato and shove it at rivals + tests",
-    "tier": "opus",
-    "files": [
-      "packages/games/bomber-20261101/rules.ts",
-      "packages/games/bomber-20261101/rules.test.ts"
-    ],
-    "estMin": 15,
-    "actualMin": 46.7,
-    "done": true,
-    "attempts": [
-      {
-        "tier": "opus",
-        "ok": false,
-        "minutes": 45.2
-      },
-      {
-        "tier": "opus",
-        "ok": true,
-        "minutes": 1.5
-      }
-    ]
-  },
-  {
-    "id": "t4",
-    "title": "assets: Hot Potato look, burning-down ring, shover colour, slide and sounds + tests",
+    "title": "assets: chain badge shows one total and its gold ring fills for 8 s",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
-    "estMin": 20,
-    "actualMin": 9.6,
+    "estMin": 12,
+    "actualMin": 3.7,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 9.6
+        "minutes": 3.7
+      }
+    ]
+  },
+  {
+    "id": "t2",
+    "title": "assets: remove every popup a knockout triggers",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 15,
+    "actualMin": 4.7,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 4.7
       }
     ]
   }
