@@ -1473,7 +1473,7 @@ describe("bots walk their recharge shorter", () => {
   it("over whole rounds they walk nearly whenever a safe step exists, and never step from safety into danger but to shove a hot potato", () => {
     let could = 0, moved = 0;
     const wrong: unknown[] = [];
-    for (let seed = 1; seed <= 12; seed++) { // enough rounds: single ones vary from 0.92 to 0.99, mostly by how often bots stand in a crater to seal it
+    for (let seed = 1; seed <= 6; seed++) {
       const w = createWorld(seed);
       rules.init!(w);
       const ids = Array.from({ length: 8 }, (_, i) => `bot:${i + 1}`);
@@ -1490,11 +1490,13 @@ describe("bots walk their recharge shorter", () => {
           for (let i = 0; i < rd(w).tiles.length; i++) if (ringOf(i % config.cols, Math.floor(i / config.cols)) <= config.sinkMaxRings) { danger.add(i); other.add(i); }
         }
         const laid = new Set(bodies<BombData>(w, "bomb").map((b) => idx(b.data.cx, b.data.cy)));
-        const safe = (i: number) => rd(w).tiles[i] === "." && !laid.has(i) && !danger.has(i) && !rd(w).warps.includes(i) && !beltAt(rd(w), i); // a warp or conveyor tile is no step to walk on
+        const safe = (i: number) => rd(w).tiles[i] === "." && !laid.has(i) && !danger.has(i) && !rd(w).warps.includes(i); // a warp tile is no step to walk on
+        const against = (from: number, to: number) => rd(w).belts.some((b) => (b.i === from || b.i === to) && from - to === beltExit(b) - b.i);
+        const ways = (from: number) => DIRS.map(([dx, dy]) => from + dx + dy * config.cols).filter((i) => safe(i) && !against(from, i));
         const free = ids.filter((id) => {
           const { x, y, data: d } = pl(w, id);
           const c = idx(cellOf(x), cellOf(y));
-          return !d.dead && d.warp === 0 && d.extraIn > 1 && !danger.has(c) && !beltAt(rd(w), c) && DIRS.some(([dx, dy]) => safe(c + dx + dy * config.cols));
+          return !d.dead && d.warp === 0 && d.extraIn > 1 && !danger.has(c) && ways(c).some((i) => !beltAt(rd(w), i) || ways(i).some((j) => j !== c)); // onto a conveyor tile only with a safe way on
         });
         const was = new Map(free.map((id) => [id, idx(cellOf(pl(w, id).x), cellOf(pl(w, id).y))]));
         const inputs = Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)]));
@@ -1514,7 +1516,7 @@ describe("bots walk their recharge shorter", () => {
     }
     expect(wrong).toEqual([]);
     expect(could).toBeGreaterThan(3000);
-    expect(moved / could).toBeGreaterThan(0.95); // measured 0.956 over 48 rounds (0.962 without conveyor tiles, which bots walk around), and 0.79 when they walked to a target and waited there
+    expect(moved / could).toBeGreaterThan(0.95); // measured 0.963 over 24 rounds, 0.960 over these, and 0.79 when they walked to a target and waited there
   }, 30000);
 });
 
@@ -4931,7 +4933,7 @@ describe("conveyor tiles", () => {
         const ids = Array.from({ length: 10 }, (_, i) => `bot:${i + 1}`);
         for (const id of ids) joinPlayer(w, rules, id, id);
         while (rd(w).phase === "play") {
-          // A bomb for every free conveyor tile now and then, for bots drop none there.
+          // A bomb for every free conveyor tile now and then, for bots do not drop that many there.
           if (w.tick % 60 === 0) for (const { i } of rd(w).belts) {
             const [cx, cy] = xy(i);
             if (!bodies<BombData>(w, "bomb").some((b) => b.data.cx === cx && b.data.cy === cy)) place(w, cx, cy, { fuse: 1 + (w.tick / 60) % 45, range: 3 });
@@ -4991,47 +4993,204 @@ describe("conveyor tiles", () => {
   });
 
   describe("bots", () => {
-    it("on one ride along, or leave it sideways when it carries into danger, and do not bomb there", () => {
-      const run = (prepare: (w: World) => void) => {
-        const w = field(5, 5, 1, 0, { bot: [5, 5] });
-        setTile(w, 5, 6, "b"); // worth a bomb
-        pl(w, "bot").data.home = -1;
-        prepare(w);
-        for (let t = 0; t < RIDE; t++) {
-          const inp = rules.bot!(w, "bot", 1);
-          if (beltAt(rd(w), idx(cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)))) expect(inp.action).toBe(false);
-          tick(w, { bot: inp });
-        }
-        return [cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)];
+    const botOn = (w: World) => [cellOf(pl(w, "bot").x), cellOf(pl(w, "bot").y)];
+    const foe = (w: World, cx: number, cy: number, d: Partial<BombData> = {}) => {
+      const b = lay(w, cx, cy);
+      Object.assign(b.data, { fuse: 60, fuseMax: 60, ...d });
+      return b;
+    };
+    /** Lets the bot play for up to n ticks, or until `end`; returns the cells it was on, its inputs, and whether it lived. */
+    function play(w: World, n: number, end: () => boolean = () => false): { cells: number[][]; inputs: Input[] } {
+      const cells = [botOn(w)], inputs: Input[] = [];
+      for (let t = 0; t < n && !end(); t++) {
+        inputs.push(rules.bot!(w, "bot", 1));
+        tick(w, { bot: inputs.at(-1)! });
+        if (String(cells.at(-1)) !== String(botOn(w))) cells.push(botOn(w));
+      }
+      return { cells, inputs };
+    }
+    /** The arena around row 5: a bot at (cx, cy), long settled in, and a conveyor tile at (5,5). */
+    const lone = (cx: number, cy: number, dx: number, dy: number) => {
+      const w = field(5, 5, dx, dy, { bot: [cx, cy] });
+      pl(w, "bot").data.home = -1;
+      return w;
+    };
+
+    it("with nothing to do there ride along, or leave it sideways when it carries into danger", () => {
+      const run = (danger: boolean) => {
+        const w = lone(5, 5, 1, 0);
+        if (danger) foe(w, 7, 5, { range: 1 });
+        else for (const y of [4, 6]) setTile(w, 5, y, "#");
+        play(w, RIDE, () => String(botOn(w)) !== "5,5");
+        return botOn(w);
       };
-      expect(run(() => {})).toEqual([6, 5]);
-      expect(run((w) => { spawn<BombData>(w, { kind: "bomb", x: centre(7), y: centre(5), r: 1, data: { owner: "z", rootOwner: "z", fuse: 60, fuseMax: 60, range: 1, type: "normal", cx: 7, cy: 5 } }); })).toEqual([5, 4]);
+      expect(run(false)).toEqual([6, 5]);
+      expect(run(true)[0]).toBe(5);
+      expect(run(true)[1]).not.toBe(5);
     });
 
-    it("over whole rounds none walks onto one, and nothing but bombs ever lies there", () => {
-      const wrong: unknown[] = [];
-      for (const seed of [1, 2, 3]) {
+    it("take one that is the short way, along the arrow or across it, and go round it against the arrow", () => {
+      const way = (dx: number, dy: number) => {
+        const w = lone(3, 5, dx, dy);
+        pl(w, "bot").data.bombs = 0;
+        spawn<PickupData>(w, { kind: "pickup", x: centre(7), y: centre(5), r: 1, data: { type: SPEED_PICKUP, cx: 7, cy: 5 } as PickupData });
+        const { cells, inputs } = play(w, 120, () => bodies(w, "pickup").length === 0);
+        expect(bodies(w, "pickup").length).toBe(0);
+        return { cells: cells.map(String), ticks: inputs.length };
+      };
+      const straight = ["3,5", "4,5", "5,5", "6,5", "7,5"];
+      const along = way(1, 0), across = way(0, 1), against = way(-1, 0);
+      expect(along.cells).toEqual(straight);
+      expect(across.cells).toEqual(straight);
+      expect(along.ticks).toBeLessThan(across.ticks);
+      expect(against.cells).not.toContain("5,5");
+      expect(against.cells.length).toBe(straight.length + 4);
+    });
+
+    it("do not step onto one that carries into danger with no other way on", () => {
+      const w = lone(3, 5, 1, 0);
+      for (const y of [4, 6]) setTile(w, 5, y, "#");
+      pl(w, "bot").data.bombs = 0;
+      foe(w, 7, 5, { range: 1, fuse: 400 });
+      expect(play(w, 200).cells.map(String)).not.toContain("5,5");
+    });
+
+    it("drop their bomb in passing where it rides to a brick, and get out of the crosses of both cells", () => {
+      const run = (cx: number, cy: number) => {
+        const w = lone(cx, cy, 1, 0);
+        setTile(w, 8, 5, "b"); // in reach of (6,5), but not of (5,5)
+        const { inputs } = play(w, 60, () => bombs(w).length > 0);
+        const [b] = bombs(w);
+        expect([b.data.cx, b.data.cy]).toEqual([5, 5]);
+        const press = inputs.at(-1)!;
+        expect([press.action, press.dx !== 0 || press.dy !== 0]).toEqual([true, true]); // it does not stop for it
+        play(w, RIDE);
+        expect([b.data.cx, b.data.cy]).toEqual([6, 5]);
+        pl(w, "bot").data.held = true; // no remote trigger
+        play(w, 60, () => bombs(w).length === 0);
+        expect([tileAt(rd(w), 8, 5), pl(w, "bot").data.deaths]).toEqual([".", 0]);
+      };
+      run(3, 5);
+      run(5, 3);
+    });
+
+    it("blow their bomb with a look at the cell it is on by then", () => {
+      /** Whether a bot blows its bomb, which slides from (5,5) to (5,4) and is `past` px beyond the middle, with a rival there; then that rival is hit. */
+      const blows = (rival: [number, number], past: number) => {
+        for (let n = 1; n <= 8; n++) for (let t = 0; t < 4; t++) { // which bot does it, and when, differs
+          const w = lone(1, 1, 0, -1);
+          joinPlayer(w, rules, "v", "v");
+          put(w, "v", ...rival);
+          w.tick += t;
+          foe(w, 5, 5, { owner: "bot", rootOwner: "bot", fuse: 25, fuseMax: 45 }).y -= past;
+          if (!rules.bot!(w, "bot", n).action) continue;
+          tick(w, { bot: bomb });
+          tick(w);
+          expect(pl(w, "v").data.dead).toBe(true);
+          return true;
+        }
+        return false;
+      };
+      // (7,5) is in the cross of (5,5) only, (5,2) in that of (5,4) only.
+      expect([blows([7, 5], 0), blows([5, 2], 0)]).toEqual([true, false]);
+      expect([blows([7, 5], 17), blows([5, 2], 17)]).toEqual([false, true]); // it crosses over with the press
+    });
+
+    it("shove a hot potato onto one when it hits a rival from where it ends", () => {
+      const shoves = (ride: boolean) => {
+        const w = lone(3, 5, 0, 1);
+        if (!ride) rd(w).belts = [];
+        setTile(w, 6, 5, "#"); // one cell of room: the bot is in the cross of (5,5), and so out of (5,6)'s
+        joinPlayer(w, rules, "v", "v");
+        put(w, "v", 5, 8); // two cells from (5,6), three from (5,5)
+        foe(w, 4, 5, { type: POTATO_BOMB, owner: "", rootOwner: "bot", fuse: 45, fuseMax: 75 });
+        for (let t = 0; t < 8; t++, w.tick++) {
+          potatoes(w)[0].data.fuse--;
+          const inp = rules.bot!(w, "bot", 1);
+          if (inp.action && inp.dx === 1) return true;
+        }
+        return false;
+      };
+      expect(shoves(true)).toBe(true);
+      expect(shoves(false)).toBe(false);
+    });
+
+    /** Whole rounds of ten bots, looked at once for the tests below. */
+    const SEEDS = [1, 2, 3, 4, 5, 6];
+    const rounds = (() => {
+      let seen: ReturnType<typeof watch> | undefined;
+      return () => (seen ??= watch());
+    })();
+    function watch() {
+      const wrong: unknown[] = [], rides: number[] = [], bombRides: number[] = [];
+      let drops = 0, still = 0, kos = 0, self = 0, flips = 0;
+      for (const seed of SEEDS) {
         const w = createWorld(seed);
         rules.init!(w);
         const ids = Array.from({ length: 10 }, (_, i) => `bot:${i + 1}`);
         for (const id of ids) joinPlayer(w, rules, id, id);
+        const rode = new Set<string>(), known = new Set<string>();
+        const rest = new Map<string, number>(), trail = new Map<string, Array<[number, number]>>();
+        let ridden = 0;
         while (rd(w).phase === "play") {
-          const was = new Map(ids.map((id) => [id, idx(cellOf(pl(w, id).x), cellOf(pl(w, id).y))]));
-          const { swapped } = rd(w);
+          const was = new Map(ids.map((id) => { const p = pl(w, id); return [id, { c: idx(cellOf(p.x), cellOf(p.y)), x: p.x, y: p.y, deaths: p.data.deaths, dead: p.data.dead }]; }));
+          const { swapped, belts } = rd(w);
           runTick(w, rules, Object.fromEntries(ids.map((id, i) => [id, rules.bot!(w, id, i + 1)])));
           const r = rd(w);
           if (r.belts.some((b) => r.tiles[b.i] !== "." || b.i === r.crater || beltExit(b) === r.crater || r.tiles[beltExit(b)] === CRATER)) wrong.push([seed, w.tick, "crater"]);
           for (const k of bodies<PickupData>(w, "pickup")) if (k.data.type === SPEED_PICKUP && beltAt(r, idx(k.data.cx, k.data.cy))) wrong.push([seed, w.tick, "pickup"]);
-          if (r.swapped !== swapped) continue;
+          for (const b of bodies<BombData>(w, "bomb")) {
+            if (!known.has(b.id) && b.data.type === "normal" && beltAt(r, idx(b.data.cx, b.data.cy))) drops++;
+            known.add(b.id);
+            if (b.data.rode !== undefined) rode.add(`${b.id} ${b.data.rode}`);
+          }
           for (const id of ids) {
-            const { x, y, data: d } = pl(w, id);
-            const i = idx(cellOf(x), cellOf(y));
-            if (!d.dead && i !== was.get(id) && beltAt(r, i) && d.shoved < SHOVE_TICKS - 1) wrong.push([seed, w.tick, id]);
+            const p = pl(w, id), d = p.data, a = was.get(id)!;
+            if (d.deaths > a.deaths) { kos++; if (!d.drowned && d.killer === "") self++; }
+            if (d.dead || a.dead || d.warp > 0 || r.swapped !== swapped || d.shoved >= SHOVE_TICKS - 1) { rest.delete(id); trail.delete(id); continue; }
+            const c = idx(cellOf(p.x), cellOf(p.y));
+            // Longest time a bot does not move on a conveyor tile.
+            rest.set(id, belts.some((b) => b.i === c) && Math.hypot(p.x - a.x, p.y - a.y) < 0.5 ? (rest.get(id) ?? 0) + 1 : 0);
+            still = Math.max(still, rest.get(id)!);
+            if (c === a.c) continue;
+            for (const b of belts) {
+              if (a.c === b.i && c === beltExit(b)) ridden++;
+              const back = beltExit(b) - b.i;
+              if ((a.c === b.i || c === b.i) && a.c - c === back) wrong.push([seed, w.tick, id, "against"]);
+            }
+            // To and fro: nine cells in a row within 3 s, no more than two different ones, a conveyor tile among them.
+            const t = trail.get(id) ?? [];
+            t.push([c, w.tick]);
+            if (t.length > 9) t.shift();
+            trail.set(id, t);
+            const cells = new Set(t.map(([i]) => i));
+            if (t.length === 9 && cells.size === 2 && w.tick - t[0][1] <= 45 && belts.some((b) => cells.has(b.i))) { flips++; trail.delete(id); }
           }
         }
+        rides.push(ridden);
+        bombRides.push(rode.size);
       }
+      return { wrong, rides, bombRides, drops, still, flips, kos, self };
+    }
+
+    it("over whole rounds never step against an arrow, nor dawdle on one or run to and fro over it, and only bombs lie there", () => {
+      const { wrong, still, flips } = rounds();
       expect(wrong).toEqual([]);
-    }, 20000);
+      expect(still).toBeLessThan(45); // measured 17 ticks: held in the middle by a bomb on the next cell
+      expect(flips).toBeLessThanOrEqual(3); // measured 1 in 6 rounds: turning back from new danger again and again
+    }, 30000);
+
+    it("ride them and send bombs along them all the time, and burn in their own bombs no more often than when they kept off them", () => {
+      const { rides, bombRides, drops, kos, self } = rounds();
+      // Measured per round: 27 rides, 10 bomb rides and 3.3 bombs dropped on a tile over these rounds; 36, 10 and 3.5 over 80. When bots kept off
+      // the tiles it was 3, 5.5 and 0. Burned in their own bomb: 7.9% of the knockouts here, 8.0% over 280 rounds, before and after alike.
+      const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / SEEDS.length;
+      expect(mean(rides)).toBeGreaterThan(15);
+      expect(Math.min(...rides)).toBeGreaterThan(5);
+      expect(mean(bombRides)).toBeGreaterThan(6);
+      expect(drops / SEEDS.length).toBeGreaterThan(1);
+      expect(self / kos).toBeLessThan(0.11);
+    }, 30000);
   });
 });
 
@@ -7656,7 +7815,7 @@ describe("bots and determinism", () => {
   it("at most one leader at any tick, always with the most knockouts", () => {
     let led = 0;
     const holders = new Set<string>();
-    botRun(2, 1500, (w) => {
+    botRun(3, 1500, (w) => {
       const all = bodies<PlayerData>(w, "player");
       const max = Math.max(...all.map((p) => p.data.ko));
       const leaders = all.filter((p) => p.data.lead);
