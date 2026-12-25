@@ -1,11 +1,11 @@
 {
-  "intent": "A neutral Hot Potato bomb keeps popping up in the middle of the arena with 5 s on its fuse. Players bat it 3 tiles away with a press while facing it, onto rivals or back at whoever sent it, and the last one to shove it owns everything its blast does.",
+  "intent": "Six arrow-marked conveyor tiles lie on the floor in new places every round. They carry any player and any bomb standing on them one tile along in half a second, so they work as fast lanes one way, as barriers the other way, and as a means to send bombs at rivals.",
   "accept": [
-    "A Hot Potato appears on the centre cell (or directly beside it while the reactor or the swap token occupies that cell) early in the round and then every 12 s, never more than 2 alive, and it blasts exactly 5 s after it appeared, shoved or not",
-    "A living player's fresh press while facing a Hot Potato on the next cell shoves it up to 3 tiles straight ahead (stopped early by walls, bricks, bombs, water and players), and that press neither drops nor triggers their own bomb nor uses up their shoulder-shove cooldown",
-    "It blasts like a normal bomb (same reach, breaks bricks, sets off other bombs), and its knockouts and those of the chain it starts are credited to the last player who shoved it, to nobody if nobody did",
-    "On the board it is unmistakably different from player bombs and the reactor, shows how little time is left without text, visibly slides when shoved, and carries the colour of its last shover",
-    "Bots shove it too, so in the after clip a Hot Potato is seen appearing and exploding, and being shoved when a bot is next to it"
+    "Every round starts with exactly 6 conveyor tiles, on other cells and with other arrows from round to round (rule test), each with open floor in front of it",
+    "A player standing on a conveyor without input is carried onto the next tile in the arrow direction in 0.5 s; walking along it is faster, walking against it at normal speed gets nowhere, and stepping off sideways works (rule tests)",
+    "A bomb on a conveyor (normal, Heavy or hot potato) slides smoothly onto the next tile in 0.5 s, keeps its fuse and blasts where it then lies; walls, bricks and other bombs stop it (rule tests)",
+    "In the after clip the conveyors read at a glance as 32 px floor tiles with arrows moving the way they carry, clearly different from warp tiles and craters, without any added text",
+    "Bots ride conveyors and bomb around them without getting stuck or walking against them"
   ],
   "rounds": [
     {
@@ -15,36 +15,38 @@
       "visible": true,
       "criteria": [
         {
-          "text": "A Hot Potato appears on the centre cell (or directly beside it while the reactor or the swap token occupies that cell) early in the round and then every 12 s, never more than 2 alive, and it blasts exactly 5 s after it appeared, shoved or not",
+          "text": "Every round starts with exactly 6 conveyor tiles, on other cells and with other arrows from round to round (rule test), each with open floor in front of it",
           "met": true,
-          "evidence": "after/video 4.0 s (shot-1): first potato pops up directly above the reactor; a second appears on the centre side of the arena at about 16 s, 12 s later. Exact 5 s fuse (shoved or not), max 2 alive and the fallback cells are proven by the passing rules.test.ts 'hot potato > appears' and 'one that app"
+          "evidence": "rules.test.ts 'every round has 6 with room before and behind' and 'other cells and arrows every round and for every seed' (80 distinct layouts), both pass; all after shots show 6 tiles with an open cell ahead"
         },
         {
-          "text": "A living player's fresh press while facing a Hot Potato on the next cell shoves it up to 3 tiles straight ahead (stopped early by walls, bricks, bombs, water and players), and that press neither drops nor triggers their own bomb nor uses up their shoulder-shove cooldown",
+          "text": "A player standing on a conveyor without input is carried onto the next tile in the arrow direction in 0.5 s; walking along it is faster, walking against it at normal speed gets nowhere, and stepping off sideways works (rule tests)",
           "met": true,
-          "evidence": "after/video about 16.2 s, 17.3 s and 17.5 s: three shoves in straight lines. rules.ts potatoShoves/potatoReach; passing tests 'a press moves it 3 cells straight ahead', 'stops before a wall, pillar, ...', 'that press drops nothing, triggers nothing and charges nothing', 'neither needs the shoulder's"
+          "evidence": "rules.test.ts 'carry a player from middle to middle in 8 ticks' (0.53 s, the first whole tick after 0.5 s), 'add to walking along the arrow; against it nobody gets ahead' (only a speed-boosted player does, slowly), 'leave whoever walks across to an open cell alone'; all pass. After clip at about 11."
         },
         {
-          "text": "It blasts like a normal bomb (same reach, breaks bricks, sets off other bombs), and its knockouts and those of the chain it starts are credited to the last player who shoved it, to nobody if nobody did",
+          "text": "A bomb on a conveyor (normal, Heavy or hot potato) slides smoothly onto the next tile in 0.5 s, keeps its fuse and blasts where it then lies; walls, bricks and other bombs stop it (rule tests)",
           "met": true,
-          "evidence": "after/video about 6.4 s: the first potato burns a normal cross as part of a chain with the reactor and a bomb. Credit is proven by the passing rules.test.ts 'hot potato > credit' tests (last shover, nobody if unshoved, everything a shoved one sets off)."
+          "evidence": "rules.test.ts 'carry bombs' group: 8 ticks with an equal step each tick, normal/Heavy/potato keep fuse, range and owner and blast from the new cell, 'wait at the middle of the tile while the next cell takes no bomb'; assets.test.ts 'draws a riding bomb of any type where it is'; all pass. Not seen in"
         },
         {
-          "text": "On the board it is unmistakably different from player bombs and the reactor, shows how little time is left without text, visibly slides when shoved, and carries the colour of its last shover",
+          "text": "In the after clip the conveyors read at a glance as 32 px floor tiles with arrows moving the way they carry, clearly different from warp tiles and craters, without any added text",
           "met": true,
-          "evidence": "after/shot-3: orange steaming potato, unlike the black/red bombs and green reactor, with a shrinking fuse ring and no text; video 15.7-18 s: ring turns from cream to bot5's pink, then bot6's hotter pink, it rolls with a puff trail and reddens until 19.8 s."
+          "evidence": "after/shot-1, shot-2, shot-3: yellow chevrons on dark steel with grey rails, unlike the purple warp swirls; no crater in the clip, those are drawn as holes without arrows. Consecutive video frames of the tile below the reactor show the chevrons moving up, the way it points. No text added"
         },
         {
-          "text": "Bots shove it too, so in the after clip a Hot Potato is seen appearing and exploding, and being shoved when a bot is next to it",
+          "text": "Bots ride conveyors and bomb around them without getting stuck or walking against them",
           "met": true,
-          "evidence": "after/video: appears at 4 s and about 16 s, explodes at about 6.4 s (in a chain), shoved by bot5 and batted on by bot6 at about 17.5 s. The shoved potato's own explosion falls just after the 20 s clip ends."
+          "evidence": "rules.test.ts whole-round bot test over 6 seeds: no step against an arrow, longest standstill on a tile 17 ticks (limit 45), at most 3 to-and-fro runs, over 15 player rides and 6 bomb rides per round on average; passes. After clip: bots walk around and over the tiles, none sticks on one"
         }
       ],
       "findings": [
-        "older: player names stack or float away from their player when several stand close (bot6/bot4 in shot-1, bot7/bot1 late in the clip), and the seconds text sits on the ammo bar; both in assets.ts, equally present in the before shots"
+        "minor: the after clip shows only one short player ride (about 11.6 s) and no bomb ride, so viewers see the arrows but hardly the bomb-sending; no code change required",
+        "older: names and '3s' style countdowns stack over neighbouring players when bots stand close (after/shot-3 'bot6'/'bot5' and '3s' on bot4's bar, before/shot-3 'bot9'/'bot3'/'bot1' and '2s'); drawn from assets.ts",
+        "older: 'SPILL!' and 'REVENGE!' popups lie over the field (before/shot-2, after/shot-1, after/shot-2), drawn from assets.ts"
       ],
-      "packagesTree": "6c8949c48271a508d8b756c18bf0065af578482b+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
-      "at": "2026-12-25T13:34:47.252Z"
+      "packagesTree": "e3df71914a09393588289985f5b5a80011e48706+40f3b89c84e5d6f8e55bf46689baae12ca6c0180",
+      "at": "2026-12-25T15:56:38.985Z"
     }
   ]
 }

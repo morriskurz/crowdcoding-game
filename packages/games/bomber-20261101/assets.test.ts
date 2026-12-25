@@ -4976,3 +4976,196 @@ describe("hot potato", () => {
     expect(heard("s", 8630).pop).toBeLessThanOrEqual(0.5);
   });
 });
+
+describe("conveyor tiles", () => {
+  const C = config.cell, COLS = config.cols, SIDE = config.conveyorTilePx, HZ = config.tickHz;
+  const mid = (i: number) => ({ x: (i % COLS) * C + C / 2, y: Math.floor(i / COLS) * C + C / 2 });
+  const RIGHT = { i: 5 * COLS + 5, dx: 1, dy: 0 }, DOWN = { i: 3 * COLS + 9, dx: 0, dy: 1 }, LEFT = { i: 9 * COLS + 9, dx: -1, dy: 0 }, UP = { i: 9 * COLS + 5, dx: 0, dy: -1 };
+  const ALL = [RIGHT, DOWN, LEFT, UP];
+  let now = 105000;
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+    now += 100;
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  /** Records pictures cut from a larger one (`from`: where the cut starts), other pictures, every disc and washes, with place, turn and opacity. */
+  function recCtx() {
+    const cuts: { x: number; y: number; w: number; h: number; turn: number; from: number }[] = [];
+    const images: { x: number; y: number; w: number; turn: number }[] = [], discs: { x: number; y: number; r: number }[] = [], washes: { x: number; y: number; w: number; style: string }[] = [];
+    let m = { x: 0, y: 0, turn: 0 };
+    const stack: (typeof m)[] = [];
+    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "save") return () => { stack.push(m); };
+        if (prop === "restore") return () => { m = stack.pop() ?? m; };
+        if (prop === "translate") return (x: number, y: number) => { m = { ...m, x: m.x + x, y: m.y + y }; };
+        if (prop === "rotate") return (a: number) => { m = { ...m, turn: m.turn + a }; };
+        if (prop === "drawImage") return (_i: unknown, ...a: number[]) => {
+          if (a.length === 8) cuts.push({ x: m.x, y: m.y, w: a[6], h: a[7], turn: m.turn, from: a[0] });
+          else images.push({ x: m.x, y: m.y, w: a[2], turn: m.turn });
+        };
+        if (prop === "arc") return (x: number, y: number, r: number) => { discs.push({ x: m.x + x, y: m.y + y, r }); };
+        if (prop === "fillRect") return (x: number, y: number, w: number) => { washes.push({ x: m.x + x, y: m.y + y, w, style: String(t.fillStyle) }); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop() {} });
+        return prop in t ? t[prop as string] : () => undefined;
+      },
+    });
+    return { ctx, cuts, images, discs, washes };
+  }
+  const round = (belts: unknown, more: Record<string, unknown> = {}): Entity => {
+    const e = roundEnt();
+    Object.assign(e.data as object, { ticksLeft: 2000, ...(belts === undefined ? {} : { belts }), ...more });
+    return e;
+  };
+  const floor = (time: number) => {
+    const c = recCtx();
+    drawBackground(c.ctx, mockFx(time));
+    return c;
+  };
+  const draw = (e: Entity, time: number, me = "") => {
+    const c = recCtx(), fx = Object.assign(mockFx(time), { me });
+    drawEntity(c.ctx, e, fx);
+    return { ...c, fx };
+  };
+  const bomb = (type: string, x: number, y: number, d: Record<string, unknown> = {}) =>
+    ent("b", "bomb", { type, owner: "a", rootOwner: "a", fuse: 40, fuseMax: 45, cx: Math.floor(x / C), cy: Math.floor(y / C), ...d }, x, y);
+
+  it("draws one tile per belt, in the middle of its cell, 32 px wide and turned the way it carries", () => {
+    expect(SIDE).toBe(32);
+    onSnapshot(null, { round: round(ALL) }, mockFx(now));
+    const { cuts, images } = floor(now);
+    const turns = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+    expect(cuts.map(({ x, y, w, h, turn }) => ({ x, y, w, h, turn }))).toEqual(ALL.map((b, k) => ({ ...mid(b.i), w: SIDE, h: SIDE, turn: turns[k] })));
+    expect(images.filter((q) => q.w === SIDE).map(({ x, y, turn }) => ({ x, y, turn }))).toEqual(ALL.map((b, k) => ({ ...mid(b.i), turn: turns[k] }))); // the frame
+  });
+
+  it("draws nothing on the floor of a round without them", () => {
+    for (const belts of [[], undefined, null]) {
+      onSnapshot(null, { round: round(belts) }, mockFx(now));
+      expect(floor(now).cuts).toEqual([]);
+    }
+    onSnapshot(null, { round: round(ALL.slice(0, 1)) }, mockFx(now + 1)); // the others sank with their ring
+    expect(floor(now + 1).cuts).toHaveLength(1);
+  });
+
+  it("scrolls the arrow way without a jump, slowly enough for 30 frames a second", () => {
+    onSnapshot(null, { round: round([RIGHT]) }, mockFx(now));
+    const pitch = SIDE / 2, froms = Array.from({ length: 61 }, (_, k) => floor(now + k / 60).cuts[0].from / 2); // the sprites are twice as large
+    let wraps = 0, gone = 0;
+    for (let k = 1; k < froms.length; k++) {
+      let on = froms[k - 1] - froms[k]; // the cut moves back: what it shows moves ahead
+      if (on < 0) { on += pitch; wraps++; }
+      expect(on).toBeGreaterThan(0.4);
+      expect(on).toBeLessThan(pitch / 4); // twice that a frame, at 30, is still clearly ahead
+      gone += on;
+    }
+    for (const f of froms) { expect(f).toBeGreaterThanOrEqual(0); expect(f).toBeLessThanOrEqual(pitch); } // inside the strip, which is one pitch longer
+    expect(wraps).toBeGreaterThanOrEqual(2);
+    expect(gone).toBeGreaterThan(C); // in a second
+    expect(gone).toBeLessThanOrEqual((C * HZ) / config.conveyorTileTicks + 1e-6); // never faster than it carries
+  });
+
+  it("belongs to the floor: players and bombs draw none of it, so it lies under them", () => {
+    onSnapshot(null, { round: round(ALL) }, mockFx(now));
+    expect(floor(now).cuts).toHaveLength(4);
+    const { x, y } = mid(RIGHT.i);
+    for (const e of [ent("a", "player", { bombs: 1 }, x, y), bomb("normal", x, y), bomb(HEAVY_BOMB, x, y)]) expect(draw(e, now).cuts).toEqual([]);
+  });
+
+  it("shows the warning of its ring: cracks at first, then the glow, too", () => {
+    const edge = { i: COLS + 5, dx: 1, dy: 0 }, warm = "#ff5a1f";
+    const seen = (sinkIn: number, time: number) => {
+      onSnapshot(null, { round: round([edge, RIGHT], { sunk: 0, sinkIn }) }, mockFx(time));
+      const c = floor(time), at = mid(edge.i), core = mid(RIGHT.i);
+      const on = (p: { x: number; y: number }) => c.images.filter((q) => q.x === p.x && q.y === p.y && q.w === C).length;
+      return { cracks: on(at), core: on(core), glow: c.washes.filter((q) => q.style === warm && q.w === SIDE).length };
+    };
+    expect(seen(400, now)).toEqual({ cracks: 1, core: 0, glow: 0 });
+    expect(seen(10, now + 1)).toEqual({ cracks: 1, core: 0, glow: 1 });
+  });
+
+  it("draws a riding bomb of any type where it is, across the border of its cell, with all that belongs to it", () => {
+    const { x, y } = mid(RIGHT.i);
+    onSnapshot(null, { round: round(ALL) }, mockFx(now));
+    for (const type of ["normal", HEAVY_BOMB, REVENGE_BOMB, POTATO_BOMB]) {
+      now += 10;
+      const shape = (off: number, k: number) => draw(bomb(type, x + off, y, type === POTATO_BOMB ? { owner: "", rootOwner: "" } : {}), now + (k + 1) * 1e-6).discs.map((d) => ({ x: d.x - off, y: d.y }));
+      const still = shape(0, 0);
+      expect(still.length).toBeGreaterThan(0);
+      for (const [k, off] of [5, 15, 21, 30, 40].entries()) shape(off, k + 1).forEach((d, j) => {
+        expect(Math.abs(d.x - still[j].x)).toBeLessThan(1); // the spark flickers
+        expect(Math.abs(d.y - still[j].y)).toBeLessThan(1);
+      });
+    }
+  });
+
+  it("does not take a ride for a shove, a drop or a warp", () => {
+    const { x, y } = mid(RIGHT.i), step = C / config.conveyorTileTicks;
+    const player = (px: number) => ent("a", "player", { bombs: 0, fx: 1, fy: 0, warp: 0, warpCd: 0, shoved: 0, shoveCd: 0 }, px, y);
+    for (const type of ["normal", HEAVY_BOMB, POTATO_BOMB]) {
+      now += 10;
+      let prev: Ents | null = null;
+      for (let k = 0; k <= 8; k++) {
+        const time = now + k / HZ, px = Math.min(x + C, x + k * step);
+        const next: Ents = { round: round(ALL), a: player(px), b: bomb(type, px, y, { fuse: 40 - k, shoves: 0 }) };
+        const fx = Object.assign(mockFx(time), { me: "a" });
+        onSnapshot(prev, next, fx);
+        if (prev) expect([fx.sfx.play.mock.calls, fx.particles.emit.mock.calls]).toEqual([[], []]);
+        for (const id of ["a", "b"]) {
+          const c = draw(next[id], time, "a");
+          expect(c.fx.particles.emit).not.toHaveBeenCalled();
+          expect(c.discs.some((d) => Math.abs(d.x - px) < 1e-6)).toBe(true); // no lunge, slide or roll
+        }
+        prev = next;
+      }
+    }
+  });
+
+  it("lets a hot potato shoved onto a tile roll there and then ride on, without a jump", () => {
+    const { x, y } = mid(RIGHT.i), from = x - 3 * C, step = C / config.conveyorTileTicks;
+    const at = (time: number, px: number, d: Record<string, unknown>) => draw(bomb(POTATO_BOMB, px, y, { owner: "", cx: Math.floor(x / C), ...d }), time).discs.find((c) => c.r === 18.8)!.x; // its fuse ring, not a puff
+    onSnapshot(null, { round: round(ALL) }, mockFx(now));
+    let was = at(now, from, { shoves: 0, fuse: 40, cx: Math.floor(from / C) });
+    for (let f = 1; f <= 40; f++) {
+      const tick = Math.floor(f / 4), part = (f % 4) / 4; // 60 frames a second, 15 snapshots
+      const px = tick === 0 ? from + (x - from) * part : Math.min(x + C, x + (tick - 1 + part) * step);
+      const seen = at(now + f / 60, px, { shoves: 1, fuse: 39 - tick, cx: Math.floor((px < x ? x : px) / C) });
+      expect(seen).toBeGreaterThanOrEqual(was - 1e-6);
+      expect(seen - was).toBeLessThan(20);
+      was = seen;
+    }
+    expect(was).toBeCloseTo(x + C);
+  });
+
+  it("sends the shover of a riding hot potato straight at it, not aside", () => {
+    const { x, y } = mid(DOWN.i);
+    const s = ent("s", "player", { bombs: 1, fx: 1, fy: 0 }, x - C, y);
+    const before = { round: round(ALL), s, b: bomb(POTATO_BOMB, x, y + 12, { owner: "", shoves: 0 }) };
+    const after = { round: round(ALL), s, b: bomb(POTATO_BOMB, x + 3 * C, y, { owner: "", rootOwner: "s", shoves: 1 }) };
+    onSnapshot(null, before, mockFx(now));
+    onSnapshot(before, after, Object.assign(mockFx(now + 0.1), { me: "s" }));
+    const [rest, out] = [0.1, 0.23].map((t) => draw(s, now + t, "s").discs[0]);
+    expect(out.x - rest.x).toBeGreaterThan(5);
+    expect(out.y).toBeCloseTo(rest.y);
+  });
+
+  it("flashes the full bar of an owner whose bomb crossed to the next cell in the tick it went off", () => {
+    const { x, y } = mid(RIGHT.i);
+    const lit = (blastAt: number, t: number) => {
+      const a = ent("a", "player", { bombs: 0, extraIn: 0, saved: 0 }, 100, 100), b = bomb("normal", x + 18, y);
+      const full = { ...a, data: { bombs: 1, extraIn: 0, saved: 0 } } as unknown as Entity;
+      const blast = ent("x", "blast", { owner: "a", cx: blastAt % COLS, cy: Math.floor(blastAt / COLS), up: 0, down: 0, left: 0, right: 0, ticksLeft: 5 }, mid(blastAt).x, mid(blastAt).y);
+      const next = { round: round(ALL), a: full, x: blast };
+      onSnapshot({ round: round(ALL), a, b }, next, mockFx(t));
+      const c = recCtx(), fills: string[] = [];
+      drawEntity(c.ctx, full, mockFx(t + 0.01));
+      drawOverlay(new Proxy(c.ctx, { set(o, k, v) { if (k === "fillStyle") fills.push(String(v)); o[k] = v; return true; } }), mockFx(t + 0.01));
+      return fills.filter((f) => f === "#ffffff").length;
+    };
+    const elsewhere = lit(UP.i, now);
+    expect(lit(RIGHT.i, now + 10)).toBeGreaterThan(elsewhere);
+    expect(lit(RIGHT.i + 1, now + 20)).toBeGreaterThan(elsewhere);
+  });
+});

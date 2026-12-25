@@ -1,9 +1,9 @@
 {
-  "id": "78",
-  "spec": "Every 12s a neutral Hot Potato bomb spawns at arena center, max 2 alive at once; it lasts 5s, can be shoved 3 tiles, and explodes like a normal bomb; the last player to shove it gets any chain credit.",
+  "id": "80",
+  "spec": "Add 32px conveyor tiles: any player or bomb on them slides 1 tile per 0.5s in the arrow direction; 6 tiles spawn per round, shuffled.",
   "slug": "bomber-20261101",
   "game": "bomber-20261101",
-  "branch": "f/78-bomber-20261101",
+  "branch": "f/80-bomber-20261101",
   "status": "ready",
-  "updatedAt": "2026-12-25T13:36:14.556Z"
+  "updatedAt": "2026-12-25T15:58:33.845Z"
 }

@@ -1,81 +1,105 @@
 [
   {
     "id": "t1",
-    "title": "config: Hot Potato timing, fuse, cap and shove distance",
+    "title": "config: conveyor tiles (6 per round, 32 px, 0.5 s per tile)",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 2.4,
+    "actualMin": 5.8,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
+        "ok": false,
+        "minutes": 2.7
+      },
+      {
+        "tier": "opus",
+        "ok": false,
+        "minutes": 1.5
+      },
+      {
+        "tier": "opus",
         "ok": true,
-        "minutes": 2.4
+        "minutes": 1.6
       }
     ]
   },
   {
     "id": "t2",
-    "title": "rules: Hot Potato spawns, gets shoved 3 tiles, blasts for its last shover + tests",
+    "title": "rules: 6 shuffled conveyor tiles per round carry players + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 11.4,
+    "actualMin": 16.2,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 11.4
+        "minutes": 16.2
       }
     ]
   },
   {
     "id": "t3",
-    "title": "rules: bots go for the Hot Potato and shove it at rivals + tests",
+    "title": "rules: conveyors carry every bomb + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/rules.ts",
       "packages/games/bomber-20261101/rules.test.ts"
     ],
     "estMin": 15,
-    "actualMin": 46.7,
+    "actualMin": 12.1,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
-        "ok": false,
-        "minutes": 45.2
-      },
-      {
-        "tier": "opus",
         "ok": true,
-        "minutes": 1.5
+        "minutes": 12.1
       }
     ]
   },
   {
     "id": "t4",
-    "title": "assets: Hot Potato look, burning-down ring, shover colour, slide and sounds + tests",
+    "title": "rules: bots ride conveyors and send bombs along them + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 20,
+    "actualMin": 27.4,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 27.4
+      }
+    ]
+  },
+  {
+    "id": "t5",
+    "title": "assets: draw conveyor tiles with moving arrows, bombs slide on them",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 20,
-    "actualMin": 9.6,
+    "actualMin": 10.2,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 9.6
+        "minutes": 10.2
       }
     ]
   }
