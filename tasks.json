@@ -54,5 +54,16 @@
         "minutes": 3.8
       }
     ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: marker in a true dark gray with a light edge that keeps it readable",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/assets.ts",
+      "packages/games/bomber-20261101/assets.test.ts"
+    ],
+    "estMin": 6,
+    "done": false
   }
 ]
