@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, ease, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { blastCovers, CRATER, HEAVY_BOMB, PILLAR, POTATO_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, type BlastData, type RoundData } from "./rules.js";
+import { blastCovers, CRATER, HEAVY_BOMB, PILLAR, POTATO_BOMB, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, SWAP_PICKUP, swapPartner, TRIGGER_COST_TICKS, warnedRing, WATER, type BlastData, type PillarKnock, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -151,6 +151,21 @@ const SEAL_POP_SECS = 0.15; // the finished pillar swells up and back this fast
 const SEAL_SHAKE_TICKS = 22; // it trembles for its last 1.5 s
 const SEAL_HOP_SECS = 0.3; // who stood in it hops onto the tile beside it
 const SEAL_HOP = 9; // px, how high
+const PILLAR_CHIP = "#8b90e8"; // debris of a pillar: its top face
+const CRACK_HOT = "#ff9a2e"; // the glowing edge of a cracked pillar's cracks
+const CRACK_DARK = "#14060a";
+const CRACK_ARTS = 2;
+const CRACK_BURSTS = 8; // this many pillars that crack at once throw chips
+const KNOCK_WAIT = 0.1; // s after its snapshot a knocked pillar takes off: blasts and players are drawn 2 ticks late
+const KNOCK_SECS = 0.18, KNOCK_CELL_SECS = 0.08; // it slides this long, and this much longer for every cell
+const KNOCK_LIFT = 0.16; // it is drawn this much larger halfway
+const KNOCK_TRAIL_SECS = 0.25; // its dust streak fades this long after the stop
+const KNOCK_SINK_SECS = 0.5; // in the sea it goes under this long
+const KNOCK_PUFF_STEP = C / 3; // px between the puffs behind it
+const KNOCK_FULL_CHIPS = 4; // more slides than this at once share the particles of so many
+const CRUSH_SECS = 0.95; // a crushed player's flat body shows this long ...
+const CRUSH_GHOST_SECS = 0.6; // ... and fades from here on, when the ghost comes out
+const CRUSH_IN_SECS = 0.09; // the body goes flat this fast
 const FALL_SECS = 0.5; // a player falls into a crater this long
 const FALL_SLACK = 8; // px beside a crater that still count as in it: a walking player is drawn a little behind
 const SHIELD_COLOR = "#7dffc4"; // shield: mint, for the pickup's accent, the carrier's bubble and its shards
@@ -265,6 +280,9 @@ let chevronMark: Entity | null = null; // the local player as drawn this frame, 
 let shoveReadyAt = -Infinity; // when (fx.time) the local player's wait for the next shove was over
 const sealHops = new Map<string, number>(); // who was put beside the crater they stood in, and when (fx.time) the hop was first drawn (-1: not yet)
 const pillarPops = new Map<number, number>(); // when (fx.time) each sealed crater became a pillar, by cell
+interface Knock { from: number; to: number; dx: number; dy: number; n: number; sea: boolean; t0: number; secs: number; lane: Array<{ i: number; t: string; at: number; hit: boolean }>; puffed: number; started: boolean; landed: boolean }
+const knocks: Knock[] = []; // pillars on their way, the oldest first; t0 = take-off (fx.time), lane = the land they cross: what stood there, and when (s after t0) they reach it
+const crushes = new Map<string, Point & { r: number; at: number; to: number; land: number; hit: boolean }>(); // by the id of the crushed player: their spot, when the pillar hits them, and when it stops on cell `to` (-1 = in the sea)
 const splashStart = new Map<string, { t: number; x: number; y: number }>(); // when (fx.time) and where each drowned player hit the water
 interface Shatter { x: number; y: number; r: number; seq: number; t0: number; shown: boolean }
 const shatters = new Map<string, Shatter>(); // broken bubbles by player id. Starts when the player is first drawn without it: entities lag behind the snapshots
@@ -358,6 +376,47 @@ function crackLines(seed: number): Array<Array<[number, number]>> {
   });
 }
 
+/** A pillar's stone, without the floor around it. */
+function drawPillarBlock(g: CanvasRenderingContext2D): void {
+  block(g, "#2c2f6b", "#8b90e8", "#6a70cc", 8);
+  // Inset plate and a light top edge.
+  roundRect(g, 8, 7, C - 16, C - 16 - LIFT, 5);
+  g.fillStyle = "rgba(24,22,80,0.28)";
+  g.fill();
+  g.fillStyle = "rgba(255,255,255,0.4)";
+  roundRect(g, 7, 2.5, C - 14, 2, 1);
+  g.fill();
+}
+
+/** What a blast leaves on a pillar, laid over its picture: wide cracks with a hot edge across all of it, and a corner broken off. */
+function drawPillarCracks(g: CanvasRenderingContext2D, flip: boolean): void {
+  if (flip) { g.translate(C, 0); g.scale(-1, 1); }
+  roundRect(g, 1, 1, C - 2, C - 2, 6);
+  g.clip();
+  g.lineCap = "round";
+  g.lineJoin = "miter";
+  const lines = [
+    [[7, 0], [15, 9], [11, 16], [23, 21], [18, 29], [28, 40]], // from edge to edge
+    [[23, 21], [31, 16], [40, 19]],
+    [[11, 16], [5, 22], [0, 21]],
+  ];
+  const corner = [[25, 0], [28, 6], [34, 7], [35, 13], [40, 14], [40, 0]];
+  const trace = (list: number[][]) => list.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+  for (const [color, width] of [[CRACK_HOT, 6.6], [CRACK_DARK, 3.2]] as const) {
+    g.beginPath();
+    for (const line of lines) trace(line);
+    trace(corner);
+    g.strokeStyle = color;
+    g.lineWidth = width;
+    g.stroke();
+  }
+  g.beginPath();
+  trace(corner);
+  g.closePath();
+  g.fillStyle = CRACK_DARK;
+  g.fill();
+}
+
 /** The mark of a crater: a flat gray tile with bold cracks, and the finished rim around it once it is sealed. */
 function drawCraterMark(g: CanvasRenderingContext2D, seed: number, sealed: boolean): void {
   const m = C / 2, side = config.craterMarkPx, k = side / C;
@@ -408,7 +467,7 @@ function drawSealRim(ctx: CanvasRenderingContext2D, x: number, y: number, share:
   ctx.restore();
 }
 
-let art: { floor: Sprite[]; wall: Sprite; pillar: Sprite; brick: Sprite; craters: Sprite[]; sealed: Sprite[] } | null = null;
+let art: { floor: Sprite[]; wall: Sprite; pillar: Sprite; brick: Sprite; craters: Sprite[]; sealed: Sprite[]; slab: Sprite; cracks: Sprite[] } | null = null;
 function tileArt(): NonNullable<typeof art> {
   if (art) return art;
   const floor = ["#222b52", "#1e2649"].map((c) => sprite((g) => {
@@ -426,14 +485,7 @@ function tileArt(): NonNullable<typeof art> {
   const pillar = sprite((g) => {
     g.fillStyle = "#161c38";
     g.fillRect(0, 0, C, C);
-    block(g, "#2c2f6b", "#8b90e8", "#6a70cc", 8);
-    // Inset plate and a light top edge.
-    roundRect(g, 8, 7, C - 16, C - 16 - LIFT, 5);
-    g.fillStyle = "rgba(24,22,80,0.28)";
-    g.fill();
-    g.fillStyle = "rgba(255,255,255,0.4)";
-    roundRect(g, 7, 2.5, C - 14, 2, 1);
-    g.fill();
+    drawPillarBlock(g);
   });
   const brick = sprite((g) => {
     g.fillStyle = "#161c38";
@@ -452,7 +504,9 @@ function tileArt(): NonNullable<typeof art> {
     g.fill();
   });
   const [craters, sealed] = [false, true].map((on) => Array.from({ length: CRATER_ARTS }, (_, k) => sprite((g) => drawCraterMark(g, k + 0.5, on))));
-  art = { floor, wall, pillar, brick, craters, sealed };
+  const slab = sprite(drawPillarBlock);
+  const cracks = Array.from({ length: CRACK_ARTS }, (_, k) => sprite((g) => drawPillarCracks(g, k === 1)));
+  art = { floor, wall, pillar, brick, craters, sealed, slab, cracks };
   return art;
 }
 
@@ -985,11 +1039,220 @@ export function sealing(time: number): Map<number, number> {
   return cells;
 }
 
+// --- knocked pillars -------------------------------------------------------------------------------------
+
+const crackArt = (i: number): Sprite => tileArt().cracks[((i % COLS + Math.floor(i / COLS)) >> 1) % CRACK_ARTS]; // pillars stand on even cells
+const crackedCells = (rd: Record<string, unknown>): readonly number[] => (Array.isArray(rd.cracked) ? rd.cracked as number[] : []);
+const knocksOf = (rd: Record<string, unknown>): readonly PillarKnock[] => (Array.isArray(rd.knocks) ? rd.knocks as PillarKnock[] : []);
+
+/** How far a sliding pillar is on its way (0..1) `age` s after take-off, and the reverse. */
+const knockShare = (k: Knock, age: number): number => 1 - (1 - clamp(age / k.secs, 0, 1)) ** 2;
+const knockTime = (n: number, secs: number, px: number): number => secs * (1 - Math.sqrt(1 - clamp(px / (n * C), 0, 1)));
+const knockPlace = (k: Knock, share: number): Point => ({ x: centre(k.from % COLS) + k.dx * k.n * C * share, y: centre(Math.floor(k.from / COLS)) + k.dy * k.n * C * share });
+
+/** Notes the pillars knocked away between two snapshots of a round: each slides once. Returns the cells whose change it shows by itself. */
+function startKnocks(pr: Record<string, unknown>, nr: Record<string, unknown>, before: string, after: string, next: Readonly<Ents>, fx: Fx): Set<number> {
+  const cells = new Set<number>(), was = knocksOf(pr);
+  let loud = 0;
+  for (const q of knocksOf(nr)) {
+    if (was.some((o) => o.from === q.from && o.to === q.to && o.left >= q.left)) continue;
+    const ax = (q.to % COLS) - (q.from % COLS), ay = Math.floor(q.to / COLS) - Math.floor(q.from / COLS);
+    const n = Math.abs(ax) + Math.abs(ay), dx = Math.sign(ax), dy = Math.sign(ay);
+    if (!n || (ax && ay)) continue;
+    const secs = KNOCK_SECS + KNOCK_CELL_SECS * n, sea = after[q.to] === WATER, t0 = fx.time + KNOCK_WAIT;
+    const lane: Knock["lane"] = [];
+    cells.add(q.from);
+    for (let k = 1; k <= n - (sea ? 1 : 0); k++) {
+      const i = q.from + (dx + dy * COLS) * k;
+      cells.add(i);
+      lane.push({ i, t: before[i], at: knockTime(n, secs, (k - 0.75) * C), hit: false });
+    }
+    knocks.push({ from: q.from, to: q.to, dx, dy, n, sea, t0, secs, lane, puffed: 0, started: false, landed: false });
+    const x0 = centre(q.from % COLS), y0 = centre(Math.floor(q.from / COLS));
+    for (const id of Array.isArray(q.hit) ? q.hit : []) {
+      const p = next[id];
+      if (!p) continue;
+      // On the pillar's way: after a lost snapshot their ghost has drifted already.
+      const along = clamp((p.x - x0) * dx + (p.y - y0) * dy, C / 2, n * C), side = clamp((p.x - x0) * dy + (p.y - y0) * dx, -C / 3, C / 3);
+      crushes.set(id, { x: x0 + dx * along + dy * side, y: y0 + dy * along + dx * side, r: p.r, at: t0 + knockTime(n, secs, along - C / 2), to: sea ? -1 : q.to, land: t0 + secs, hit: false });
+    }
+    loud = Math.max(loud, nearMe(next, x0, y0, fx));
+  }
+  if (loud > 0) fx.sfx.play("whoosh", { volume: loud, pitch: 0.4 }); // stone scraping over stone
+  return cells;
+}
+
+/** Stone chips and a dull crack where a pillar got its cracks. */
+function crackPillars(pr: Record<string, unknown>, nr: Record<string, unknown>, next: Readonly<Ents>, fx: Fx): void {
+  const was = new Set(crackedCells(pr));
+  let loud = 0, n = 0;
+  for (const i of crackedCells(nr)) {
+    if (was.has(i)) continue;
+    was.add(i);
+    const x = centre(i % COLS), y = centre(Math.floor(i / COLS));
+    loud = Math.max(loud, nearMe(next, x, y, fx));
+    if (n++ < CRACK_BURSTS) fx.particles.emit({ x, y, count: 10, color: PILLAR_CHIP, speed: 150, life: 0.5, size: 3.5, drag: 3, gravity: 220, additive: false });
+  }
+  if (loud > 0) fx.sfx.play("hit", { volume: 0.8 * loud, pitch: 0.65 });
+}
+
+/** Everything the sliding pillars set off on their way, each thing once: chips, dust, the thud, and what is left of whoever stood there. */
+function runKnocks(fx: Fx): void {
+  const share = Math.min(1, KNOCK_FULL_CHIPS / Math.max(1, knocks.length));
+  const chips = (x: number, y: number, count: number, color: string, speed: number, k?: Knock) => fx.particles.emit({
+    x, y, count: Math.max(1, Math.round(count * share)), color, speed, vx: (k?.dx ?? 0) * 90, vy: (k?.dy ?? 0) * 90, life: 0.6, size: 4, drag: 3, gravity: 200, additive: false,
+  });
+  for (let j = knocks.length - 1; j >= 0; j--) {
+    const k = knocks[j], age = fx.time - k.t0;
+    if (age < -KNOCK_WAIT - 0.01 || age >= k.secs + KNOCK_SINK_SECS + 1) { knocks.splice(j, 1); continue; } // the latter: no frame was drawn meanwhile
+    if (age < 0) continue;
+    if (!k.started) {
+      k.started = true;
+      const { x, y } = knockPlace(k, 0);
+      chips(x, y, 10, PILLAR_CHIP, 170);
+      chips(x, y, 8, CRATER_STONE, 120);
+    }
+    for (const c of k.lane) {
+      if (c.hit || age < c.at) continue;
+      c.hit = true;
+      if (c.t === "." || c.t === CRATER) continue;
+      chips(centre(c.i % COLS), centre(Math.floor(c.i / COLS)), 14, c.t === "#" ? PILLAR_CHIP : c.t === PILLAR ? CRATER_STONE : CRATE_COLOR, 160, k);
+    }
+    const way = knockShare(k, age), at = knockPlace(k, way);
+    if (way * k.n * C >= k.puffed + KNOCK_PUFF_STEP) {
+      k.puffed = way * k.n * C;
+      fx.particles.emit({ x: at.x - k.dx * C * 0.45, y: at.y - k.dy * C * 0.45 + 6, count: Math.ceil(3 * share), color: SEAL_DUST, speed: 45, life: 0.5, size: 6, drag: 3, additive: false });
+    }
+    if (age >= k.secs && !k.landed) {
+      k.landed = true;
+      const vol = nearMe(latest, at.x, at.y, fx);
+      if (k.sea) {
+        fx.particles.emit({ x: at.x, y: at.y, count: Math.ceil(22 * share), color: SPLASH_EDGE, speed: 170, life: 0.6, size: 4, drag: 2, gravity: 260, additive: false });
+        fx.sfx.play("hit", { volume: 0.7 * vol, pitch: 0.3 });
+      } else {
+        chips(at.x, at.y, 10, PILLAR_CHIP, 190);
+        fx.particles.emit({ x: at.x, y: at.y + 8, count: Math.ceil(14 * share), color: SEAL_DUST, speed: 200, life: 0.45, size: 6, drag: 5, additive: false });
+        fx.sfx.play("hit", { volume: vol, pitch: 0.35 });
+        fx.sfx.play("explode", { volume: 0.35 * vol, pitch: 0.5 });
+        fx.camera.shake(1 + 4 * vol, 0.2);
+      }
+    }
+    if (age >= k.secs + (k.sea ? KNOCK_SINK_SECS : KNOCK_TRAIL_SECS)) knocks.splice(j, 1);
+  }
+  for (const [id, c] of crushes) {
+    const age = fx.time - c.at;
+    if (age >= CRUSH_SECS || age < -1) { crushes.delete(id); continue; }
+    if (age < 0 || c.hit) continue;
+    c.hit = true;
+    fx.particles.emit({ x: c.x, y: c.y, count: 30, color: playerColor(id), speed: 260, life: 0.6, size: 4.5, drag: 4, additive: false });
+  }
+}
+
+/** The tiles as drawn: what a sliding pillar has not reached yet still stands, and it is not at its place before it stops there. */
+function shownTiles(tiles: string, time: number): string {
+  if (!tiles || !knocks.some((k) => time < k.t0 + k.secs)) return tiles;
+  const out = tiles.split("");
+  for (const k of knocks) {
+    const age = time - k.t0;
+    if (age >= k.secs) continue;
+    for (const c of k.lane) {
+      if (tiles[c.i] === WATER) continue;
+      if (age < c.at) out[c.i] = c.t;
+      else if (c.i === k.to) out[c.i] = c.t === CRATER || c.t === PILLAR ? CRATER : ".";
+    }
+  }
+  return out.join("");
+}
+
+/** The cracks of the pillars inside the border; those of sealed craters: drawCraters. */
+function drawCracked(ctx: CanvasRenderingContext2D, tiles: string): void {
+  for (const i of crackedCells(dataOf(latest["round"]))) {
+    if (tiles[i] === "#") ctx.drawImage(crackArt(i) as CanvasImageSource, (i % COLS) * C, Math.floor(i / COLS) * C, C, C);
+  }
+}
+
+/** The pillars on their way, over everybody: larger in flight, over a shadow and a streak of dust. In the sea they go under. */
+function drawKnocks(ctx: CanvasRenderingContext2D, fx: Fx): void {
+  if (!knocks.length) return;
+  const origin = fx.camera.worldToScreen(0, 0);
+  ctx.save();
+  ctx.translate(origin.x, origin.y);
+  ctx.scale(fx.camera.zoom, fx.camera.zoom);
+  clipToArena(ctx);
+  const { slab } = tileArt();
+  for (const k of knocks) {
+    const age = fx.time - k.t0, way = knockShare(k, age), at = knockPlace(k, way), start = knockPlace(k, 0);
+    const back = way * k.n * C - C / 2; // px from its start to its rear
+    if (back > 0 && age < k.secs + KNOCK_TRAIL_SECS) {
+      const { dx, dy } = k, ex = start.x + dx * back, ey = start.y + dy * back;
+      ctx.globalAlpha = 0.45 * clamp(1 - (age - k.secs) / KNOCK_TRAIL_SECS, 0, 1);
+      ctx.fillStyle = SEAL_DUST;
+      ctx.beginPath();
+      ctx.moveTo(start.x + dy * 5, start.y + dx * 5);
+      ctx.lineTo(ex + dy * 16, ey + dx * 16);
+      ctx.lineTo(ex - dy * 16, ey - dx * 16);
+      ctx.lineTo(start.x - dy * 5, start.y - dx * 5);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const under = k.sea ? clamp((age - k.secs) / KNOCK_SINK_SECS, 0, 1) : 0;
+    if (age >= k.secs && !k.sea) continue; // the tiles show it now
+    if (under > 0) {
+      const size = C * (0.8 + 1.2 * under);
+      ctx.globalAlpha = 0.9 * (1 - under);
+      ctx.drawImage(foamRing() as CanvasImageSource, at.x - size / 2, at.y - size / 2, size, size);
+    }
+    const up = Math.sin(clamp(age / k.secs, 0, 1) * Math.PI), size = C * (1 + KNOCK_LIFT * up - 0.45 * under);
+    if (!under) {
+      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = "#05060d";
+      roundRect(ctx, at.x - C / 2 + 2, at.y - C / 2 + 4 + 8 * up, C, C, 9);
+      ctx.fill();
+    }
+    ctx.globalAlpha = Math.min(1, 1.6 * (1 - under));
+    for (const img of [slab, crackArt(k.from)]) ctx.drawImage(img as CanvasImageSource, at.x - size / 2, at.y - size / 2 - 5 * up + 5 * under, size, size);
+  }
+  ctx.restore();
+}
+
+/** A crushed player: they stand until the pillar is there, then the body is squashed flat and wide on the floor. */
+function drawCrushed(ctx: CanvasRenderingContext2D, e: Entity, c: Point & { r: number; at: number; to: number; land: number }, time: number): void {
+  const age = time - c.at, flat = ease.outBack(clamp(age / CRUSH_IN_SECS, 0, 1)), r = c.r * 1.12;
+  ctx.save();
+  if (c.to >= 0 && time >= c.land) { // it lies under the pillar: only what sticks out shows
+    ctx.beginPath();
+    ctx.rect(c.x - 3 * C, c.y - 3 * C, 6 * C, 6 * C);
+    ctx.rect((c.to % COLS) * C, Math.floor(c.to / COLS) * C, C, C);
+    ctx.clip("evenodd");
+  }
+  ctx.globalAlpha = clamp((CRUSH_SECS - age) / (CRUSH_SECS - CRUSH_GHOST_SECS), 0, 1);
+  ctx.translate(c.x, c.y + 6 * flat);
+  ctx.scale(1 + 0.95 * flat, 1 - 0.5 * flat);
+  ctx.fillStyle = playerColor(e.id);
+  ctx.strokeStyle = "#0b0d1a";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(side * 6.5, -1.5, 5.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#0b0d1a";
+    ctx.beginPath();
+    ctx.arc(side * 6.5, -1.5, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 /** The marks of all craters. A sealed one swells up once when its rim is whole and trembles before it opens again. */
 function drawCraters(ctx: CanvasRenderingContext2D, tiles: string, time: number): void {
   const list = dataOf(latest["round"]).pillars;
   const left = new Map((Array.isArray(list) ? list as RoundData["pillars"] : []).map((s) => [s.i, s.left] as const));
-  const { craters, sealed } = tileArt();
+  const { craters, sealed } = tileArt(), cracked = crackedCells(dataOf(latest["round"]));
   for (let i = 0; i < tiles.length; i++) {
     if (tiles[i] !== CRATER && tiles[i] !== PILLAR) continue;
     let x = centre(i % COLS), y = centre(Math.floor(i / COLS)), size = C;
@@ -1002,6 +1265,7 @@ function drawCraters(ctx: CanvasRenderingContext2D, tiles: string, time: number)
       y += Math.cos(secs * 37) * shake * 0.6;
     }
     ctx.drawImage((tiles[i] === PILLAR ? sealed : craters)[i % CRATER_ARTS] as CanvasImageSource, x - size / 2, y - size / 2, size, size);
+    if (tiles[i] === PILLAR && cracked.includes(i)) ctx.drawImage(crackArt(i) as CanvasImageSource, x - size / 2, y - size / 2, size, size);
   }
 }
 
@@ -1271,7 +1535,8 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
   drawGlow(ctx, scene.width / 2, scene.height / 2, scene.width, "#4a3fb0", 0.3, 1);
   ctx.save();
   clipToArena(ctx);
-  const tiles = tilesOf(latest["round"]);
+  runKnocks(fx);
+  const real = tilesOf(latest["round"]), tiles = shownTiles(real, fx.time);
   const sea: Array<[number, number]> = [];
   const secs = crumbleSecs(fx.time), glow = crumbleGlow(fx.time);
   if (!playing()) crumbled.clear();
@@ -1291,13 +1556,14 @@ export function drawBackground(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawShore(ctx, tiles, fx.time);
     drawBreaking(ctx, fx.time);
   }
+  drawCracked(ctx, tiles);
   drawCraters(ctx, tiles, fx.time);
   const rd = playing();
   if (rd && rd.sunk < config.sinkMaxRings && rd.sinkIn > 0) drawBreakLine(ctx, rd.sunk + 1, fx.time);
   drawWarps(ctx, fx); // over that line, which runs along the edge of some
   ctx.restore();
   drawPrints(ctx, fx.time);
-  drawReactorReach(ctx, tiles);
+  drawReactorReach(ctx, real);
   drawReactorRespawn(ctx, fx);
   drawCraterWarning(ctx, fx.time);
   drawSwapPickup(ctx, fx);
@@ -2554,6 +2820,16 @@ function drawPlayer(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx, look: { si
     return;
   }
   splashStart.delete(e.id);
+  const crush = crushes.get(e.id);
+  if (crush && (dead || fx.time >= crush.at)) {
+    const age = fx.time - crush.at;
+    drawCrushed(ctx, e, crush, fx.time);
+    if (dead && (age >= CRUSH_GHOST_SECS || Math.hypot(e.x - crush.x, e.y - crush.y) > C)) {
+      drawGhost(ctx, e, d, fx);
+      if (d.lead === true) drawLeaderRing(ctx, e, d, fx);
+    }
+    return;
+  }
   ctx.save();
   drawTrail(ctx, e, fx, Math.min(1, look.size));
   if (dead) {
@@ -4087,12 +4363,12 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   latest = next as Ents;
   slots.sync(Object.values(next).filter((e) => e.kind === "player").map((e) => e.id));
   latestAt = fx.time;
-  for (const m of [shoveDirs, slides, lunges, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds, warpSteps, warpBursts, swapLands]) for (const id of m.keys()) if (!next[id]) m.delete(id);
+  for (const m of [shoveDirs, slides, lunges, sealHops, splashStart, shatters, barJumps, barFulls, barSaves, refunds, warpSteps, warpBursts, swapLands, crushes]) for (const id of m.keys()) if (!next[id]) m.delete(id);
   for (const [id, p] of potatoes) if (fx.time < p.seen || fx.time - p.seen > POTATO_FORGET_SECS) potatoes.delete(id); // by time: they are drawn a little after they are gone here
   const sameRound = prev !== null && dataOf(prev["round"]).round === dataOf(next["round"]).round;
   for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
   if (!sameRound || dataOf(next["round"]).phase !== "play") breaking = null;
-  if (!sameRound) { slides.clear(); lunges.clear(); shoveReadyAt = -Infinity; warpSteps.clear(); warpBursts.clear(); warpShift = null; warpTransitAt = -Infinity; warpFlareAt = -1; swapFresh = false; swapArcs = null; swapLands.clear(); }
+  if (!sameRound) { knocks.length = 0; crushes.clear(); slides.clear(); lunges.clear(); shoveReadyAt = -Infinity; warpSteps.clear(); warpBursts.clear(); warpShift = null; warpTransitAt = -Infinity; warpFlareAt = -1; swapFresh = false; swapArcs = null; swapLands.clear(); }
   if (swapArcs && (!next[swapArcs.by] || !next[swapArcs.leader])) swapArcs = null;
   trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
@@ -4127,14 +4403,16 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
   // First, so that no explosion of the same moment takes the rumble's place.
   if (t0 && t1 && sameRound && pr.phase === "play" && nr.phase === "play" && num(nr.sunk, 0) > num(pr.sunk, 0)) breakRing(t0, t1, next, fx);
   if (t0 && t1 && pr.round === nr.round) {
+    const knocked = startKnocks(pr, nr, t0, t1, next, fx); // these cells change as the pillar gets there
+    crackPillars(pr, nr, next, fx);
     for (let i = 0; i < t1.length; i++) {
-      if (t0[i] === t1[i]) continue;
+      if (t0[i] === t1[i] || knocked.has(i)) continue;
       const x = centre(i % COLS), y = centre(Math.floor(i / COLS));
       if (t1[i] === PILLAR) {
         pillarPops.set(i, fx.time);
         fx.particles.emit({ x, y, count: 18, color: SEAL_DUST, speed: 230, life: 0.45, size: 4.5, drag: 4, additive: false });
         fx.sfx.play("hit", { volume: 0.9 * nearMe(next, x, y, fx), pitch: 0.4 });
-      } else if (t1[i] === CRATER && t0[i] === PILLAR) {
+      } else if (t1[i] === CRATER && (t0[i] === PILLAR || t0[i] === "#")) { // the latter: a knock whose snapshots were lost
         fx.particles.emit({ x, y, count: 12, color: CRATER_STONE, speed: 85, life: 0.55, size: 5, drag: 2, gravity: 200, additive: false });
         fx.sfx.play("hit", { volume: 0.4 * nearMe(next, x, y, fx), pitch: 0.55 });
       } else if (t1[i] === CRATER) {
@@ -4145,7 +4423,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         fx.camera.shake(2 + 4 * vol, 0.3);
       }
       if (t1[i] !== ".") continue;
-      fx.particles.emit({ x, y, count: 14, color: CRATE_COLOR, speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
+      fx.particles.emit({ x, y, count: 14, color: t0[i] === "#" ? PILLAR_CHIP : t0[i] === PILLAR ? CRATER_STONE : CRATE_COLOR, speed: 140, life: 0.7, size: 3, drag: 3, gravity: 200, additive: false });
     }
   }
 
@@ -4277,7 +4555,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     if (num(b.deaths, 0) > num(a.deaths, 0)) {
       const fell = b.drowned === true && craterAt(p.x, p.y) !== null; // a small burst, so that the fall shows
-      fx.particles.emit({ x: p.x, y: p.y, count: fell ? 8 : 40, color: playerColor(p.id), speed: 220, life: 0.9, size: 3, drag: 2 });
+      if (!crushes.has(p.id)) fx.particles.emit({ x: p.x, y: p.y, count: fell ? 8 : 40, color: playerColor(p.id), speed: 220, life: 0.9, size: 3, drag: 2 });
       fx.sfx.play(mine ? "die" : "hurt", { volume: mine ? 1 : 0.45 * nearMe(next, p.x, p.y, fx) });
       if (mine) fx.camera.shake(12, 0.5);
       const killer = str(b.killer, "");
@@ -4555,6 +4833,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     drawSparks(ctx, null, fx);
     ctx.restore();
   }
+  drawKnocks(ctx, fx);
   drawShatters(ctx, fx);
   drawSwapArcs(ctx, fx);
   ctx.globalAlpha = 1;
