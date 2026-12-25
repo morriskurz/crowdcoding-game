@@ -15,7 +15,8 @@
 // Knocked-out players wait 3 s as ghosts, then respawn with 2 s of protection. A round lasts 180 s, then 5 s of results and a fresh arena.
 // A speed pickup appears on a timer on a random free cell: 30% faster for 6 s.
 // One bomb slot: everybody has exactly one bomb, in hand or lying on the field. When it blasts, whoever set it off, the slot
-// is empty and recharges: 4 s later they can drop the next one (5 s after a remote trigger). Their own knockout neither refills the slot nor stops
+// is empty and recharges: 4 s later they can drop the next one (5 s after a remote trigger), sooner with time saved from
+// knockouts (see Knockout streak); with all of it saved the slot stays full. Their own knockout neither refills the slot nor stops
 // the recharge, which runs on while they are a ghost. A bomb lost without a blast (sunk, fallen in) leaves the slot full.
 // Crates: every crate (brick) a player breaks takes 2 s off their running recharge, the one its own blast starts included.
 // Like knockouts, crates count for whoever started the chain reaction, ghosts too. A full slot gains nothing from them.
@@ -39,8 +40,12 @@
 // only its own cell, and its knockouts go to the rival who knocked the ghost out. It sets bombs off, but
 // they go off for their own owners. It makes no shockwave, and it neither uses the ghost's bomb slot nor starts a recharge.
 // Bots do it too: their ghosts chase the nearest rival and drop the bomb as soon as one is on or next to their cell.
-// Knockout streak: a credited knockout refills the scorer's bomb slot at once and adds a cell of blast range (up to 5).
-// The cells earned this way are lost on the scorer's own next knockout; range from pickups stays.
+// Knockout streak: a credited knockout pays the scorer 5 s of recharge, or 8 s when knockouts already wait in their pot or
+// it is not their first of the tick. It shortens the running recharge; what that does not need, all of it with a full
+// slot, is saved for the next one, up to 4 s. Nothing else saves time, and a second bomb there never is. The saved time
+// survives the scorer's own knockout and ends with the round.
+// Each one also adds a cell of blast range (up to 5). The cells earned this way are lost on the scorer's own next
+// knockout; range from pickups stays.
 // Spilled bomb: the bomb a knocked-out player still has in hand falls onto their cell, or else onto a free cell next to it,
 // and blasts 0.25 s later at full range; only its own fuse sets it off. It, and every bomb it sets off, blasts for
 // whoever scored the knockout. The victim's slot stays full; the drowned, and those with an empty slot, spill nothing.
@@ -88,7 +93,8 @@ export interface PlayerData {
   score: number; // points this round (decides the winner): 1 per banked knockout, plus the leader bounty
   pend: number; // the pot: pending knockouts, not in ko and score yet; lost on this player's own knockout
   pendIn: number; // ticks alive left until the pot is banked (0 = nothing pending)
-  gain: number; // knockouts credited during the current tick, on their way into the pot; always 0 between ticks
+  gain: number; // knockouts credited during the current tick, inherited ones included, on their way into the pot; always 0 between ticks
+  kos: number; // how many knockouts those are, without inherited pots: each pays a refund of recharge time; always 0 between ticks
   deaths: number; // times knocked out this round
   dead: boolean; // ghost waiting to respawn
   respawn: number; // ticks until respawn while dead
@@ -96,7 +102,8 @@ export interface PlayerData {
   range: number; // blast arm length in cells
   koRange: number; // cells of range earned by knockouts since this player's last own knockout (0 = none)
   bombs: number; // the bomb slot: 1 = full (the bomb is in hand or lies on the field), 0 = empty and recharging; never more
-  extraIn: number; // ticks until the empty slot is full again (0 = not recharging); starts at extraBombTicks, or TRIGGER_COST_TICKS above it after a remote trigger
+  extraIn: number; // ticks until the empty slot is full again (0 = not recharging); starts at extraBombTicks, or TRIGGER_COST_TICKS above it after a remote trigger, less what was saved
+  saved: number; // ticks saved from knockouts for the next recharge, up to koSaveMaxTicks; always 0 while one runs
   walked: number; // px walked towards the next tile that shortens the recharge, below one cell (0 = slot full, or walking has cut all it can)
   walkCut: number; // ticks walking has taken off the current recharge, up to walkCutMaxTicks (0 while the slot is full)
   steps: number; // whole tiles walked and paid for during the current recharge (0 while the slot is full)
@@ -563,6 +570,8 @@ function startRound(w: World, r: Entity<RoundData>): void {
     d.pend = 0;
     d.pendIn = 0;
     d.gain = 0;
+    d.kos = 0;
+    d.saved = 0;
     d.deaths = 0;
     d.range = config.blastRange;
     d.koRange = 0;
@@ -767,15 +776,21 @@ function spillBomb(w: World, r: RoundData, p: Entity<PlayerData>, killer: string
 
 // --- explosions ----------------------------------------------------------------------------------------
 
-/** The bomb of this player went off: their slot is empty and starts to recharge, `extra` ticks longer than usual. Ghosts too: a bomb may outlive its owner. */
+/**
+ * The bomb of this player went off: their slot is empty and starts to recharge, `extra` ticks longer than usual. Saved
+ * ticks come off at once, and when they cover all of it the slot stays full. Ghosts too: a bomb may outlive its owner.
+ */
 function startRecharge(w: World, owner: string, extra: number): void {
   const p = get<PlayerData>(w, owner);
   if (!p || p.kind !== "player") return;
-  p.data.bombs = 0;
-  p.data.extraIn = config.extraBombTicks + extra;
-  p.data.walked = 0;
-  p.data.walkCut = 0;
-  p.data.steps = 0;
+  const d = p.data;
+  const wait = config.extraBombTicks + extra;
+  const used = Math.min(d.saved, wait);
+  d.saved -= used;
+  fillSlot(d); // no walking progress from before
+  if (used === wait) return;
+  d.bombs = 0;
+  d.extraIn = wait - used;
 }
 
 /** Ends the recharge, whatever filled the slot: one bomb, and no walking progress left over for the next recharge. */
@@ -792,6 +807,19 @@ function cutRecharge(d: PlayerData, ticks: number): void {
   if (d.extraIn <= 0) return;
   d.extraIn = Math.max(0, d.extraIn - ticks);
   if (d.extraIn === 0) fillSlot(d);
+}
+
+/**
+ * Pays for the knockouts credited this tick (`kos`). Call it while `pend` is still the pot from before this tick, and empty if
+ * its owner was knocked out in this tick. What a running recharge does not need is saved for the next one.
+ */
+function refundKnockouts(d: PlayerData): void {
+  const first = d.pend > 0 ? config.koChainRefundTicks : config.koRefundTicks;
+  const ticks = first + (d.kos - 1) * config.koChainRefundTicks;
+  const rest = Math.max(0, ticks - d.extraIn);
+  cutRecharge(d, ticks);
+  d.saved = Math.min(config.koSaveMaxTicks, d.saved + rest);
+  d.kos = 0;
 }
 
 /** `n` blocks broken in one tick shorten the running recharge of the player credited with them. */
@@ -847,12 +875,13 @@ function bankPot(d: PlayerData): void {
 }
 
 /**
- * Moves the knockouts credited this tick into their scorers' pots and runs the clocks of the living. Call it after every
+ * Moves the knockouts credited this tick into their scorers' pots, pays the refunds for them and runs the clocks of the living. Call it after every
  * knockout of the tick: whoever is knocked out in the tick their clock would run out has lost the pot already, and a
  * knockout scored in that tick restarts the clock.
  */
 function settlePots(w: World): void {
   for (const { data: d } of bodies<PlayerData>(w, "player")) {
+    if (d.kos > 0) refundKnockouts(d); // first: it looks at the pot from before this tick
     if (d.gain > 0) {
       d.pend += d.gain;
       d.gain = 0;
@@ -998,8 +1027,9 @@ function ageBlasts(w: World): void {
 }
 
 /**
- * Knocks a player out; `killer` scores, unless it is the player's own id. The credit waits in `gain` until settlePots, so
- * `pend` is still the pot from before this tick: the order of a tick's knockouts does not matter to the pots.
+ * Knocks a player out; `killer` scores, unless it is the player's own id. The credit waits in `gain` and `kos` until
+ * settlePots, so `pend` is still the pot from before this tick: the order of a tick's knockouts matters neither to the pots
+ * nor to the refunds.
  */
 function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string): void {
   const d = p.data;
@@ -1028,12 +1058,12 @@ function knockOut(w: World, r: RoundData, p: Entity<PlayerData>, killer: string)
   const k = killer !== p.id ? get<PlayerData>(w, killer) : undefined;
   if (k && k.kind === "player") {
     k.data.gain += 1 + Math.ceil(pot * config.inheritShare);
+    k.data.kos++;
     if (d.lead) { // as of the last tickLeader; paid at once, not into the pot
       k.data.score += config.leaderBountyPoints;
       k.data.bountySeq++;
     }
     // Knockout streak. Also for a ghost whose bomb outlived them: it starts their next streak.
-    fillSlot(k.data); // a bomb of theirs still on the field is that bomb: no second one
     if (k.data.range < config.koRangeMax) {
       k.data.range++;
       k.data.koRange++;
@@ -1511,7 +1541,7 @@ function botInput(w: World, id: string, n: number): Input {
 // --- rules -----------------------------------------------------------------------------------------------
 
 export function newPlayerData(): PlayerData {
-  return { ko: 0, pend: 0, pendIn: 0, gain: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, seal: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
+  return { ko: 0, pend: 0, pendIn: 0, gain: 0, kos: 0, deaths: 0, dead: false, respawn: 0, protect: 0, range: config.blastRange, koRange: 0, bombs: config.bombsPerPlayer, extraIn: 0, saved: 0, walked: 0, walkCut: 0, steps: 0, bomb: BOMB_TYPES[0].name, held: false, charge: 0, killer: "", home: -1, born: 0, lead: false, bountySeq: 0, score: 0, boost: 0, shield: false, shieldSeq: 0, drowned: false, shoved: 0, seal: 0, revenge: 0, revengeSeq: 0, fx: 0, fy: 1 };
 }
 
 export const rules: GameRules = {
@@ -1537,7 +1567,7 @@ export const rules: GameRules = {
     ageBlasts(w);
     agePickups(w); // before explodeBombs: a shield lies there for exactly shieldTicks ticks after its brick broke
     // Before explodeBombs: a recharge started by a blast this tick first counts down next tick, so the player
-    // can drop the next bomb exactly extraBombTicks ticks after a blast that broke no crates (TRIGGER_COST_TICKS later if they blew it themselves).
+    // can drop the next bomb exactly extraBombTicks ticks after a blast that broke no crates (TRIGGER_COST_TICKS later if they blew it themselves, sooner with ticks saved).
     tickRecharge(w);
     // Before explodeBombs too: a new reactor stands exactly reactorRespawnTicks ticks after the old one blew up.
     tickReactor(w, r);
