@@ -1,38 +1,95 @@
 [
   {
     "id": "t1",
-    "title": "config: 10 s length of the finale countdown bar",
+    "title": "config: shoulder shove distance, cooldown and credit window",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/config.ts"
     ],
     "estMin": 3,
-    "actualMin": 2.2,
+    "actualMin": 2.4,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 2.2
+        "minutes": 2.4
       }
     ]
   },
   {
     "id": "t2",
-    "title": "assets: one countdown bar at the top for the crumbling edge; delete its warning texts and the tile shake",
+    "title": "rules: press while facing an adjacent rival shoves them 2 tiles, 5 s cooldown, blast knockouts credited to the shover + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "actualMin": 8.7,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 8.7
+      }
+    ]
+  },
+  {
+    "id": "t3",
+    "title": "rules: bots shove rivals into fire and sea + tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 15,
+    "actualMin": 16.7,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 16.7
+      }
+    ]
+  },
+  {
+    "id": "t4",
+    "title": "assets: shove impact, 2-tile slide, thud and ready/recharging chevron + tests",
     "tier": "opus",
     "files": [
       "packages/games/bomber-20261101/assets.ts",
       "packages/games/bomber-20261101/assets.test.ts"
     ],
     "estMin": 18,
-    "actualMin": 5.2,
+    "actualMin": 11,
     "done": true,
     "attempts": [
       {
         "tier": "opus",
         "ok": true,
-        "minutes": 5.2
+        "minutes": 11
+      }
+    ]
+  },
+  {
+    "id": "t5",
+    "title": "rules: bots shove into the sea far less and keep off the shore next to rivals, so rounds stay as survivable as before + limits in tests",
+    "tier": "opus",
+    "files": [
+      "packages/games/bomber-20261101/rules.ts",
+      "packages/games/bomber-20261101/rules.test.ts"
+    ],
+    "estMin": 18,
+    "actualMin": 10.8,
+    "done": true,
+    "attempts": [
+      {
+        "tier": "opus",
+        "ok": true,
+        "minutes": 10.8
       }
     ]
   }

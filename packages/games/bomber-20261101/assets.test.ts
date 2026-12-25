@@ -4590,3 +4590,222 @@ describe("swap token", () => {
     expect(played(fx)).toEqual([]);
   });
 });
+
+describe("shoulder shove", () => {
+  const cell = config.cell, WHITE = "#ffffff", DIM = "#4b5874", FULL = config.shoulderCooldownTicks;
+  const at = (c: number) => c * cell + cell / 2;
+  type Line = { style: string; x: number; y: number; from: number; size: number };
+  type Star = { style: string; x: number; y: number; r: number };
+
+  /** Follows translate and scale. `lines`: the first point of every stroked path with a moveTo; `stars`: filled ones; `bodies`: filled discs. */
+  function recCtx() {
+    const lines: Line[] = [], stars: Star[] = [], discs: Star[] = [], texts: string[] = [];
+    let m = { x: 0, y: 0, s: 1 };
+    const stack: (typeof m)[] = [];
+    let start: [number, number] | null = null, points = 0, reach = 0, arc: [number, number, number] | null = null;
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get(t, prop) {
+        if (prop === "save") return () => { stack.push(m); };
+        if (prop === "restore") return () => { m = stack.pop() ?? m; };
+        if (prop === "translate") return (x: number, y: number) => { m = { ...m, x: m.x + x * m.s, y: m.y + y * m.s }; };
+        if (prop === "scale") return (s: number) => { m = { ...m, s: m.s * s }; };
+        if (prop === "beginPath") return () => { start = arc = null; points = reach = 0; };
+        if (prop === "moveTo") return (x: number, y: number) => { start ??= [x, y]; points++; reach = Math.max(reach, Math.hypot(x, y)); };
+        if (prop === "lineTo") return (x: number, y: number) => { points++; reach = Math.max(reach, Math.hypot(x, y)); };
+        if (prop === "arc") return (x: number, y: number, r: number) => { arc = [x, y, r]; };
+        if (prop === "stroke") return () => { if (start) lines.push({ style: String(t.strokeStyle), x: m.x, y: m.y, from: start[0], size: m.s }); };
+        if (prop === "fill") return () => {
+          if (points === 18) stars.push({ style: String(t.fillStyle), x: m.x, y: m.y, r: reach });
+          if (arc) discs.push({ style: String(t.fillStyle), x: m.x + arc[0], y: m.y + arc[1], r: arc[2] });
+        };
+        if (prop === "fillText") return (s: string) => { texts.push(s); };
+        if (prop === "measureText") return () => ({ width: 50 });
+        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
+        return () => undefined;
+      },
+    });
+    return { ctx, lines, stars, discs, texts };
+  }
+  beforeEach(() => {
+    vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const player = (id: string, x: number, data: Record<string, unknown> = {}, y = at(5)) => ent(id, "player", { bombs: 1, fx: 1, fy: 0, shoveCd: 0, ...data }, x, y);
+  const world = (...list: Entity[]): Ents => Object.fromEntries([roundEnt(), ...list].map((e) => [e.id, e]));
+  const fxAt = (time: number, me = "") => Object.assign(mockFx(time), { me });
+  /** "s" shoves "v" from column 5 to column 7 at `t0`; with `drown` that is the sea. */
+  function shoveNow(t0: number, me = "", drown = false) {
+    const before = world(player("s", at(4)), player("v", at(5), { deaths: 0 }), player("o", at(10)));
+    const v = drown ? { dead: true, drowned: true, killer: "s", deaths: 1, respawn: config.respawnTicks } : { shoved: 6, shovedBy: "s", shovedIn: config.shoulderCreditTicks, deaths: 0 };
+    const after = world(player("s", at(4), { shoveCd: FULL }), player("v", at(7), v), player("o", at(10)));
+    const fx = fxAt(t0, me);
+    onSnapshot(null, before, fx);
+    onSnapshot(before, after, fx);
+    return { before, after, fx };
+  }
+  /** One entity as drawn, `x` where the renderer would put it. */
+  function drawn(e: Entity, time: number, me = "", x = e.x) {
+    const c = recCtx();
+    drawEntity(c.ctx, { ...e, x }, fxAt(time, me));
+    const body = c.discs.find((d) => d.style === playerColor(e.id) && Math.abs(d.r - e.r * 1.12) < 0.01);
+    return { ...c, x: body?.x ?? NaN };
+  }
+  const overlay = (time: number, me = "") => {
+    const c = recCtx();
+    drawOverlay(c.ctx, fxAt(time, me));
+    return c;
+  };
+
+  it("bursts between the two in the shover's colour with a white core, for a moment", () => {
+    const { after } = shoveNow(7000);
+    expect(overlay(7000.02).stars).toEqual([]); // its rival is not drawn there yet
+    drawn(after.v, 7000.1, "", at(5));
+    const { stars, texts } = overlay(7000.2);
+    expect(stars.map((s) => s.style)).toEqual([playerColor("s"), WHITE]);
+    expect(stars[0].x).toBeGreaterThan(at(4));
+    expect(stars[0].x).toBeLessThan(at(5));
+    expect(stars[0].y).toBe(at(5));
+    expect(2 * stars[0].r).toBeGreaterThan(cell * 0.9);
+    expect(texts.filter((s) => /KO|SHOVE|BLAST/.test(s) && !s.endsWith("KO chain"))).toEqual([]);
+    expect(overlay(7000.5).stars).toEqual([]);
+  });
+
+  it("lets the shover lunge a third of a cell towards the rival and back", () => {
+    const { after } = shoveNow(7010);
+    expect(drawn(after.s, 7010.1).x).toBeCloseTo(at(4));
+    const peak = drawn(after.s, 7010.2).x - at(4);
+    expect(peak).toBeGreaterThan(cell * 0.25);
+    expect(peak).toBeLessThan(cell * 0.45);
+    expect(drawn(after.s, 7010.31).x).toBe(at(4));
+    expect(drawn(after.s, 7010.4).x).toBe(at(4));
+    expect(drawn(after.o, 7010.2).x).toBe(at(10));
+  });
+
+  it("slides the rival over both tiles instead of jumping, with speed lines in the shover's colour", () => {
+    const { after } = shoveNow(7020);
+    const xs = [0, 0.04, 0.08, 0.14, 0.2, 0.25].map((t) => drawn(after.v, 7020.1 + t).x);
+    expect(xs[0]).toBeCloseTo(at(5));
+    for (let i = 1; i < xs.length; i++) {
+      expect(xs[i]).toBeGreaterThan(xs[i - 1]);
+      expect(xs[i] - xs[i - 1]).toBeLessThan(cell);
+    }
+    expect(xs[5]).toBe(at(7));
+    const mid = drawn(after.v, 7020.25);
+    const streaks = mid.lines.filter((l) => l.style === playerColor("s"));
+    expect(streaks).toHaveLength(1);
+    expect(streaks[0].from).toBeLessThan(mid.x);
+    expect(mid.lines.some((l) => l.style === WHITE)).toBe(false);
+    expect(drawn(after.v, 7020.7).lines.filter((l) => l.style === playerColor("s") || l.style === WHITE)).toEqual([]);
+  });
+
+  it("finds a rival who drowned by it: they slide as they were, and the splash is where they land", () => {
+    const { after } = shoveNow(7030, "", true);
+    const start = drawn(after.v, 7030.1);
+    expect(start.x).toBeCloseTo(at(5));
+    expect(overlay(7030.12).stars[0]?.style).toBe(playerColor("s"));
+    const mid = drawn(after.v, 7030.2);
+    expect(mid.x).toBeGreaterThan(at(6));
+    expect(mid.lines.some((l) => l.style === playerColor("s"))).toBe(true);
+    const splash = drawn({ ...after.v, data: { ...(after.v.data as object), respawn: config.respawnTicks - 4 } } as Entity, 7030.38);
+    expect(splash.x).toBeNaN();
+    const drops = splash.discs.filter((d) => d.style === playerColor("s"));
+    expect(drops).toHaveLength(9);
+    expect(drops.reduce((n, d) => n + d.x, 0) / 9).toBeCloseTo(at(7), 0);
+  });
+
+  it("keeps the white lines of a shockwave, without burst or lunge, also after a shoulder shove", () => {
+    const { after } = shoveNow(7040);
+    drawn(after.v, 7040.1);
+    const calm = world(player("s", at(4), { shoveCd: 60 }), player("v", at(7), { shoved: 0 }), player("o", at(10)));
+    const wave = world(player("s", at(4), { shoveCd: 59 }), player("v", at(8), { shoved: 6 }), player("o", at(10)));
+    onSnapshot(after, calm, fxAt(7040.3));
+    const fx = fxAt(7040.4);
+    onSnapshot(calm, wave, fx);
+    const v = drawn(wave.v, 7040.5);
+    expect(v.x).toBe(at(8));
+    expect(v.lines.filter((l) => l.style === WHITE)).toHaveLength(1);
+    expect(v.lines.some((l) => l.style === playerColor("s"))).toBe(false);
+    expect(overlay(7040.5).stars).toEqual([]);
+    expect(drawn(wave.s, 7040.5).x).toBe(at(4));
+    expect(fx.sfx.play).not.toHaveBeenCalled();
+  });
+
+  it("thuds once per shove, low, and louder for both players it is about", () => {
+    const heard = (me: string, t: number) => {
+      const calls = shoveNow(t, me).fx.sfx.play.mock.calls;
+      expect(calls).toHaveLength(1);
+      expect(calls[0][0]).toBe("hit");
+      expect(calls[0][1].pitch).toBeLessThan(0.4);
+      return calls[0][1].volume;
+    };
+    expect(heard("s", 7050)).toBe(1);
+    expect(heard("v", 7060)).toBe(1);
+    expect(heard("o", 7070)).toBeLessThan(0.6);
+    expect(heard("", 7080)).toBeLessThan(0.6);
+  });
+
+  it("forgets a shove with a new round or when they leave", () => {
+    const { after } = shoveNow(7090);
+    drawn(after.v, 7090.1);
+    onSnapshot(after, world(after.s, after.o), fxAt(7090.15));
+    expect(overlay(7090.2).stars).toEqual([]);
+    const again = shoveNow(7095);
+    drawn(again.after.v, 7095.1);
+    const fresh: Ents = { ...again.after, round: ent("round", "round", { phase: "play", round: 2, tiles: ".".repeat(config.cols * config.rows) }) };
+    onSnapshot(again.after, fresh, fxAt(7095.15));
+    expect(overlay(7095.2).stars).toEqual([]);
+    expect(drawn(fresh.s, 7095.2).x).toBe(at(4));
+  });
+
+  describe("chevrons", () => {
+    /** What the overlay draws after one frame with these players, the first of them being "m". The two arrows are the only stroked path from x = -7. */
+    function chevrons(t: number, data: Record<string, unknown>, { me = "m", rivals = [] as Entity[], phase = "play", tiles = ".".repeat(config.cols * config.rows) } = {}) {
+      const m = player("m", at(5), data);
+      const next: Ents = { ...world(m, ...rivals), round: ent("round", "round", { phase, round: 1, tiles }) };
+      onSnapshot(null, next, fxAt(t, me));
+      for (const e of [...rivals, m]) drawn(e, t, me);
+      return overlay(t, me).lines.filter((l) => l.from === -7);
+    }
+
+    it("shows the local player's only, dim while it recharges and white when ready", () => {
+      const ready = chevrons(7100, {});
+      expect(ready.map((l) => l.style)).toContain(WHITE);
+      expect(ready.map((l) => l.style)).not.toContain(DIM);
+      const wait = chevrons(7101, { shoveCd: 40 }).map((l) => l.style);
+      expect(wait).toContain(DIM);
+      expect(wait).not.toContain(WHITE);
+      for (const l of ready) expect(l.x).toBeGreaterThan(at(5) + 14); // on the side they face, outside the body
+      expect(chevrons(7102, {}, { me: "" })).toEqual([]);
+      expect(chevrons(7103, {}, { me: "r", rivals: [player("r", at(9), { dead: true, respawn: 20 })] })).toEqual([]);
+    });
+
+    it("hides them for a ghost, in transit and in the results", () => {
+      expect(chevrons(7110, { dead: true, respawn: 20 })).toEqual([]);
+      expect(chevrons(7111, { dead: true, drowned: true, respawn: 20 })).toEqual([]);
+      expect(chevrons(7112, { warp: 5 })).toEqual([]);
+      expect(chevrons(7120, {}, { phase: "results" })).toEqual([]);
+    });
+
+    it("grows while a press would shove somebody", () => {
+      const size = (t: number, rivals: Entity[], data = {}, tiles?: string) => chevrons(t, data, { rivals, ...(tiles ? { tiles } : {}) })[0].size;
+      expect(size(7130, [])).toBe(1);
+      expect(size(7131, [player("r", at(6))])).toBeGreaterThan(1.2);
+      expect(size(7132, [player("r", at(4))])).toBe(1); // behind
+      expect(size(7133, [player("r", at(6), { protect: 9 })])).toBe(1);
+      expect(size(7134, [player("r", at(6))], { shoveCd: 9 })).toBe(1);
+      const wall = [...".".repeat(config.cols * config.rows)];
+      wall[5 * config.cols + 7] = "#";
+      expect(size(7135, [player("r", at(6))], {}, wall.join(""))).toBe(1);
+      expect(size(7136, [player("r", at(6)), ent("b", "bomb", { type: "normal" }, at(7), at(5))])).toBe(1);
+    });
+
+    it("pops once when the shove is ready again", () => {
+      const a = world(player("m", at(5), { shoveCd: 1 })), b = world(player("m", at(5)));
+      onSnapshot(a, b, fxAt(7140, "m"));
+      const size = (t: number) => { drawn(b.m, t, "m"); return overlay(t, "m").lines.find((l) => l.from === -7)!.size; };
+      expect(size(7140.05)).toBeGreaterThan(1.3);
+      expect(size(7140.6)).toBe(1);
+    });
+  });
+});

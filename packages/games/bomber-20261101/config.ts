@@ -54,6 +54,11 @@ export const config = {
   koChainRefundTicks: 120, // 8 s instead, when the scorer already has a knockout waiting in the pot (a chain)
   koSaveMaxTicks: 60, // what the running recharge does not need is saved for the next one, up to one whole recharge (= extraBombTicks)
 
+  // Shoulder shove (a player pushes the rival right in front of them; not the blast shockwave's push, that is shoveCells)
+  shoulderCells: 2, // tiles a player's shoulder shove pushes the rival (fewer when something is in the way)
+  shoulderCooldownTicks: 75, // 5 s until the same player can shove again
+  shoulderCreditTicks: 15, // 1 s after a shove in which a blast that hits the shoved rival counts for the shover, whoever's bomb it is
+
   // Revenge bomb (a knocked-out player's ghost may drop one)
   revengeWindowTicks: 45, // a ghost may place its revenge bomb within 3 s of the knockout
   revengeFuseTicks: 10, // the revenge bomb's fuse (short: it only burns its own tile)
@@ -95,7 +100,7 @@ export const config = {
   sinkWarnTicks: 45, // each ring shows its warning look for the last 3 s before it falls
   sinkBarTicks: 150, // 10 s: full length of the one countdown bar at the top of the screen, which runs down to the next ring's fall (first shown this long before the first ring falls; later rings are 4 s apart, so the bar starts them at 40%)
   sinkMaxRings: 3, // rings that fall per round (the 7 x 5 core island always stays)
-  shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away
+  shoveCells: 1, // a blast's shockwave pushes a player standing just beyond an arm's tip this many cells away (a player's own shove is shoulderCells)
 
   // Longer blasts late in a round
   blastGrowStartSeconds: 110, // seconds into a round when all normal bombs first reach further
