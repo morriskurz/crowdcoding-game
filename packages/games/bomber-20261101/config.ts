@@ -23,6 +23,7 @@ export const config = {
   extraBombTicks: 60, // 4 s from the blast of a player's bomb until their slot is full again; the bar over a player shows it in 20 segments
   barSegments: 20, // equal shares of a recharge the bar over a player shows
   triggerCostSegments: 6, // what blowing the own bomb early costs: the recharge after it starts this many segments below empty (6 of 20 = 18 ticks, 1.2 s on top of the 4 s)
+  triggerCostTicks: 15, // what blowing the own bomb early costs: the recharge after it takes this much longer (1 s on top of the 4 s, 5 s in all)
   botTriggerWaitTicks: 15, // 1 s: bots leave their bomb lying at least this long before they blow it, so people have a chance to get away
   crateCutTicks: 30, // 2 s come off a player's running recharge for every crate (brick) they break
   walkCutTiles: 4, // tiles a living player has to walk during a recharge for each cut
