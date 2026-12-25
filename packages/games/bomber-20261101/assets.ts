@@ -1,7 +1,7 @@
 import { ColorSlots, HUD, PLAYER_COLORS, clamp, damp, drawGlow, font, hudBoard, hudTimer, fitText, makeSprite, panel, pulse, roundRect, type Fx, type GameAssets, type NameStyle, type Scene } from "@tcg/kit";
 import type { Entity } from "@tcg/shared";
 import { config } from "./config.js";
-import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, warnedRing, WATER, type RoundData } from "./rules.js";
+import { CRATER, HEAVY_BOMB, PILLAR, REACTOR_BOMB, REACTOR_CX, REACTOR_CY, REACTOR_ID, REVENGE_BOMB, ringOf, SHIELD_PICKUP, SHOVE_TICKS, SPEED_PICKUP, SPILL_BOMB, TRIGGER_COST_TICKS, warnedRing, WATER, type RoundData } from "./rules.js";
 
 const C = config.cell;
 const COLS = config.cols;
@@ -22,7 +22,17 @@ const BAR_DIM = "#38445e";
 const BAR_GOLD = "#ffc21a";
 const BAR_GOLD_DIM = "#6e5210";
 const BAR_FLASH = "#ffffff";
+const BAR_PRICE = "#ff5a1f"; // what blowing the own bomb now would cost, ready to spend
+const BAR_DEBT = "#ff1f3d"; // the same segments once spent, until time, tiles or crates have paid them back
 const BAR_FULL_SECS = 0.35; // the whole bar flashes this long when the recharge is over
+const SPARK_SECS = 0.35; // the spark of a remote trigger, from the player who pressed to their bomb
+const SPARK_WAIT = 0.2; // s after its snapshot it starts even if its blast is not drawn (off screen)
+const SPARK_W = 5; // px, with a white core and a dark edge
+const SPARK_STEP = 15; // px between two corners of its zigzag
+const SPARK_SWING = 8; // px they stand off the straight line
+const SPARK_HZ = 11; // it jumps to another zigzag this often
+const SPARK_DARK = "#0b0e14";
+const SPARKS_MAX = 40; // at once, over all players
 const CRATE_COLOR = "#ff9a4d"; // a brick's top face: crate debris
 const FOOT_EDGE = 1.8; // px of dark edge around a print
 const FOOT_SPREAD = 8; // px from the walking line to the middle of a print: clear of the trail on that line
@@ -139,7 +149,10 @@ const spillBlastMarks: Array<{ blast: SpillBlast; t: number }> = []; // spill bl
 const spillBombMarks: Entity[] = []; // spilled bombs of this frame; the overlay draws them and their blasts over fire and ghosts
 const ghostMarks: Array<{ x: number; y: number }> = []; // armed ghosts drawn this frame; the overlay puts their bombs over particles
 const streakMarks: Array<{ x: number; y: number; n: number }> = []; // streak pips of this frame; the overlay draws them over bombs, blasts and particles
-const bombsOut = new Map<string, boolean>(); // the players whose own bomb lies on the field, and whether it is a Heavy one; rebuilt every snapshot
+const bombsOut = new Map<string, { heavy: boolean; cell: number }>(); // the players whose own bomb lies on the field, whether it is a Heavy one, and its cell; rebuilt every snapshot
+/** From (x, y), where the player who pressed stood, to their bomb. seen: when (fx.time) it was last drawn. */
+interface Spark { x: number; y: number; r: number; bx: number; by: number; color: string; t0: number; shown: boolean; seen: number }
+const sparks = new Map<string, Spark>(); // remote triggers by blast id. Starts when the blast is first drawn: entities lag behind the snapshots
 let leader: string | null = null; // the player the spectator camera is on when no bomb lies: the most knockouts, pot included
 let potHolder: string | null = null; // whose badge spectators see while nobody leads: the biggest pot
 let flashStart = -Infinity;
@@ -181,6 +194,7 @@ const slots = new ColorSlots(PLAYER_COLORS.filter((c) => c !== "#ffb02e" && c !=
 export const playerColor = (id: string): string => slots.of(id);
 
 const centre = (c: number) => c * C + C / 2;
+const cellAt = (p: Point) => Math.floor(p.y / C) * COLS + Math.floor(p.x / C);
 
 function tilesOf(round: Entity | undefined): string {
   const t = dataOf(round).tiles;
@@ -999,19 +1013,23 @@ export function barFill(state: "ready" | "out" | "charging", share: number, char
 }
 
 /** What the bar of a player shows now. From the last snapshot: the drawn entity lags behind it and would show a ready bomb right
- *  after the blast. `flashes`: the parts just added, in segments, with their opacity. */
-function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging"; base: number; gold: number; heavy: boolean; flashes: Array<{ from: number; to: number; alpha: number }> } {
+ *  after the blast. `price`: whether a press now would blow their bomb. `debt`: segments still owed for that, before the
+ *  recharge itself lights any. `flashes`: the parts just added or paid back, in segments, with their opacity. */
+function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging"; base: number; gold: number; heavy: boolean; price: boolean; debt: number; flashes: Array<{ from: number; to: number; alpha: number }> } {
   const d = dataOf(latest[e.id] ?? e);
   const slot = bombSlot(num(d.bombs, config.bombsPerPlayer), bombsOut.has(e.id), num(d.extraIn, 0));
-  const heavy = slot.state === "out" && bombsOut.get(e.id) === true;
+  const bomb = slot.state === "out" ? bombsOut.get(e.id) : undefined;
+  const heavy = bomb?.heavy === true;
+  const price = bomb !== undefined && cellAt(latest[e.id] ?? e) !== bomb.cell && num(d.charge, 0) <= 0 && dataOf(latest["round"]).phase !== "results";
   const flashes: Array<{ from: number; to: number; alpha: number }> = [];
   const fade = (age: number, secs: number) => 1 - (age / secs) ** 2;
-  let share = slot.share;
+  let share = slot.share, debt = 0;
   if (slot.state === "charging") {
+    share = 1 - num(d.extraIn, 0) / config.extraBombTicks; // below 0: in debt
     const part = (ticks: number) => ticks / config.extraBombTicks;
     const jumps = barJumps.get(e.id) ?? [];
     for (const j of jumps) if (time < j.t0) share -= part(j.ticks); // its prints are still on their way
-    share = Math.max(0, share);
+    debt = clamp(-share * (BAR_SEGS + 1), 0, config.triggerCostSegments);
     let later = 0; // ticks added by the jumps after this one
     for (const j of [...jumps].sort((a, b) => b.t0 - a.t0)) {
       const age = time - j.t0;
@@ -1019,29 +1037,31 @@ function barNow(e: Entity, time: number): { state: "ready" | "out" | "charging";
       if (age >= CUT_FLASH_SECS) break;
       // Time has gone on since it landed: that part is not the jump's.
       const to = share - part(later + Math.max(0, latestAt - j.t0) * config.tickHz);
-      flashes.push({ from: Math.max(0, to - part(j.ticks)) * (BAR_SEGS + 1), to: Math.max(0, to) * (BAR_SEGS + 1), alpha: fade(age, CUT_FLASH_SECS) });
+      const a = (to - part(j.ticks)) * (BAR_SEGS + 1), b = to * (BAR_SEGS + 1);
+      // Debt lies left to right too, so what it lost sits between its old end (-a) and its new one (-b); a jump over 0 flashes both.
+      flashes.push({ from: a < 0 ? Math.max(0, -b) : a, to: Math.min(BAR_SEGS + 1, Math.max(-a, b)), alpha: fade(age, CUT_FLASH_SECS) });
       later += j.ticks;
     }
   } else if (slot.state === "ready") {
     const age = time - (barFulls.get(e.id) ?? -Infinity);
     if (age >= 0 && age < BAR_FULL_SECS) flashes.push({ from: 0, to: BAR_SEGS + 1, alpha: fade(age, BAR_FULL_SECS) });
   }
-  return { state: slot.state, ...barFill(slot.state, share, heavy ? 1 : chargeShare(d)), heavy, flashes };
+  return { state: slot.state, ...barFill(slot.state, share, heavy ? 1 : chargeShare(d)), heavy, price, debt, flashes };
 }
 
 /** px from the bar's left end to where `lit` segments end. */
 const barX = (lit: number): number => BAR_PAD + Math.min(lit, BAR_SEGS) * BAR_PITCH + Math.max(0, lit - BAR_SEGS) * BAR_GOLD_W;
 
-/** Where the lit part of a player's bar ends, in the arena: paid footprints fly there. */
+/** Where the lit part of a player's bar ends, or the debt while there is one, in the arena: paid footprints fly there. */
 function barEdge(e: Entity, time: number): Point {
   const at = barSpots.get(e.id) ?? barAt(e); // not drawn: off screen
-  const { base, gold } = barNow(e, time);
-  return { x: at.x - BAR_W / 2 + barX(base + gold), y: at.y };
+  const { base, gold, debt } = barNow(e, time);
+  return { x: at.x - BAR_W / 2 + barX(debt || base + gold), y: at.y };
 }
 
 /** The bomb bar of a living player, the only sign of their bomb, with its upper left corner at (0, 0). */
 function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number): void {
-  const { state, base, gold, heavy, flashes } = barNow(e, time);
+  const { state, base, gold, heavy, price, debt, flashes } = barNow(e, time);
   const segments = (from: number, to: number, color: string, grow = 0) => {
     ctx.fillStyle = color;
     for (let i = Math.floor(from); i < to; i++) {
@@ -1059,6 +1079,8 @@ function drawBar(ctx: CanvasRenderingContext2D, e: Entity, time: number): void {
   if (charged) drawGlow(ctx, barX(BAR_SEGS) + BAR_GOLD_W / 2, BAR_H / 2, 15, BAR_GOLD, heavy ? 0.6 + 0.2 * pulse(time, 1 / HEAVY_PULSE_HZ) : 0.9);
   segments(BAR_SEGS, BAR_SEGS + 1, BAR_GOLD_DIM); // over the glow, which would hide how far the charge is
   segments(0, base, BAR_LIT);
+  if (price) segments(0, config.triggerCostSegments, BAR_PRICE, 1);
+  segments(0, debt, BAR_DEBT);
   segments(BAR_SEGS, BAR_SEGS + gold, BAR_GOLD, charged ? 1 : 0);
   for (const f of flashes) {
     ctx.globalAlpha = f.alpha;
@@ -1225,6 +1247,8 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
   const fade = (id: string) => { for (const p of prints) if (p.owner === id && p.lift === Infinity) p.out = Math.min(p.out, time); };
   const ticks = Math.max(1, num(dataOf(prev?.["round"]).ticksLeft, 0) - num(dataOf(next["round"]).ticksLeft, 0));
   const samePhase = dataOf(prev?.["round"]).phase === dataOf(next["round"]).phase; // else ticksLeft starts anew
+  const triggered = new Set<string>(); // who just blew their own bomb: their recharge starts longer
+  for (const e of Object.values(next)) if (e.kind === "blast" && !prev?.[e.id]) triggered.add(str(dataOf(e).remote, ""));
   const blasted = new Set<string>(); // whose own bomb went off, and was not lost to water or a crater
   for (const e of Object.values(prev ?? {})) {
     if (isSlotBomb(e) && !next[e.id] && Object.values(next).some((o) => o.kind === "blast" && o.x === e.x && o.y === e.y)) blasted.add(str(dataOf(e).owner, ""));
@@ -1265,7 +1289,8 @@ function trackSteps(prev: Readonly<Ents> | null, next: Readonly<Ents>, sameRound
       jumps.push({ t0: lift + FOOT_FLY_SECS, ticks: walkCutOf(first + i + 1) - walkCutOf(first + i) });
     }
     // What neither time nor tiles explain, crates did, or a sealed crater. How long a new recharge has run is unknown: less than one crate's worth.
-    const extra = (fresh ? config.extraBombTicks : was - ticks) - left - walkCutOf(first + paid) + walkCutOf(first);
+    const start = config.extraBombTicks + (triggered.has(p.id) || left > config.extraBombTicks ? TRIGGER_COST_TICKS : 0); // of a new recharge
+    const extra = (fresh ? start : was - ticks) - left - walkCutOf(first + paid) + walkCutOf(first);
     if (!full && samePhase && extra >= config.crateCutTicks) jumps.push({ t0: time, ticks: fresh ? extra - (extra % config.crateCutTicks) : extra });
     // Soft: it comes with every tile. When the slot is full, the louder one of the refill plays instead (onSnapshot).
     if (paid > 0 && !full && p.id === fx.me) fx.sfx.play("blip", { volume: 0.18 });
@@ -2323,6 +2348,60 @@ function drawBlast(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   ctx.restore();
 }
 
+/** A remote trigger, `t` = 0..1: a zigzag spark from the player who pressed to the middle of their bomb's cell, and a ring
+ *  that pops around that player. It gets thinner, never fainter: one may be drawn twice in a frame. */
+function drawSpark(ctx: CanvasRenderingContext2D, s: Spark, t: number): void {
+  const dx = s.bx - s.x, dy = s.by - s.y, dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist, uy = dy / dist;
+  const from = Math.min(s.r, dist / 2); // the edge of the body: the face stays clear
+  const n = Math.max(2, Math.round((dist - from) / SPARK_STEP));
+  const jolt = Math.floor(t * SPARK_SECS * SPARK_HZ);
+  const thin = 0.45 + 0.55 * clamp((1 - t) / 0.5, 0, 1); // full for the first half, and no hairline before it is gone
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([]);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "miter";
+  const line = (color: string, w: number) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w * thin;
+    ctx.stroke();
+  };
+  ctx.beginPath();
+  ctx.arc(s.x, s.y, s.r + 3 + 18 * (1 - (1 - t) ** 2), 0, Math.PI * 2);
+  line(SPARK_DARK, 7);
+  line(s.color, 4);
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const along = from + ((dist - from) * i) / n;
+    const side = i === 0 || i === n ? 0 : ((i + jolt) % 2 ? 1 : -1) * SPARK_SWING * (0.75 + 0.25 * Math.sin(i * 5 + jolt * 3));
+    const x = s.x + ux * along - uy * side, y = s.y + uy * along + ux * side;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  line(SPARK_DARK, SPARK_W + 4);
+  line(s.color, SPARK_W);
+  line("#ffffff", 2);
+  ctx.restore();
+}
+
+/** The spark of the blast just drawn, over it, and again those this frame drew before: that blast may have covered them.
+ *  Without a blast: those whose own blast is off screen, for the overlay. */
+function drawSparks(ctx: CanvasRenderingContext2D, blast: string | null, fx: Fx): void {
+  for (const [id, s] of sparks) {
+    if (blast === null ? s.seen === fx.time : id !== blast && s.seen !== fx.time) continue;
+    if (!s.shown) {
+      if (blast === null && fx.time - s.t0 < SPARK_WAIT) continue;
+      s.shown = true;
+      s.t0 = fx.time;
+    }
+    const t = (fx.time - s.t0) / SPARK_SECS;
+    if (t >= 1) { sparks.delete(id); continue; }
+    s.seen = fx.time;
+    drawSpark(ctx, s, Math.max(0, t));
+  }
+}
+
 function drawPickup(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): void {
   const bob = Math.sin(fx.time * 3 + e.x) * 2;
   const s = C * 0.62;
@@ -2449,7 +2528,10 @@ export function drawEntity(ctx: CanvasRenderingContext2D, e: Entity, fx: Fx): vo
   } else if (e.kind === "blast") {
     if (dataOf(e).revenge === true) drawRevengeBlast(ctx, e, fx);
     else if (dataOf(e).spill !== undefined) markSpillBlast(e, fx);
-    else drawBlast(ctx, e, fx);
+    else {
+      drawBlast(ctx, e, fx);
+      drawSparks(ctx, e.id, fx);
+    }
   }
   else if (e.kind === "pickup") {
     if (dataOf(e).type === SPEED_PICKUP) drawSpeedPickup(ctx, e, fx);
@@ -2793,10 +2875,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     const p = next[footFlights[i].owner];
     if (!sameRound || !p || dataOf(p).dead === true) footFlights.splice(i, 1);
   }
+  for (const [id, s] of sparks) if (!sameRound || fx.time - s.t0 >= SPARK_WAIT + SPARK_SECS) sparks.delete(id); // the latter: no frame was drawn meanwhile
   trackSteps(prev, next, sameRound, fx);
   bombsOut.clear();
   for (const e of Object.values(next)) {
-    if (isSlotBomb(e)) bombsOut.set(str(dataOf(e).owner, ""), dataOf(e).type === HEAVY_BOMB);
+    if (isSlotBomb(e)) bombsOut.set(str(dataOf(e).owner, ""), { heavy: dataOf(e).type === HEAVY_BOMB, cell: cellAt(e) });
   }
   if (!prev) return;
   const pr = dataOf(prev["round"]), nr = dataOf(next["round"]);
@@ -2814,7 +2897,7 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
     }
     fx.sfx.play(wid && wid === fx.me ? "win" : "powerup");
   }
-  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); flashStart = -Infinity; koHits.length = 0; }
+  if (pr.phase === "results" && nr.phase === "play") { eventText = null; spillGlows.clear(); shatters.clear(); sparks.clear(); flashStart = -Infinity; koHits.length = 0; }
   if (nr.phase === "play" && pr.round === nr.round && num(nr.level, 0) > num(pr.level, Infinity)) {
     offerText(fx, RANK.blastGrow, `BLAST +${num(nr.level, 0) * config.blastGrowCells}`, BLAST_GROW_COLOR, scene.width / 2, C);
   }
@@ -2888,6 +2971,11 @@ export function onSnapshot(prev: Readonly<Ents> | null, next: Readonly<Ents>, fx
         fx.particles.emit({ x: e.x, y: e.y, count: 30, color: blast.color, speed: 260, life: 0.6, size: 4, drag: 3 });
         continue;
       }
+      const presser = next[str(d.remote, "")];
+      if (presser && sparks.size < SPARKS_MAX) {
+        sparks.set(e.id, { x: presser.x, y: presser.y, r: presser.r, bx: e.x, by: e.y, color: playerColor(presser.id), t0: fx.time, shown: false, seen: -1 });
+      }
+      if (presser && isMe(presser.id)) fx.sfx.play("laser", { volume: 0.5, pitch: 1.5 });
       fx.sfx.play("explode", { volume: vol, pitch: 0.9 + ((e.x + e.y) % 7) * 0.03 });
       if (vol > 0.6) fx.camera.shake(6 + 6 * vol, 0.35);
       fx.particles.emit({ x: e.x, y: e.y, count: 30, color: "#ffb238", speed: 220, life: 0.6, size: 4, drag: 3 });
@@ -3174,6 +3262,14 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, fx: Fx): void {
     ctx.fillRect(0, 0, W, H);
   }
   ctx.globalAlpha = 1;
+  if (sparks.size) {
+    const origin = fx.camera.worldToScreen(0, 0);
+    ctx.save();
+    ctx.translate(origin.x, origin.y);
+    ctx.scale(fx.camera.zoom, fx.camera.zoom);
+    drawSparks(ctx, null, fx);
+    ctx.restore();
+  }
   drawShatters(ctx, fx);
   ctx.globalAlpha = 1;
   for (const m of streakMarks) {
