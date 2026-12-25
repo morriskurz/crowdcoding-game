@@ -104,6 +104,8 @@ export const config = {
   sealTicks: 15, // 1 s: a player who stays in an open crater this long seals it into a pillar
   sealedTicks: 150, // 10 s: how long a sealed pillar stands (and stops blasts) before it crumbles back into the crater
   sealRefundTicks: 75, // 5 s come off the sealer's running bomb recharge
+  craterMarkerPx: 32, // px, side of the cracked dark-gray tile that marks a crater, open or sealed
+  pillarRimPx: 4, // px, width of the white rim around that marker while it is a sealed pillar
 
   // Round loop
   roundSeconds: 180,
