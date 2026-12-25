@@ -527,285 +527,72 @@ describe("bomb icon", () => {
 
 });
 
-describe("crates", () => {
-  const LIT = "#ff9a4d";
-  /** Records texts and stroked circles and arcs. */
-  function recCtx() {
-    const texts: string[] = [], rings: { x: number; y: number; r: number; from: number; to: number; w: number; style: string }[] = [];
-    let at = { x: 0, y: 0 }, arc = { x: 0, y: 0, r: 0, from: 0, to: 0 };
-    const ctx: any = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
-      get(t, prop) {
-        if (prop === "globalAlpha") return t.globalAlpha;
-        if (prop === "translate") return (x: number, y: number) => { at = { x, y }; };
-        if (prop === "restore") return () => { at = { x: 0, y: 0 }; };
-        if (prop === "beginPath") return () => { arc = { x: 0, y: 0, r: 0, from: 0, to: 0 }; };
-        if (prop === "arc") return (x: number, y: number, r: number, from: number, to: number) => { arc = { x: at.x + x, y: at.y + y, r, from, to }; };
-        if (prop === "stroke") return () => { if (arc.r) rings.push({ ...arc, w: Number(t.lineWidth), style: String(t.strokeStyle) }); };
-        if (prop === "fillText") return (s: string) => { texts.push(s); };
-        if (prop === "measureText") return () => ({ width: 50 });
-        if (prop === "createRadialGradient") return () => ({ addColorStop() {} });
-        return () => undefined;
-      },
-    });
-    return { ctx, texts, rings };
-  }
-  beforeEach(() => { vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => recCtx().ctx }) }); });
-  afterEach(() => { vi.unstubAllGlobals(); });
-
-  const player = (data: Record<string, unknown>) => ent("a", "player", { bombs: 1, extraIn: 0, ...data });
-  const bomb = (id = "b1") => ent(id, "bomb", { owner: "a", type: "normal", fuse: 20, fuseMax: 45 }, 380, 380);
-  function draw(data: Record<string, unknown>, time = 50000) {
-    const a = player(data);
-    onSnapshot(null, { round: roundEnt(), a }, mockFx(time));
-    const c = recCtx();
-    drawEntity(c.ctx, a, mockFx(time));
-    return c;
-  }
-
-  const SEG = "#ff6a3d", SEG_R = 10.5;
-  it("lights one of five separate segments per crate since the last refund, clockwise from the top; none at 0 or on a ghost", () => {
-    const segments = (c: ReturnType<typeof recCtx>) => c.rings.filter((r) => r.r === SEG_R);
-    const count = (data: Record<string, unknown>) => {
-      const all = segments(draw(data));
-      return [all.filter((r) => r.style === SEG).length, all.length];
-    };
-    expect([0, 3, 5, 6, 9].map((crates) => count({ crates }))).toEqual([[0, 0], [3, 5], [0, 0], [1, 5], [4, 5]]);
-    expect(count({})).toEqual([0, 0]);
-    expect(count({ crates: 3, dead: true })).toEqual([0, 0]);
-    const all = segments(draw({ crates: 3 }));
-    expect(all.map((r) => r.style === SEG)).toEqual([true, true, true, false, false]);
-    expect(all[0].from).toBeGreaterThan(-Math.PI / 2);
-    expect(all[0].from).toBeLessThan(-Math.PI / 2 + 0.3);
-    all.forEach((r, i) => {
-      const next = i < 4 ? all[i + 1].from : all[0].from + 2 * Math.PI;
-      expect((next - r.to) * SEG_R).toBeGreaterThan(2.5); // px of a break
-      expect(r.to - r.from).toBeGreaterThan(0.8);
-    });
-    // From the last snapshot, as the icon: the drawn player lags behind.
-    const late = recCtx();
-    onSnapshot(null, { round: roundEnt(), a: player({ crates: 2 }) }, mockFx(50000));
-    drawEntity(late.ctx, player({ crates: 1 }), mockFx(50000));
-    expect(segments(late).filter((r) => r.style === SEG)).toHaveLength(2);
-  });
-
-  it("puts the segments around the icon, apart from its recharge arc and clear of every ring, and the name on top", () => {
-    for (const more of [{}, { shield: true }, { lead: true }, { lead: true, shield: true }, { boost: 60 }, { charge: 9 }, { protect: 20 }, { bombs: 0, extraIn: 30 }]) {
-      const where = JSON.stringify(more), { rings } = draw({ crates: 3, ...more });
-      const seg = rings.find((r) => r.r === SEG_R)!, reach = SEG_R + seg.w / 2;
-      expect(seg.x, where).toBe(100);
-      for (const r of rings) {
-        if (r.y === 100 && r.w !== 9) expect(100 - seg.y - reach, where).toBeGreaterThanOrEqual(r.r + r.w / 2 - 1); // around the body; not the wide faint glow of the leader
-        if (r.y === seg.y && r.r < 7) expect(SEG_R - seg.w / 2 - r.r - r.w / 2, where).toBeGreaterThan(1); // the icon's own
-      }
-      const styled = (crates: number) => { draw({ crates, ...more }); return nameStyle(player({ crates, ...more }), "a", mockFx(50000)); };
-      // Far from the top edge: the name rests on the segments, a few px higher than on the bare icon.
-      const low = (crates: number) => {
-        const a = { ...player({ crates, ...more }), y: 300 } as Entity, fx = mockFx(50100 + crates);
-        onSnapshot(null, { round: roundEnt(), a }, fx);
-        const c = recCtx();
-        drawEntity(c.ctx, a, fx);
-        const { dy, size } = nameStyle(a, "a", fx);
-        return { bottom: 300 - 14 - 6 + dy! + size! * 0.35, icon: c.rings.find((r) => r.r === SEG_R)?.y ?? 0 };
-      };
-      expect(styled(3).alpha, where).toBe(1);
-      const with3 = low(3), with0 = low(0);
-      expect(with3.bottom, where).toBeLessThanOrEqual(with3.icon - reach);
-      expect(with0.bottom - with3.bottom, where).toBeGreaterThan(0);
-      expect(with0.bottom - with3.bottom, where).toBeLessThan(10);
-    }
-  });
-
-  it("keeps the name of a top-row player inside the arena, with a shield and crates too", () => {
-    let time = 50500;
-    for (const zoom of [1, 0.64]) for (const more of [{}, { shield: true }, { lead: true }, { lead: true, shield: true }, { shield: true, bombs: 0, extraIn: 30 }]) for (const crates of [0, 3]) {
-      const where = JSON.stringify({ zoom, crates, ...more });
-      const a = { ...player({ crates, ...more }), y: 1.5 * config.cell, r: config.playerR } as Entity, fx = mockFx(time += 10);
-      fx.camera.zoom = zoom;
-      onSnapshot(null, { round: roundEnt(), a }, fx);
-      drawEntity(recCtx().ctx, a, fx);
-      const st = nameStyle(a, "Adelaide", fx), px = Math.max(st.size!, 12 / zoom), line = a.y - a.r - 6 + st.dy!;
-      expect(st.alpha, where).toBe(1);
-      expect(line - px * 0.95, where).toBeGreaterThanOrEqual(-0.001); // with its outline
-      expect(line + px * 0.35, where).toBeLessThan(a.y - a.r); // nor over the face
-    }
-  });
-
-  let now = 51000;
-  /** Player "a" goes from one state to the next. */
-  function step(from: Record<string, unknown>, to: Record<string, unknown>, o: { me?: string; prev?: Ents; next?: Ents; round?: number } = {}) {
-    now += 10;
-    onSnapshot({ round: ent("round", "round", { phase: "results", round: 0 }) }, { round: roundEnt() }, mockFx(now)); // clears the text
-    const fx = Object.assign(mockFx(now), { me: o.me ?? "a" });
-    const round = roundEnt(), a = player(to);
-    Object.assign(round.data as object, { round: o.round ?? 1 });
-    onSnapshot({ round: roundEnt(), a: player(from), ...o.prev }, { round, a, ...o.next }, fx);
-    const rings = (after: number) => {
-      const f = Object.assign(mockFx(now + after), { me: fx.me });
-      drawEntity(recCtx().ctx, a, f);
-      const c = recCtx();
-      drawOverlay(c.ctx, f);
-      return { rings: c.rings.filter((r) => r.style === LIT), texts: c.texts.filter((s) => /BOMB|CRATES/.test(s)) };
-    };
-    const first = rings(0.05), late = rings(0.3), over = rings(0.45);
-    return {
-      texts: first.texts, pop: first.rings, late: late.rings, over: over.rings,
-      bursts: fx.particles.emit.mock.calls.map(([p]: any[]) => p).filter((p: any) => p.color === LIT),
-      sounds: fx.sfx.play.mock.calls.map(([n]: any[]) => n),
-    };
-  }
-  const EMPTY = { bombs: 0, extraIn: 50 };
-
-  it("says 5 CRATES: BOMB! in place of BOMB READY, with one sound and a short pop at the icon", () => {
-    const cases: Array<[string, ReturnType<typeof step>]> = [
-      ["recharging", step({ ...EMPTY, crates: 4 }, { crates: 5 })],
-      ["its own blast in the same snapshot: the slot looks full throughout", step({ crates: 3 }, { crates: 6 }, { prev: { b1: bomb() } })],
-    ];
-    for (const [name, r] of cases) {
-      expect(r.texts, name).toEqual(["5 CRATES: BOMB!"]);
-      expect(r.sounds, name).toEqual(["powerup"]);
-      expect(r.bursts, name).toHaveLength(1);
-      expect(r.pop, name).toHaveLength(1);
-      expect(r.pop[0].x, name).toBe(100);
-      expect(r.pop[0].y, name).toBeCloseTo(r.bursts[0].y);
-      expect(r.pop[0].y, name).toBeLessThan(100 - 14 - 3);
-      expect(r.late[0].r, name).toBeGreaterThan(r.pop[0].r + 5);
-      expect(r.over, name).toEqual([]);
-    }
-    expect(step({ ...EMPTY, crates: 3 }, { crates: 4 }).texts).toEqual(["BOMB READY"]); // recharged in the usual way
-  });
-
-  it("shows the pop to every viewer, the text and the sound to the player only", () => {
-    const r = step({ ...EMPTY, crates: 4 }, { crates: 5 }, { me: "" });
-    expect(r.pop).toHaveLength(1);
-    expect(r.bursts).toHaveLength(1);
-    expect(r.texts).toEqual([]);
-    expect(r.sounds).toEqual([]);
-  });
-
-  it("leaves the text to a knockout in the same snapshot", () => {
-    const r = step({ ...EMPTY, crates: 4 }, { crates: 5, ko: 1 }); // banked at once
-    expect(r.texts).toEqual([]);
-    expect(r.pop).toHaveLength(1);
-  });
-
-  it("does nothing where nothing was refunded: a full slot, a bomb still on the field, a new round", () => {
-    const b1 = bomb();
-    for (const [name, r] of [
-      ["full", step({ crates: 4 }, { crates: 5 })],
-      ["on the field", step({ crates: 4 }, { crates: 5 }, { prev: { b1 }, next: { b1 } })],
-      ["not the 5th", step({ ...EMPTY, crates: 1 }, { ...EMPTY, crates: 3 })],
-      ["reset", step({ ...EMPTY, crates: 7 }, { crates: 0 }, { round: 2 })],
-      ["another round", step({ ...EMPTY, crates: 0 }, { crates: 5 }, { round: 2 })],
-    ] as const) {
-      expect([r.texts, r.pop, r.bursts, r.sounds], name).toEqual([[], [], [], []]);
-    }
-  });
-});
-
-describe("crate shards", () => {
-  const LIT = "#ff9a4d";
-  type At = { x: number; y: number };
-  /** Where the overlay draws shards, and the circles it strokes. */
-  function overlay(time: number) {
-    const shards: At[] = [], rings: At[] = [];
-    let at = { x: 0, y: 0 };
-    const ctx: any = new Proxy({} as Record<string, unknown>, {
-      get(t, prop) {
-        if (prop === "translate") return (x: number, y: number) => { at = { x, y }; };
-        if (prop === "fillRect") return (_x: number, _y: number, w: number, h: number) => { if (t.fillStyle === LIT && w === h) shards.push(at); };
-        if (prop === "arc") return (x: number, y: number) => { if (t.strokeStyle === "#ffe3c2") rings.push({ x, y }); };
-        if (prop === "measureText") return () => ({ width: 50 });
-        return () => undefined;
-      },
-    });
-    drawOverlay(ctx, mockFx(time));
-    return { shards, rings };
-  }
-
-  const CELL = { x: 7 * config.cell + config.cell / 2, y: 5 * config.cell + config.cell / 2 };
-  const CELL_I = 5 * config.cols + 7;
-  const ICON_Y = 14 + 3 + 12.3; // above the player's middle, with crate segments
-  const round = (bricks: number[], n = 1): Entity => {
+describe("a crate break and a refilled slot", () => {
+  const CELL = 5 * config.cols + 7;
+  const player = (data: Record<string, unknown>) => ent("a", "player", { bombs: 1, extraIn: 0, ...data }, 100, 420);
+  const round = (tile: string) => {
     const tiles = [...".".repeat(config.cols * config.rows)];
-    for (const i of bricks) tiles[i] = "b";
-    return ent("round", "round", { phase: "play", round: n, tiles: tiles.join("") });
+    tiles[CELL] = tile;
+    return ent("round", "round", { phase: "play", round: 1, tiles: tiles.join("") });
   };
-  const player = (id: string, crates: number, more: Record<string, unknown> = {}, x = 100, y = 420) => ent(id, "player", { bombs: 1, extraIn: 0, crates, ...more }, x, y);
-  const blast = (owner: string, cy = 5, more: Record<string, unknown> = {}) => ent(`x-${owner}-${cy}`, "blast", { owner, ticksLeft: 6, cx: 5, cy, up: 0, down: 0, left: 0, right: 2, ...more });
-  const mean = (l: At[]) => ({ x: l.reduce((s, p) => s + p.x, 0) / l.length, y: l.reduce((s, p) => s + p.y, 0) / l.length });
-  const far = (l: At[], to: At) => Math.max(...l.map((p) => Math.hypot(p.x - to.x, p.y - to.y)));
-
-  let now = 70000;
-  /** The crate at CELL breaks. Everything about the snapshots can be replaced. */
-  function breakCrate(o: { prev?: Ents; next?: Ents } = {}): number {
-    now += 10;
-    onSnapshot(null, { round: round([CELL_I]) }, mockFx(now)); // nothing left over
-    onSnapshot({ round: round([CELL_I]), a: player("a", 0), ...o.prev }, { round: round([]), a: player("a", 1), x: blast("a"), ...o.next }, mockFx(now));
-    return now;
+  /** Everything the overlay does on the canvas, with the arguments. */
+  function overlay(time: number): string[] {
+    const calls: string[] = [];
+    const ctx: any = new Proxy({} as Record<string, unknown>, {
+      get: (_t, prop) => (...a: unknown[]) => { calls.push(`${String(prop)} ${a.join()}`); return prop === "measureText" ? { width: 50 } : { addColorStop() {} }; },
+    });
+    drawOverlay(ctx, Object.assign(mockFx(time), { me: "a" }));
+    return calls;
   }
 
-  it("fly from the crate's cell to the icon of the player who broke it, light it up and are gone", () => {
-    const t = breakCrate(), icon = { x: 100, y: 420 - ICON_Y };
-    const first = overlay(t).shards;
-    expect(first).toHaveLength(4);
-    expect(far(first, CELL)).toBeLessThan(config.cell / 2);
-    const way = [0, 0.15, 0.25, 0.35, 0.44].map((s) => mean(overlay(t + s).shards.map((p) => ({ x: Math.hypot(p.x - icon.x, p.y - icon.y), y: 0 }))).x);
-    for (let i = 1; i < way.length; i++) expect(way[i]).toBeLessThan(way[i - 1]);
-    const landing = overlay(t + 0.5);
-    expect(landing.rings).toHaveLength(1);
-    expect(Math.hypot(landing.rings[0].x - icon.x, landing.rings[0].y - icon.y)).toBeLessThan(2);
-    expect(far(landing.shards, icon)).toBeLessThan(60);
-    expect(overlay(t + 0.75)).toEqual({ shards: [], rings: [] });
+  let now = 50000;
+  /** One snapshot; `drawn`: whether the overlay shows anything afterwards that a quiet snapshot would not. */
+  function step(from: Ents, to: Ents) {
+    now += 10;
+    const looks = (prev: Ents, fx: any) => {
+      onSnapshot({ round: ent("round", "round", { phase: "results", round: 0 }) }, { round: roundEnt() }, mockFx(now)); // nothing left over
+      onSnapshot(prev, to, fx);
+      return [0, 0.05, 0.2, 0.4, 0.6].map((s) => overlay(now + s));
+    };
+    const fx = Object.assign(mockFx(now), { me: "a" });
+    const got = looks(from, fx);
+    expect(got[0].length).toBeGreaterThan(0);
+    return {
+      drawn: JSON.stringify(got) !== JSON.stringify(looks(to, mockFx(now))),
+      bursts: fx.particles.emit.mock.calls.map(([p]: any[]) => p),
+      sounds: fx.sfx.play.mock.calls,
+    };
+  }
+
+  it("a crate leaves only its debris: no text, nothing flying", () => {
+    const x = ent("x", "blast", { owner: "a", ticksLeft: 6, cx: 5, cy: 5, up: 0, down: 0, left: 0, right: 2 });
+    const r = step({ round: round("b"), a: player({ crates: 4 }) }, { round: round("."), x, a: player({ crates: 5 }) });
+    expect(r.drawn).toBe(false);
+    expect(r.bursts.filter((p: any) => p.color === "#ff9a4d")).toEqual([expect.objectContaining({ x: 7.5 * config.cell, y: 5.5 * config.cell })]);
+    expect(r.sounds.map(([n]: string[]) => n)).toEqual(["explode"]);
   });
 
-  it("follow the player to where they are now", () => {
-    const t = breakCrate();
-    const moved = { round: round([]), a: player("a", 1, {}, 500, 100) };
-    onSnapshot(moved, moved, mockFx(t + 0.2));
-    const end = mean(overlay(t + 0.44).shards);
-    expect(Math.hypot(end.x - 500, end.y - (100 - ICON_Y))).toBeLessThan(40);
-  });
-
-  it("go to the player with the credit when another blast covers the cell too", () => {
-    const b = player("b", 0, {}, 500, 100);
-    const t = breakCrate({ prev: { a: player("a", 0), b }, next: { x: blast("b"), y: blast("a"), b } });
-    expect(mean(overlay(t + 0.44).shards).x).toBeLessThan(200);
-  });
-
-  it("do not fly without a living player who got the credit, nor on a round change", () => {
-    for (const [name, o] of [
-      ["no blast", { next: { x: player("z", 0) } }],
-      ["a blast elsewhere", { next: { x: blast("a", 6) } }],
-      ["an old blast", { prev: { "x-a-5": blast("a") } }],
-      ["no owner", { next: { x: blast("") } }],
-      ["no credit", { next: { a: player("a", 0) } }],
-      ["dead", { next: { a: player("a", 1, { dead: true }) } }],
-      ["another round", { next: { round: round([], 2) } }],
-    ] as Array<[string, { prev?: Ents; next?: Ents }]>) {
-      expect(overlay(breakCrate(o)).shards, name).toEqual([]);
+  it("a slot that recharged plays one soft sound for its player only: no text, nothing flying", () => {
+    const go = (from: Record<string, unknown>, to: Record<string, unknown>, id = "a") =>
+      step({ round: round("."), [id]: { ...player({ bombs: 0, extraIn: 1, ...from }), id } }, { round: round("."), [id]: { ...player(to), id } });
+    for (const crates of [0, 1]) { // by time, or by the 5th crate
+      const r = go({ crates: 4 }, { crates: 4 + crates });
+      expect([r.drawn, r.bursts, r.sounds]).toEqual([false, [], [["blip", { volume: 0.5 }]]]);
     }
+    expect(go({}, {}, "b").sounds).toEqual([]);
   });
 
-  it("vanish when their player dies or leaves, or the round changes", () => {
-    const was = { round: round([]), a: player("a", 1) };
-    for (const [name, next] of [
-      ["same", was], ["dead", { ...was, a: player("a", 1, { dead: true }) }], ["left", { round: was.round }], ["round", { ...was, round: round([], 2) }],
-    ] as Array<[string, Ents]>) {
-      const t = breakCrate();
-      onSnapshot(was, next, mockFx(t + 0.1));
-      expect(overlay(t + 0.1).shards, name).toHaveLength(name === "same" ? 4 : 0);
-    }
-  });
-
-  it("are never more than 60, and fly again afterwards", () => {
-    const all = Array.from({ length: 40 }, (_, i) => config.cols + i);
-    const t = breakCrate({
-      prev: { round: round(all) },
-      next: { a: player("a", 40), ...Object.fromEntries(Array.from({ length: config.rows }, (_, y) => [`x${y}`, blast("a", y, { left: 5, right: config.cols })])) },
-    });
-    expect(overlay(t).shards).toHaveLength(60);
-    expect(overlay(t + 1).shards).toEqual([]);
-    expect(overlay(breakCrate()).shards).toHaveLength(4);
+  it("a slot that a knockout filled does not play that sound, whatever the pot", () => {
+    const blips = (from: Record<string, unknown>, to: Record<string, unknown>) =>
+      step({ round: round("."), a: player({ bombs: 0, extraIn: 30, ko: 2, ...from }) }, { round: round("."), a: player({ ko: 2, ...to }) }).sounds.filter(([n]: string[]) => n === "blip").length;
+    const FULL = config.bankTicks;
+    // Recharged, while the pot runs down or is banked.
+    expect(blips({ pend: 2, pendIn: 9 }, { pend: 2, pendIn: 8 })).toBe(1);
+    expect(blips({ pend: 2, pendIn: 1 }, { pend: 0, pendIn: 0, ko: 4 })).toBe(1);
+    // Handed over: into an empty pot, a full one, and banked at once by the end of the round.
+    expect(blips({}, { pend: 1, pendIn: FULL })).toBe(0);
+    expect(blips({ pend: 2, pendIn: FULL }, { pend: 3, pendIn: FULL })).toBe(0);
+    expect(blips({ pend: 2, pendIn: 9 }, { pend: 0, pendIn: 0, ko: 5 })).toBe(0);
   });
 });
 
@@ -847,7 +634,7 @@ describe("footprints", () => {
     return e;
   };
   const walker = (x: number, d: Record<string, unknown>, id = "a", y = 60): Entity => {
-    const e = ent(id, "player", { bombs: 0, extraIn: 0, walked: 0, walkCut: 0, steps: 0, crates: 0, fx: 1, fy: 0, ...d }, x, y);
+    const e = ent(id, "player", { bombs: 0, extraIn: 0, walked: 0, walkCut: 0, steps: 0, fx: 1, fy: 0, ...d }, x, y);
     e.vx = config.moveSpeed;
     return e;
   };
@@ -977,8 +764,7 @@ describe("footprints", () => {
     const near = TILE - 1; // one tick before the tile pays
     for (const [name, extra, next] of [
       ["time", extraFor(near, 1), full],
-      ["crates", extraFor(near, 25), { ...full, crates: 1 }],
-      ["the 5th crate", 0, { ...full, crates: 5 }],
+      ["crates", extraFor(near, 25), full],
       ["a knockout", 0, { ...full, pend: 1 }],
       ["knocked out", 0, { extraIn: 20, dead: true, deaths: 1 }],
     ] as Array<[string, number, Record<string, unknown>]>) {
@@ -1097,9 +883,11 @@ describe("footprints", () => {
         onSnapshot(last, next, f);
         last = next;
       }
-      const filled = extraIn === T ? 42 : 23, tiles = Math.floor(filled / TILE); // the ticks rules.test.ts expects
+      const filled = extraIn === T ? 42 : 23; // the ticks rules.test.ts expects
       expect(ticks, `${every}`).toBe(Math.ceil(filled / every) * every);
-      expect(f.sfx.play.mock.calls.filter(([n]: string[]) => n === "blip"), `${every} ${extraIn}`).toHaveLength(tiles);
+      const blips = f.sfx.play.mock.calls.map(([n, o]: any[]) => [n, o.volume]);
+      // One per tile, then the one of the full slot, which replaces those of the tiles in the same snapshot.
+      expect(blips, `${every} ${extraIn}`).toEqual([...Array(Math.floor((ticks - every) / TILE)).fill(["blip", 0.18]), ["blip", 0.5]]);
       expect(air(f.time + 0.21).prints.length, `${every} ${extraIn}`).toBeGreaterThan(0); // the last pair is on its way
     }
   });
@@ -1439,7 +1227,6 @@ describe("event text", () => {
   const KO: Change = seq("b", { deaths: 0 }, { deaths: 1, killer: "k", dead: true });
   /** Every event with its text, from the least to the most important. */
   const EVENTS: Array<[string, Change]> = [
-    ["BOMB READY", seq("m", { bombs: 0, extraIn: 1 }, { bombs: 1, extraIn: 0 })],
     ["SPEED +30%", (prev, next) => {
       prev.p1 = ent("p1", "pickup", { type: SPEED_PICKUP }, 300, 300);
       seq("m", { boost: 0 }, { boost: 90 })(prev, next);
@@ -1559,26 +1346,9 @@ describe("event text", () => {
     expect(words(20267)).toEqual(["KO!"]);
   });
 
-  it("says BOMB READY for a recharged bomb only, not for the one a knockout hands over", () => {
-    const FULL = config.bankTicks;
-    const bomb = (t: number, from: Record<string, unknown>, to: Record<string, unknown>) => {
-      reset(t);
-      happen(t, [seq("m", { bombs: 0, ko: 2, deaths: 0, ...from }, { bombs: 1, ko: 2, deaths: 0, ...to })]);
-      return words(t).includes("BOMB READY");
-    };
-    // Recharged, while the pot rests, runs down or is banked.
-    expect(bomb(20271, {}, {})).toBe(true);
-    expect(bomb(20272, { pend: 2, pendIn: 9 }, { pend: 2, pendIn: 8 })).toBe(true);
-    expect(bomb(20273, { pend: 2, pendIn: 1 }, { pend: 0, pendIn: 0, ko: 4 })).toBe(true);
-    // Handed over: into an empty pot, a full one, and banked at once by the end of the round.
-    expect(bomb(20274, {}, { pend: 1, pendIn: FULL })).toBe(false);
-    expect(bomb(20275, { pend: 2, pendIn: FULL }, { pend: 3, pendIn: FULL })).toBe(false);
-    expect(bomb(20276, { pend: 2, pendIn: 9 }, { pend: 0, pendIn: 0, ko: 5 })).toBe(false);
-  });
-
-  it("shows pickups and recharged bombs to the local player only", () => {
+  it("shows pickups to the local player only", () => {
     reset(20270);
-    happen(20270, [event("BOMB READY"), event("SPEED +30%")], "k");
+    happen(20270, [event("SPEED +30%")], "k");
     expect(words(20270)).toEqual([]);
   });
 
@@ -1746,7 +1516,7 @@ describe("the event text in a crowd", () => {
         names[id] = "Longest name there is".slice(0, 3 + ((i * 5) % 17));
         ents[id] = {
           ...ent(id, "player", {
-            dead, revenge: dead && i % 2 ? 40 : 0, respawn: 40, lead: i === 1 || i === 9, shield: i % 6 === 1, koRange: dead ? 0 : i % 5, crates: i % 7, bombs: i % 2, extraIn: i % 2 ? 0 : 100,
+            dead, revenge: dead && i % 2 ? 40 : 0, respawn: 40, lead: i === 1 || i === 9, shield: i % 6 === 1, koRange: dead ? 0 : i % 5, bombs: i % 2, extraIn: i % 2 ? 0 : 100,
             boost: i % 6 === 3 ? 60 : 0, protect: i % 6 === 5 ? 20 : 0, charge: !dead && i % 4 === 2 ? 9 : 0,
           }, cell(config.cols), cell(config.rows)),
           r: 15, vx: i % 2 ? r(-5, 5) : 0, vy: i % 2 ? 0 : r(-5, 5),
@@ -1841,7 +1611,7 @@ describe("no text on the field", () => {
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) });
     const blast = { ticksLeft: 5, up: 1, down: 1, left: 1, right: 1 };
     const states: Array<[string, Record<string, unknown>]> = [
-      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { charge: 9 }, { charge: 9, lead: true }, { koRange: 5 }, { crates: 3 }, { bombs: 0, extraIn: 100 },
+      ...[{}, { lead: true }, { lead: true, shield: true }, { shield: true }, { boost: 60 }, { protect: 20 }, { shoved: 4 }, { charge: 9 }, { charge: 9, lead: true }, { koRange: 5 }, { bombs: 0, extraIn: 100 },
         { dead: true }, { dead: true, revenge: 30 }, { dead: true, revenge: 30, lead: true }, { dead: true, drowned: true, respawn: 40 }, { dead: true, drowned: true, respawn: 10, revenge: 5 },
       ].map((d): [string, Record<string, unknown>] => ["player", d]),
       ...["normal", HEAVY_BOMB, REVENGE_BOMB, SPILL_BOMB].map((type): [string, Record<string, unknown>] => ["bomb", { type, owner: "a", fuse: 10, fuseMax: 45 }]),
@@ -1948,6 +1718,16 @@ describe("names", () => {
     expect(f.me).toMatchObject({ dy: usual, alpha: 1 });
     expect(f.a.dy).toBeLessThan(usual);
     expect(overlap(f.a.box, f.b.box)).toBe(false);
+  });
+
+  it("keeps the name of a top-row player inside the arena and off the face, with a shield too", () => {
+    for (const zoom of [1, 0.64]) for (const more of [{}, { shield: true }, { lead: true }, { lead: true, shield: true }, { shield: true, bombs: 0, extraIn: 30 }]) {
+      const where = JSON.stringify({ zoom, ...more }), a = at("a", 100, 1.5 * config.cell, more);
+      const { dy, alpha } = frame([a], 100, "", zoom).a, px = Math.max(nameStyle(a, NAMES.a, mockFx(now)).size!, 12 / zoom), line = a.y - a.r - 6 + dy;
+      expect(alpha, where).toBe(1);
+      expect(line - px * 0.95, where).toBeGreaterThanOrEqual(-0.001); // with its outline
+      expect(line + px * 0.35, where).toBeLessThan(a.y - a.r);
+    }
   });
 
   it("does not rise out of the arena into the HUD", () => {
