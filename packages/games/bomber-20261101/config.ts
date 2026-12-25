@@ -50,6 +50,9 @@ export const config = {
   respawnTicks: 45, // 3 s as a ghost before respawning
   protectTicks: 30, // 2 s of blinking protection after a (re)spawn
   koRangeMax: 5, // a credited knockout adds 1 cell of blast range up to this many cells; the cells earned this way are lost on the scorer's own knockout
+  koRefundTicks: 75, // 5 s of bomb recharge a credited knockout pays back to the scorer
+  koChainRefundTicks: 120, // 8 s instead, when the scorer already has a knockout waiting in the pot (a chain)
+  koSaveMaxTicks: 60, // what the running recharge does not need is saved for the next one, up to one whole recharge (= extraBombTicks)
 
   // Revenge bomb (a knocked-out player's ghost may drop one)
   revengeWindowTicks: 45, // a ghost may place its revenge bomb within 3 s of the knockout
